@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import delete
@@ -53,7 +54,7 @@ def settings() -> Settings:
 
 
 def make_tender() -> Tender:
-    suffix = datetime.now(UTC).strftime("%H%M%S%f")
+    suffix = f"{datetime.now(UTC):%H%M%S%f}-{uuid4().hex[:8]}"
     return Tender(
         tender_number=f"OUTBOX-{suffix}",
         title=f"Rahmenvertrag Hygiene {suffix}",
