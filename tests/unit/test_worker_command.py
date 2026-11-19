@@ -61,7 +61,7 @@ def test_disabled_portal_is_rejected() -> None:
     launcher = WorkerCommandLauncher(make_settings())
 
     with pytest.raises(WorkerCommandError, match="disabled"):
-        launcher.launch_scrape(portal="nrw")
+        launcher.launch_scrape(portal="hessen")
 
 
 def test_worker_run_retention_cli_arguments_parse() -> None:

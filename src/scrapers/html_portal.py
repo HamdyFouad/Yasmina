@@ -21,6 +21,7 @@ from src.scrapers.models import (
     PortalAttachment,
     extract_cpv_codes,
     filter_hygiene_cpv,
+    matches_target,
     parse_portal_date,
     parse_portal_datetime,
 )
@@ -551,8 +552,10 @@ class HTMLPortalScraper(BaseScraper):
         attachments: tuple[PortalAttachment, ...] = (),
         raw_objects: tuple[str, ...] = (),
     ) -> DiscoveredTender | None:
+        if card.deadline is None:
+            return None
         matched = filter_hygiene_cpv(card.cpv_codes)
-        if not matched or card.deadline is None:
+        if not matches_target(card.cpv_codes, card.title, card.text):
             return None
         return DiscoveredTender(
             portal=self.portal_name,
@@ -687,7 +690,7 @@ class HTMLPortalScraper(BaseScraper):
                 if not card.cpv_codes:
                     record_issue(card.url, "missing_cpv", "no CPV code found in the card or detail page")
 
-                if not filter_hygiene_cpv(card.cpv_codes):
+                if not matches_target(card.cpv_codes, card.title, card.text):
                     skipped_cpv += 1
                     continue
                 raw_objects = tuple(

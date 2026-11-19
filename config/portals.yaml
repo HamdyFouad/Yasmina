@@ -78,22 +78,29 @@ portals:
           direction: DESC
 
   - id: nrw
-    name: "e-Vergabe NRW"
-    start_url: https://www.evergabe.nrw.de/startseite
+    name: "Vergabemarktplatz Nordrhein-Westfalen"
+    start_url: https://www.evergabe.nrw.de/VMPCenter/company/welcome.do
     engine: cosinex
     portal_code: "NW"
-    portal_name: "nrw"
+    portal_name: "nw"
     region: "Nordrhein-Westfalen"
-    enabled: false
+    enabled: true
+    metadata:
+      verified: true
+      domain: public-procurement
 
   - id: hessen
-    name: "Vergabe Hessen"
-    start_url: https://vergabe.hessen.de/
-    engine: cosinex
+    name: "Vergabeplattform Land Hessen"
+    start_url: https://vergabe.hessen.de/NetServer/PublicationSearchControllerServlet?function=Search
+    engine: netserver
     portal_code: "HE"
-    portal_name: "hessen"
+    portal_name: "he"
     region: "Hessen"
     enabled: false
+    metadata:
+      verified: false
+      domain: public-procurement
+      note: "robots.txt disallows /NetServer/PublicationSearchControllerServlet; use an official export/API instead"
 
   - id: charite
     name: "Charité Einkauf"
@@ -106,120 +113,170 @@ portals:
 
   - id: berlin
     name: "Vergabeplattform Berlin"
-    start_url: https://www.vergabeplattform.berlin.de/
-    engine: cosinex
+    start_url: https://www.berlin.de/vergabeplattform/
+    engine: standard
     portal_code: "BE"
     portal_name: "berlin"
     region: "Berlin"
     enabled: false
+    metadata:
+      verified: false
+      domain: public-procurement
+      note: "JavaScript procurement portal; requires a portal-specific adapter/API"
 
   - id: hamburg
-    name: "Vergabe Hamburg"
-    start_url: https://www.vergabe.hamburg.de/
-    engine: cosinex
+    name: "eVergabe Hamburg"
+    start_url: https://fbhh-evergabe.web.hamburg.de/evergabe.bieter/eva/supplierportal/fhh/tabs/home
+    engine: standard
     portal_code: "HH"
     portal_name: "hamburg"
     region: "Hamburg"
     enabled: false
+    metadata:
+      verified: false
+      domain: public-procurement
+      note: "Bieterportal SPA; requires the public search API or an official export"
 
   - id: bremen
-    name: "Vergabe Bremen"
-    start_url: https://www.vergabe.bremen.de/
-    engine: cosinex
+    name: "Vergabeplattform Bremen"
+    start_url: https://vergabe.bremen.de/NetServer/PublicationSearchControllerServlet?function=Search
+    engine: netserver
     portal_code: "HB"
-    portal_name: "bremen"
+    portal_name: "hb"
     region: "Bremen"
-    enabled: false
+    enabled: true
+    metadata:
+      verified: true
+      domain: public-procurement
+      search_terms: ["Hygiene", "Reinigung", "Reinigungsmittel", "Handschuh", "Papier", "Müllsack", "Desinfektion", "Seife", "Waschmittel", "Verbrauchsmaterial"]
 
   - id: niedersachsen
-    name: "Vergabe Niedersachsen"
-    start_url: https://www.vergabe.niedersachsen.de/
+    name: "Vergabe.Niedersachsen"
+    start_url: https://vergabe.niedersachsen.de/Satellite/company/welcome.do
     engine: cosinex
     portal_code: "NI"
-    portal_name: "niedersachsen"
+    portal_name: "ni"
     region: "Niedersachsen"
-    enabled: false
+    enabled: true
+    metadata:
+      verified: true
+      domain: public-procurement
 
   - id: sachsen
-    name: "Vergabe Sachsen"
-    start_url: https://www.vergabe.sachsen.de/
-    engine: cosinex
+    name: "Vergabeplattform Sachsen"
+    start_url: https://www.sachsen-vergabe.de/NetServer/PublicationSearchControllerServlet?function=Search
+    engine: netserver
     portal_code: "SN"
-    portal_name: "sachsen"
+    portal_name: "sn"
     region: "Sachsen"
-    enabled: false
+    enabled: true
+    metadata:
+      verified: true
+      domain: public-procurement
+      search_terms: ["Hygiene", "Reinigung", "Reinigungsmittel", "Handschuh", "Papier", "Müllsack", "Desinfektion", "Seife", "Waschmittel", "Verbrauchsmaterial"]
 
   - id: sachsen-anhalt
-    name: "Vergabe Sachsen-Anhalt"
-    start_url: https://www.vergabe.sachsen-anhalt.de/
-    engine: cosinex
+    name: "eVergabe-Portal Sachsen-Anhalt"
+    start_url: https://evergabe.sachsen-anhalt.de/recherche-aktueller-vergaben
+    engine: standard
     portal_code: "ST"
     portal_name: "sachsen-anhalt"
     region: "Sachsen-Anhalt"
     enabled: false
+    metadata:
+      verified: false
+      domain: public-procurement
+      note: "TYPO3/zfinder search form; requires a form/API adapter"
 
   - id: thueringen
-    name: "Vergabe Thüringen"
-    start_url: https://www.vergabe.thueringen.de/
-    engine: cosinex
+    name: "eVergabe Thüringen"
+    start_url: https://verwaltung.thueringen.de/de/evergabe
+    engine: standard
     portal_code: "TH"
     portal_name: "thueringen"
     region: "Thüringen"
     enabled: false
+    metadata:
+      verified: false
+      domain: public-procurement
+      note: "Liferay portlet; requires a portlet/API adapter"
 
   - id: brandenburg
-    name: "Vergabe Brandenburg"
-    start_url: https://www.vergabe.brandenburg.de/
-    engine: cosinex
+    name: "Vergabeportal Brandenburg"
+    start_url: https://vergabe.brandenburg.de/
+    engine: standard
     portal_code: "BB"
     portal_name: "brandenburg"
     region: "Brandenburg"
     enabled: false
+    metadata:
+      verified: false
+      domain: public-procurement
+      note: "JavaScript procurement portal; requires a portal-specific adapter/API"
 
   - id: mv
-    name: "Vergabe Mecklenburg-Vorpommern"
-    start_url: https://www.vergabe.mv-regierung.de/
-    engine: cosinex
+    name: "Vergabemarktplatz Mecklenburg-Vorpommern"
+    start_url: https://vergabe.mv-regierung.de/NetServer/PublicationSearchControllerServlet?function=Search
+    engine: netserver
     portal_code: "MV"
     portal_name: "mv"
     region: "Mecklenburg-Vorpommern"
-    enabled: false
+    enabled: true
+    metadata:
+      verified: true
+      domain: public-procurement
+      search_terms: ["Hygiene", "Reinigung", "Reinigungsmittel", "Handschuh", "Papier", "Müllsack", "Desinfektion", "Seife", "Waschmittel", "Verbrauchsmaterial"]
 
   - id: saarland
-    name: "Vergabe Saarland"
-    start_url: https://www.vergabe.saarland/
-    engine: cosinex
+    name: "Vergabeplattform Saarland"
+    start_url: https://vergabe.saarland/NetServer/PublicationSearchControllerServlet?function=Search
+    engine: netserver
     portal_code: "SL"
-    portal_name: "saarland"
+    portal_name: "sl"
     region: "Saarland"
-    enabled: false
+    enabled: true
+    metadata:
+      verified: true
+      domain: public-procurement
+      search_terms: ["Hygiene", "Reinigung", "Reinigungsmittel", "Handschuh", "Papier", "Müllsack", "Desinfektion", "Seife", "Waschmittel", "Verbrauchsmaterial"]
 
   - id: rlp
-    name: "Vergabe Rheinland-Pfalz"
-    start_url: https://www.vergabe.rlp.de/
+    name: "Vergabemarktplatz Rheinland-Pfalz"
+    start_url: https://www.vergabe.rlp.de/VMPCenter/company/welcome.do
     engine: cosinex
     portal_code: "RP"
-    portal_name: "rlp"
+    portal_name: "rp"
     region: "Rheinland-Pfalz"
-    enabled: false
+    enabled: true
+    metadata:
+      verified: true
+      domain: public-procurement
 
   - id: sh
-    name: "Vergabe Schleswig-Holstein"
-    start_url: https://www.vergabe-sh.de/
-    engine: cosinex
+    name: "e-vergabe.Schleswig-Holstein"
+    start_url: https://www.e-vergabe-sh.de/vergabeverfahren/aktuelle-vergabeverfahren
+    engine: standard
     portal_code: "SH"
     portal_name: "sh"
     region: "Schleswig-Holstein"
     enabled: false
+    metadata:
+      verified: false
+      domain: public-procurement
+      note: "TYPO3 NcEvergabe listing/modal; requires a portal-specific adapter"
 
   - id: bw
-    name: "Vergabe Baden-Württemberg"
-    start_url: https://www.vergabe.baden-wuerttemberg.de/
-    engine: cosinex
+    name: "Vergabeplattform Baden-Württemberg"
+    start_url: https://vergabe.landbw.de/NetServer/PublicationSearchControllerServlet?function=Search
+    engine: netserver
     portal_code: "BW"
     portal_name: "bw"
     region: "Baden-Württemberg"
-    enabled: false
+    enabled: true
+    metadata:
+      verified: true
+      domain: public-procurement
+      search_terms: ["Hygiene", "Reinigung", "Reinigungsmittel", "Handschuh", "Papier", "Müllsack", "Desinfektion", "Seife", "Waschmittel", "Verbrauchsmaterial"]
 
   - id: stuttgart
     name: "Landeshauptstadt Stuttgart"
@@ -1066,13 +1123,45 @@ portals:
     portal_name: "ted"
     country: EU
     region: "Europa"
-    enabled: false
+    enabled: true
+    metadata:
+      verified: true
     api:
       type: ted
       url: https://api.ted.europa.eu/v3/notices/search
       format: json
-      fallback_to_html: true
+      fallback_to_html: false
       detail_url_template: "https://ted.europa.eu/en/notice/-/detail/{id}"
+      mapping:
+        items: notices
+        id: publication-number
+        title: notice-title
+        client: buyer-name
+        deadline: deadline.0
+        cpv: classification-cpv
+        url: links.html.ENG
+        publication_date: publication-date
+      query:
+        query: >-
+          buyer-country=DEU AND notice-type=cn-standard AND
+          (classification-cpv=39830000 OR classification-cpv=39810000 OR
+          classification-cpv=39820000 OR classification-cpv=33760000 OR
+          classification-cpv=33770000 OR classification-cpv=19640000 OR
+          classification-cpv=19520000 OR classification-cpv=18424300 OR
+          classification-cpv=33141420 OR classification-cpv=39224300 OR
+          classification-cpv=39525800)
+          SORT BY publication-date DESC
+        fields:
+          - publication-number
+          - notice-title
+          - buyer-name
+          - deadline
+          - classification-cpv
+          - publication-date
+        limit: 100
+        scope: ACTIVE
+        paginationMode: ITERATION
+        page: 1
 
   - id: eu-supply
     name: "EU-Supply"

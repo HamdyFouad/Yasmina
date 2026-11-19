@@ -11,6 +11,7 @@ from src.models.schemas import Tender
 from src.repositories.tender_repository import StoredTender
 from src.scrapers.base_scraper import ScrapeReport
 from src.scrapers.models import DiscoveredTender
+from src.scrapers.portal_config import load_portal_targets
 from src.worker import build_parser, run_scrape_once
 
 
@@ -146,9 +147,10 @@ async def test_run_scrape_once_supports_all_portals() -> None:
         scraper_factory=factory,
     )
 
-    assert calls == ["bayern", "bund"]
-    assert [summary["portal"] for summary in summaries] == ["bayern", "bund"]
-    assert len(repository.by_number) == 2
+    expected = [target.id for target in load_portal_targets()]
+    assert calls == expected
+    assert [summary["portal"] for summary in summaries] == expected
+    assert len(repository.by_number) == len(expected)
 
 
 def test_worker_parser_accepts_cron_and_portal() -> None:

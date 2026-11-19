@@ -32,6 +32,7 @@ from src.scrapers.models import (
     DiscoveredTender,
     extract_cpv_codes,
     filter_hygiene_cpv,
+    match_target_keywords,
     parse_portal_date,
     parse_portal_datetime,
 )
@@ -60,9 +61,9 @@ _TED_MAPPING = {
     "id": "publication-number",
     "title": "notice-title",
     "client": "buyer-name",
-    "deadline": "deadline-date-lot",
+    "deadline": "deadline.0",
     "cpv": "classification-cpv",
-    "url": "notice-url",
+    "url": "links.html.ENG",
     "publication_date": "publication-date",
 }
 
@@ -101,7 +102,7 @@ def _text(value: Any) -> str:
     if isinstance(value, (int, float)):
         return str(value)
     if isinstance(value, Mapping):
-        for key in ("eng", "de", "en", "text", "value", "name"):
+        for key in ("deu", "eng", "de", "en", "text", "value", "name"):
             candidate = value.get(key)
             if isinstance(candidate, str) and candidate.strip():
                 return candidate.strip()
@@ -293,11 +294,15 @@ class ApiFeedScraper(BaseScraper):
             publication_date = self._parse_publication(item)
             if since_date is not None and publication_date is not None and publication_date < since_date:
                 continue
-            if not cpv_codes:
+            if not cpv_codes and not match_target_keywords(title):
                 skipped_cpv += 1
                 continue
             if not title or deadline is None:
                 errors.append(f"{portal_id}: missing title or deadline")
+                skipped_invalid += 1
+                continue
+            if publication_date is not None and deadline.astimezone(UTC).date() < publication_date:
+                errors.append(f"{portal_id}: deadline precedes publication date")
                 skipped_invalid += 1
                 continue
             seen_portal_ids.add(portal_id)
@@ -373,6 +378,39 @@ class TEDApiScraper(ApiFeedScraper):
 
     default_mapping: ClassVar[Mapping[str, str]] = _TED_MAPPING
     default_detail_template = "https://ted.europa.eu/en/notice/-/detail/{id}"
+
+    async def discover(
+        self,
+        *,
+        max_pages: int | None = None,
+        since: datetime | None = None,
+    ) -> list[DiscoveredTender]:
+        """Page through TED's POST search using its ``page`` cursor."""
+
+        if not self.api_config.query:
+            return await super().discover(max_pages=max_pages, since=since)
+
+        base = copy.deepcopy(dict(self.api_config.query))
+        page = int(base.get("page", 1))
+        limit = int(base.get("limit", 100))
+        pages = max_pages or self.settings.scraper_max_pages
+        items: list[Mapping[str, Any]] = []
+        pages_fetched = 0
+        for offset in range(pages):
+            payload = copy.deepcopy(base)
+            payload["page"] = page + offset
+            body = await self._post_query(payload)
+            pages_fetched += 1
+            batch = self._items(body)
+            items.extend(batch)
+            if limit <= 0 or len(batch) < limit:
+                break
+        return self._build_discovered(
+            items,
+            since=since,
+            pages_fetched=pages_fetched,
+            raw_object=None,
+        )
 
 
 class XVergabeApiScraper(ApiFeedScraper):

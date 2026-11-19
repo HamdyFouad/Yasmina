@@ -88,7 +88,7 @@ async def test_ted_json_feed_extracts_hygiene_notices() -> None:
           "publication-number": "123456-2026",
           "notice-title": {"eng": "Cleaning services for municipal buildings"},
           "buyer-name": {"eng": "Stadt München"},
-          "deadline-date-lot": "2026-04-30",
+          "deadline": ["2026-04-30"],
           "classification-cpv": ["33760000-5", "39830000-9"],
           "notice-url": "https://ted.europa.eu/en/notice/-/detail/123456-2026"
         },
@@ -96,7 +96,7 @@ async def test_ted_json_feed_extracts_hygiene_notices() -> None:
           "publication-number": "999999-2026",
           "notice-title": {"eng": "Road construction"},
           "buyer-name": {"eng": "Stadt München"},
-          "deadline-date-lot": "2026-04-30",
+          "deadline": ["2026-04-30"],
           "classification-cpv": ["45233120-6"]
         }
       ]
@@ -204,6 +204,81 @@ async def test_post_query_feed_extracts_hygiene_notices() -> None:
     assert seen_bodies[0]["PAGE"] == {"number": 0, "size": 10}
     assert scraper.last_report is not None
     assert scraper.last_report.pages_fetched == 1
+    assert scraper.last_report.skipped_cpv == 1
+
+
+async def test_ted_post_query_extracts_current_notices() -> None:
+    payload = {
+        "notices": [
+            {
+                "publication-number": "802720-2026",
+                "notice-title": {"deu": "Deutschland – Reinigungsmittel – Lieferung"},
+                "buyer-name": {"deu": ["Regierung von Niederbayern"]},
+                "deadline": ["2026-12-08T10:00:00+01:00"],
+                "classification-cpv": ["39830000", "19640000"],
+                "publication-date": "2026-11-18+01:00",
+            },
+            {
+                "publication-number": "000000-2026",
+                "notice-title": {"deu": "Straßenbau"},
+                "buyer-name": {"deu": ["Stadt Beispiel"]},
+                "deadline": ["2026-12-08T10:00:00+01:00"],
+                "classification-cpv": ["45233120"],
+                "publication-date": "2026-11-18+01:00",
+            },
+        ]
+    }
+    target = PortalTarget(
+        id="ted",
+        name="TED",
+        start_url="https://ted.europa.eu/en/",
+        engine="standard",
+        portal_name="ted",
+        portal_code="TED",
+        country="EU",
+        enabled=True,
+        api=PortalApiConfig(
+            type="ted",
+            url="https://api.ted.europa.eu/v3/notices/search",
+            format="json",
+            fallback_to_html=False,
+            detail_url_template="https://ted.europa.eu/en/notice/-/detail/{id}",
+            mapping={
+                "items": "notices",
+                "id": "publication-number",
+                "title": "notice-title",
+                "client": "buyer-name",
+                "deadline": "deadline.0",
+                "cpv": "classification-cpv",
+                "publication_date": "publication-date",
+            },
+            query={"query": "buyer-country=DEU", "page": 1, "limit": 10},
+        ),
+    )
+    seen_bodies: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        seen_bodies.append(json.loads(request.content))
+        return httpx.Response(200, json=payload)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        scraper = build_api_scraper(
+            target,
+            make_settings(),
+            storage=FakeStorage(),
+            client=http,
+        )
+        discovered = await scraper.discover(max_pages=1)
+
+    assert len(discovered) == 1
+    assert discovered[0].portal_code == "TED"
+    assert discovered[0].title == "Deutschland – Reinigungsmittel – Lieferung"
+    assert discovered[0].cpv_codes == ("39830000", "19640000")
+    assert discovered[0].submission_deadline.isoformat().startswith("2026-12-08T09:00")
+    assert discovered[0].detail_url.endswith("802720-2026")
+    assert seen_bodies[0]["page"] == 1
+    assert scraper.last_report is not None
     assert scraper.last_report.skipped_cpv == 1
 
 

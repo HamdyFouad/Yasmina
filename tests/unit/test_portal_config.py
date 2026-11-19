@@ -37,7 +37,19 @@ def test_default_catalogue_has_wide_coverage_and_verified_enabled_subset() -> No
     all_targets = load_portal_targets(enabled_only=False)
 
     assert len(all_targets) >= 100
-    assert [target.id for target in enabled] == ["bayern", "bund"]
+    assert {target.id for target in enabled} >= {
+        "bayern",
+        "bund",
+        "nrw",
+        "niedersachsen",
+        "bremen",
+        "sachsen",
+        "mv",
+        "saarland",
+        "rlp",
+        "bw",
+        "ted",
+    }
     assert {target.id for target in all_targets} >= {
         "bayern",
         "bund",
@@ -48,6 +60,7 @@ def test_default_catalogue_has_wide_coverage_and_verified_enabled_subset() -> No
     }
     assert next(target for target in all_targets if target.id == "bayern").engine == "rib"
     assert next(target for target in all_targets if target.id == "nrw").engine == "cosinex"
+    assert next(target for target in all_targets if target.id == "bremen").engine == "netserver"
     ted = next(target for target in all_targets if target.id == "ted")
     assert ted.api is not None and ted.api.type == "ted"
 

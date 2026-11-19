@@ -739,7 +739,8 @@ entries), each selecting one of the underlying portal engines:
 
 | Engine | Used for | Behaviour |
 |---|---|---|
-| `cosinex` | Many state, city and utility portals | table/list cards plus detail-page enrichment |
+| `cosinex` | Many state, city and utility portals | project tables and detail-page enrichment |
+| `netserver` | Vergabe@Net state portals (BW, Bremen, MV, Sachsen, Saarland) | `publicationDetail` rows, synthetic `PublicationControllerServlet` detail URLs |
 | `rib` | RIB iTWO portals, including Bavaria | follows the publication iframe |
 | `standard` / `xvergabe` / `dtvp` | Federal, municipal and XVergabe/DTVP portals | standard HTML notice cards and attachments |
 
@@ -748,8 +749,8 @@ A target entry looks like this:
 ```yaml
 portals:
   - id: nrw
-    name: e-Vergabe NRW
-    start_url: https://www.evergabe.nrw.de/startseite
+    name: Vergabemarktplatz Nordrhein-Westfalen
+    start_url: https://www.evergabe.nrw.de/VMPCenter/company/welcome.do
     engine: cosinex
     portal_code: NW
     region: Nordrhein-Westfalen
@@ -762,10 +763,9 @@ portals:
 ```
 
 When `api.query` is present the adapter sends it as a JSON `POST` (rather than
-`GET`) and, if the query has a `PAGE` object, requests subsequent pages until
-`max_pages`. The optional `mapping` block maps the feed's field names onto the
-normalized tender fields. The federal `bund` target uses the official
-Bekanntmachungsservice search API this way:
+`GET`) and requests subsequent pages until `max_pages`. The optional `mapping`
+block maps the feed's field names onto the normalized tender fields. The federal
+`bund` target uses the official Bekanntmachungsservice search API this way:
 
 ```yaml
 api:
@@ -787,10 +787,29 @@ api:
     PAGE: {number: 0, size: 100}
 ```
 
-Only targets with `enabled: true` are scraped. The shipped catalogue enables
-`bund` (official search API) and `bayern` (HTML target); the remaining entries
-are discovery targets with `verified: false` and must be checked before
-enabling. Add or enable targets by editing the YAML only.
+`ted` uses the keyless TED v3 search API with contract notices for German buyers
+(`buyer-country=DEU AND notice-type=cn-standard`) and the same CPV families. The
+`TEDApiScraper` pages through the API's `page` cursor and maps multilingual
+`notice-title` / `buyer-name` objects.
+
+### Current state coverage
+
+The catalogue contains all sixteen German state procurement gateways plus the
+federal and EU sources. Eleven are enabled and live-tested:
+
+| Source | Status |
+|---|---|
+| `bund` | official Bekanntmachungsservice search API — working |
+| `ted` | official TED v3 search API — working |
+| `bw`, `bremen`, `mv`, `sachsen`, `saarland` | Vergabe@Net `NetServer` — enabled |
+| `nrw`, `niedersachsen`, `rlp` | Cosinex project tables — enabled |
+| `bayern` | RIB publication iframe — enabled |
+| `hessen` | disabled: `robots.txt` disallows the search endpoint; use an official export |
+| `berlin`, `brandenburg`, `hamburg`, `sachsen-anhalt`, `schleswig-holstein`, `thueringen` | registered but disabled; each needs a portal-specific SPA/form/Liferay adapter |
+
+The 118 city-level entries remain as discovery targets. Most were checked and are
+stale, duplicated by a state gateway, or dead; they are **not** treated as live
+coverage until a probe returns real matching notices.
 
 Discovery guardrails are shared by every engine:
 
@@ -802,9 +821,17 @@ Discovery guardrails are shared by every engine:
   domains can be scraped concurrently, while every replica shares the spacing.
 - A rotating User-Agent pool is used; every raw response is archived to MinIO
   under `scrapers/<portal>/<date>/<sha256>.html` before parsing.
-- Listings are filtered strictly against `33760000-5`, `19520000-7`,
-  `33141420-0` and `39830000-9`. Cards missing a CPV/deadline are enriched from
-  the detail page before the filter is applied.
+- Listings are matched by the CPV families for hygiene paper (`3376`, `3377`),
+  cleaning/polishing products (`3981`, `3982`, `3983`), refuse sacks (`1964`),
+  disposable/surgical gloves (`184243`, `331414`), household cleaning tools
+  (`392243`), cleaning cloths (`395258`) and plastic products (`1952`). German
+  national portals often omit CPV codes, so a product-keyword fallback
+  (`Reinigungsmittel`, `Hygienepapier`, `Handschuhe`, `Müllsäcke`, …) keeps those
+  notices instead of silently dropping them. The matched keywords are stored in
+  `tender.metadata.matched_keywords`.
+- `NetServer` portals search a configurable `metadata.search_terms` list and merge
+  the result sets; this is required because their plain listings contain mostly
+  construction notices.
 - Detail pages are harvested for GAEB/PDF/ZIP attachments
   (`SCRAPER_HARVEST_ATTACHMENTS`, on by default). Each file is downloaded with
   the same robots/rate-limit/User-Agent guardrails, capped at

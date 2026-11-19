@@ -8,18 +8,29 @@ common listing/detail HTML behaviour and take the portal URL from
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, ClassVar, cast
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+
+from bs4 import BeautifulSoup
 
 from src.config import Settings
-from src.scrapers.base_scraper import BaseScraper, ObjectWriter
+from src.scrapers.base_scraper import BaseScraper, ObjectWriter, ScrapeReport
 from src.scrapers.domain_limits import DomainRateLimiter
-from src.scrapers.html_portal import HTMLPortalScraper
+from src.scrapers.html_portal import HTMLPortalScraper, _cpvs, _ParsedCard, _procedure, _text
+from src.scrapers.models import (
+    DiscoveredTender,
+    match_target_keywords,
+    parse_portal_date,
+    parse_portal_datetime,
+)
 from src.scrapers.portal_config import PortalTarget
 
 __all__ = [
     "ENGINE_REGISTRY",
     "CosinexEngineScraper",
     "EngineScraperError",
+    "NetServerScraper",
     "RibEngineScraper",
     "StandardEVergabeScraper",
     "build_engine_scraper",
@@ -55,6 +66,69 @@ class CosinexEngineScraper(HTMLPortalScraper):
         "/publication/",
     )
 
+    @classmethod
+    def _select_cards(cls, soup: BeautifulSoup) -> list[Any]:
+        direct = [
+            row for row in soup.select("table tbody tr") if row.select_one("a[href*='projectForwarding']")
+        ]
+        if direct:
+            return direct
+        return super()._select_cards(soup)
+
+    @classmethod
+    def parse_cards(
+        cls,
+        html: str,
+        page_url: str,
+        *,
+        raw_object: str | None = None,
+    ) -> list[_ParsedCard]:
+        soup = BeautifulSoup(html, "html.parser")
+        rows = cls._select_cards(soup)
+        if not any(row.select_one("a[href*='projectForwarding']") for row in rows):
+            return super().parse_cards(html, page_url, raw_object=raw_object)
+        cards: dict[str, _ParsedCard] = {}
+        for row in rows:
+            link = row.select_one("a[href*='projectForwarding']")
+            if link is None:
+                continue
+            href = str(link.get("href", "")).strip()
+            if not href:
+                continue
+            url = urljoin(page_url, href)
+            cells = row.find_all("td", recursive=False)
+            if len(cells) < 5:
+                continue
+            title = _text(cells[2])
+            if not title:
+                continue
+            deadline_node = cells[1].select_one("abbr")
+            deadline_text = (
+                str(deadline_node.get("title", "")) if deadline_node is not None else _text(cells[1])
+            )
+            deadline = parse_portal_datetime(deadline_text.replace("24:00", "23:59"))
+            publication = parse_portal_date(_text(cells[0]))
+            query = dict(parse_qsl(urlsplit(url).query))
+            portal_id = str(query.get("pid") or url.rsplit("/", 1)[-1])[:64]
+            text = " ".join(row.get_text(" ", strip=True).split())
+            card = _ParsedCard(
+                url=url,
+                title=title[:512],
+                client=_text(cells[4]) or None,
+                deadline=deadline,
+                cpv_codes=_cpvs(row, text),
+                publication_date=publication,
+                procedure=_procedure(_text(cells[3])),
+                portal_id=portal_id,
+                text=text,
+                raw_object=raw_object,
+            )
+            cards.setdefault(card.url, card)
+        return list(cards.values())
+
+    def _needs_detail(self, card: _ParsedCard) -> bool:
+        return not card.cpv_codes and bool(match_target_keywords(card.title, card.text))
+
 
 class RibEngineScraper(HTMLPortalScraper):
     """RIB iTWO portals, including the iframe-based Bayern publication list."""
@@ -63,6 +137,8 @@ class RibEngineScraper(HTMLPortalScraper):
     follow_iframe = True
     fetch_details = True
     card_selectors: ClassVar[tuple[str, ...]] = (
+        "li[id^='tender-']",
+        ".item",
         "article",
         ".tender",
         ".search-result",
@@ -81,6 +157,135 @@ class RibEngineScraper(HTMLPortalScraper):
         "/detail/",
         "/publication/",
     )
+
+
+class NetServerScraper(HTMLPortalScraper):
+    """Vergabe@Net ``NetServer`` portals (BW, Bremen, Hessen, MV, Saarland)."""
+
+    engine_name: ClassVar[str] = "netserver"
+    follow_iframe = False
+    fetch_details = True
+    card_selectors: ClassVar[tuple[str, ...]] = ("tr.publicationDetail",)
+    search_terms: ClassVar[tuple[str, ...]] = ()
+
+    @classmethod
+    def _select_cards(cls, soup: BeautifulSoup) -> list[Any]:
+        return [row for row in soup.select("tr.publicationDetail") if str(row.get("data-oid", "")).strip()]
+
+    def _needs_detail(self, card: _ParsedCard) -> bool:
+        """Only enrich likely product matches; the listing has no CPV codes."""
+
+        return not card.cpv_codes and bool(match_target_keywords(card.title, card.text))
+
+    @staticmethod
+    def _search_url(url: str, term: str) -> str:
+        parts = urlsplit(url)
+        query = dict(parse_qsl(parts.query, keep_blank_values=True))
+        query["function"] = "Search"
+        query["Searchkey"] = term
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+
+    async def discover(
+        self,
+        *,
+        max_pages: int | None = None,
+        since: datetime | None = None,
+    ) -> list[DiscoveredTender]:
+        """Search each configured product term and merge the result sets."""
+
+        terms = tuple(term for term in self.search_terms if term.strip())
+        if not terms:
+            return await super().discover(max_pages=max_pages, since=since)
+
+        original_url = self.start_url
+        discovered: dict[str, DiscoveredTender] = {}
+        pages_fetched = 0
+        skipped_cpv = 0
+        skipped_invalid = 0
+        skipped_stale = 0
+        errors: list[str] = []
+        try:
+            for term in terms:
+                self.start_url = self._search_url(original_url, term)
+                batch = await super().discover(max_pages=max_pages, since=since)
+                report = self.last_report
+                if report is not None:
+                    pages_fetched += report.pages_fetched
+                    skipped_cpv += report.skipped_cpv
+                    skipped_invalid += report.skipped_invalid
+                    skipped_stale += report.skipped_stale
+                    errors.extend(report.errors)
+                for tender in batch:
+                    discovered.setdefault(tender.portal_id, tender)
+        finally:
+            self.start_url = original_url
+
+        self.last_report = ScrapeReport(
+            portal=self.portal_name,
+            discovered=tuple(discovered.values()),
+            pages_fetched=pages_fetched,
+            skipped_cpv=skipped_cpv,
+            skipped_invalid=skipped_invalid,
+            skipped_stale=skipped_stale,
+            errors=tuple(errors),
+        )
+        return list(discovered.values())
+
+    @staticmethod
+    def _row_text(row: Any, selector: str) -> str:
+        cell = row.select_one(selector)
+        return _text(cell) if cell is not None else ""
+
+    @staticmethod
+    def _detail_url(page_url: str, oid: str, category: str) -> str:
+        parts = urlsplit(page_url)
+        base = f"{parts.scheme}://{parts.netloc}{parts.path.rsplit('/', 1)[0]}/"
+        query = urlencode(
+            {
+                "function": "Detail",
+                "TOID": oid,
+                "Category": category or "InvitationToTender",
+            }
+        )
+        return urljoin(base, f"PublicationControllerServlet?{query}")
+
+    @classmethod
+    def parse_cards(
+        cls,
+        html: str,
+        page_url: str,
+        *,
+        raw_object: str | None = None,
+    ) -> list[_ParsedCard]:
+        soup = BeautifulSoup(html, "html.parser")
+        cards: dict[str, _ParsedCard] = {}
+        for row in cls._select_cards(soup):
+            oid = str(row.get("data-oid", "")).strip()
+            category = str(row.get("data-category", "")).strip() or "InvitationToTender"
+            title = cls._row_text(row, "td.tender")
+            if not title:
+                continue
+            text = " ".join(row.get_text(" ", strip=True).split())
+            deadline_text = cls._row_text(row, "td.tenderDeadline").replace("24:00", "23:59")
+            deadline = parse_portal_datetime(deadline_text) if deadline_text else None
+            publication = None
+            date_cell = row.select_one("td")
+            if date_cell is not None:
+                publication = parse_portal_date(_text(date_cell))
+            card = _ParsedCard(
+                url=cls._detail_url(page_url, oid, category),
+                title=title[:512],
+                client=cls._row_text(row, "td.tenderAuthority") or None,
+                deadline=deadline,
+                cpv_codes=_cpvs(row, text),
+                publication_date=publication,
+                procedure=_procedure(cls._row_text(row, "td.tenderType")),
+                portal_id=oid[:64],
+                text=text,
+                raw_object=raw_object,
+            )
+            cards.setdefault(card.url, card)
+        return list(cards.values())
 
 
 class StandardEVergabeScraper(HTMLPortalScraper):
@@ -111,6 +316,7 @@ class StandardEVergabeScraper(HTMLPortalScraper):
 
 ENGINE_REGISTRY: dict[str, type[HTMLPortalScraper]] = {
     "cosinex": CosinexEngineScraper,
+    "netserver": NetServerScraper,
     "rib": RibEngineScraper,
     "standard": StandardEVergabeScraper,
     # The XVergabe/DTVP standard uses the same generic HTML listing contract.
@@ -146,6 +352,9 @@ def build_engine_scraper(
             "portal_name": target.portal_name,
             "portal_code": target.portal_code,
             "start_url": target.start_url,
+            "search_terms": tuple(
+                str(term).strip() for term in target.metadata.get("search_terms", ()) if str(term).strip()
+            ),
         },
     )
     return cast(

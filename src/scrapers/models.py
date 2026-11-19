@@ -19,12 +19,16 @@ from src.models.schemas import Tender
 
 __all__ = [
     "HYGIENE_CPV_CODES",
+    "HYGIENE_CPV_PREFIXES",
+    "HYGIENE_KEYWORDS",
     "DiscoveredTender",
     "PortalAttachment",
     "cpv_base",
     "extract_cpv_codes",
     "filter_hygiene_cpv",
     "is_hygiene_cpv",
+    "match_target_keywords",
+    "matches_target",
     "normalize_cpv",
     "parse_portal_date",
     "parse_portal_datetime",
@@ -32,12 +36,95 @@ __all__ = [
 
 HYGIENE_CPV_CODES: tuple[str, ...] = (
     "33760000-5",  # Toilettenpapier, Taschentücher, Handtücher, Servietten
-    "19520000-7",  # Kunststofferzeugnisse
-    "33141420-0",  # Chirurgische Handschuhe
+    "33770000-8",  # Hygienepapier / Einwegpapierprodukte
+    "39810000-3",  # Duftstoffe, Wachse, Polituren
+    "39820000-6",  # Tenside / Oberflächenreiniger
     "39830000-9",  # Reinigungsmittel
+    "19520000-7",  # Kunststofferzeugnisse / Verpackungen
+    "19640000-2",  # Müllsäcke und Abfallbeutel
+    "18424300-0",  # Einweghandschuhe
+    "33141420-0",  # Chirurgische Handschuhe
+    "39224300-7",  # Besen, Bürsten, Haushaltsreinigungsartikel
+    "39525800-6",  # Reinigungstücher
+)
+
+# Prefix matching keeps future sub-codes in the same product families covered.
+HYGIENE_CPV_PREFIXES: tuple[str, ...] = (
+    "3376",  # toilet paper, handkerchiefs, hand towels, serviettes
+    "3377",  # sanitary paper
+    "3981",  # odoriferous preparations and waxes
+    "3982",  # organic surface-active agents
+    "3983",  # cleaning products
+    "1952",  # plastic products / packaging
+    "1964",  # polythene waste and refuse sacks/bags
+    "184243",  # disposable gloves
+    "331414",  # surgical gloves
+    "392243",  # household cleaning brushes, buckets, bins
+    "395258",  # cleaning cloths
+)
+
+HYGIENE_KEYWORDS: tuple[str, ...] = (
+    "reinigungsmittel",
+    "reinigungs-",
+    "hygienematerial",
+    "hygienepapier",
+    "hygieneartikel",
+    "hygienespender",
+    "hygiene papier",
+    "toilettenpapier",
+    "papierhandtuch",
+    "handtuch",
+    "wischtuch",
+    "putztuch",
+    "reinigungstuch",
+    "reinigungstücher",
+    "microfaser",
+    "mopp",
+    "papierserviette",
+    "serviette",
+    "taschentuch",
+    "putzmittel",
+    "waschmittel",
+    "spülmittel",
+    "geschirrspül",
+    "bodenreiniger",
+    "sanitärreiniger",
+    "desinfektionsmittel",
+    "flächendesinfektion",
+    "handdesinfektion",
+    "seifenspender",
+    "schaumseife",
+    "flüssigseife",
+    "handseife",
+    "müllsack",
+    "müllsäcke",
+    "müllsäcken",
+    "müllbeutel",
+    "abfallsack",
+    "abfallsäcke",
+    "abfallbeutel",
+    "abfallbehälter",
+    "müllbehälter",
+    "einweghandschuh",
+    "nitrilhandschuh",
+    "latexhandschuh",
+    "arbeitshandschuh",
+    "schutzhandschuh",
+    "handschuh",
+    "besen",
+    "bürste",
+    "eimer",
+    "cleaning product",
+    "cleaning cloth",
+    "cleaning agent",
+    "hygiene paper",
+    "refuse sack",
+    "waste bag",
+    "disposable glove",
 )
 
 _HYGIENE_BASES = frozenset(code.split("-", 1)[0] for code in HYGIENE_CPV_CODES)
+_HYGIENE_PREFIXES = tuple(prefix for prefix in HYGIENE_CPV_PREFIXES if prefix.isdigit())
 _CPV_RE = re.compile(r"(?<!\d)(\d{8})(?:-(\d))?(?!\d)")
 _BERLIN = ZoneInfo("Europe/Berlin")
 _MONTHS = {
@@ -125,10 +212,12 @@ def cpv_base(value: str) -> str | None:
 
 
 def is_hygiene_cpv(value: str) -> bool:
-    """Strict match against the four approved CPV code families."""
+    """Match a CPV against the approved hygiene/cleaning product families."""
 
     base = cpv_base(value)
-    return base is not None and base in _HYGIENE_BASES
+    if base is None:
+        return False
+    return base in _HYGIENE_BASES or any(base.startswith(prefix) for prefix in _HYGIENE_PREFIXES)
 
 
 def filter_hygiene_cpv(values: list[str] | tuple[str, ...]) -> tuple[str, ...]:
@@ -140,6 +229,26 @@ def filter_hygiene_cpv(values: list[str] | tuple[str, ...]) -> tuple[str, ...]:
         if normalized is not None and is_hygiene_cpv(normalized) and normalized not in result:
             result.append(normalized)
     return tuple(result)
+
+
+def match_target_keywords(*values: str | None) -> tuple[str, ...]:
+    """Return the product keywords found in a title/description.
+
+    Many German national and municipal notices omit CPV codes entirely. The
+    keyword fallback keeps those notices from being silently discarded.
+    """
+
+    text = " ".join(value for value in values if value).casefold()
+    return tuple(keyword for keyword in HYGIENE_KEYWORDS if keyword in text)
+
+
+def matches_target(
+    cpv_codes: list[str] | tuple[str, ...],
+    *values: str | None,
+) -> bool:
+    """True when a notice matches by CPV family or by product keywords."""
+
+    return bool(filter_hygiene_cpv(cpv_codes)) or bool(match_target_keywords(*values))
 
 
 def extract_cpv_codes(text: str) -> tuple[str, ...]:
@@ -317,8 +426,9 @@ class DiscoveredTender:
         if self.submission_deadline.tzinfo is None:
             raise ValueError("submission_deadline must be timezone-aware")
         matched = filter_hygiene_cpv(self.cpv_codes)
-        if not matched:
-            raise ValueError("discovered tender has no approved hygiene/cleaning CPV code")
+        keywords = match_target_keywords(self.title, self.description)
+        if not matched and not keywords:
+            raise ValueError("discovered tender matches neither a hygiene/cleaning CPV nor a product keyword")
         if not self.title.strip():
             raise ValueError("discovered tender has no title")
         if not self.detail_url.startswith(("http://", "https://")):
@@ -328,6 +438,7 @@ class DiscoveredTender:
         """Map portal metadata onto the strict ``Tender`` schema."""
 
         now = datetime.now(UTC)
+        keywords = match_target_keywords(self.title, self.description)
         metadata = {
             **_jsonable(dict(self.metadata)),
             "portal": self.portal,
@@ -338,6 +449,7 @@ class DiscoveredTender:
             "raw_objects": list(self.raw_objects),
             "attachments": [attachment.as_dict() for attachment in self.attachments],
             "attachment_objects": [attachment.object_name for attachment in self.attachments],
+            "matched_keywords": list(keywords),
         }
         return Tender(
             tender_number=_safe_number(self.portal_code, self.portal_id, self.detail_url),

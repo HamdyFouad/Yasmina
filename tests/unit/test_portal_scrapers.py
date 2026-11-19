@@ -11,9 +11,12 @@ import httpx
 from src.config import Settings
 from src.models.enums import ProcurementProcedure, TenderSourceFormat, TenderStatus
 from src.scrapers.bayern_vergabe import BayernVergabeScraper
+from src.scrapers.engines import CosinexEngineScraper, NetServerScraper
 from src.scrapers.models import (
     filter_hygiene_cpv,
     is_hygiene_cpv,
+    match_target_keywords,
+    matches_target,
     parse_portal_datetime,
 )
 from src.scrapers.oeffentlichevergabe import OeffentlicheVergabeScraper
@@ -59,15 +62,94 @@ def make_transport(routes: dict[str, str]) -> tuple[httpx.MockTransport, list[ht
     return httpx.MockTransport(handler), requests
 
 
-def test_cpv_filter_is_exact_and_accepts_missing_check_digit() -> None:
+def test_cpv_filter_covers_cleaning_and_hygiene_families() -> None:
     assert is_hygiene_cpv("33760000-5")
+    assert is_hygiene_cpv("33761000-2")
     assert is_hygiene_cpv("33760000")
-    assert not is_hygiene_cpv("33760001-5")
+    assert is_hygiene_cpv("19640000-2")
+    assert is_hygiene_cpv("18424300-0")
+    assert is_hygiene_cpv("39525800-6")
     assert not is_hygiene_cpv("45442100-8")
-    assert filter_hygiene_cpv(("33760000-5", "39830000-9", "45442100-8", "33760000-5")) == (
+    assert filter_hygiene_cpv(("33760000-5", "39830000-9", "45442100-8", "19640000-2", "33760000-5")) == (
         "33760000-5",
         "39830000-9",
+        "19640000-2",
     )
+
+
+def test_keyword_filter_catches_notices_without_cpv_codes() -> None:
+    assert set(match_target_keywords("Rahmenvertrag Hygienepapier und Hygienematerial")) == {
+        "hygienepapier",
+        "hygienematerial",
+    }
+    assert matches_target((), "Lieferung von Reinigungsmitteln und Müllsäcken")
+    assert matches_target((), "Einweghandschuhe für den Rettungsdienst")
+    assert not matches_target((), "Erneuerung der Straßenbeleuchtung")
+
+
+def test_netserver_rows_become_cards_without_anchors() -> None:
+    html = """
+    <table><tbody>
+      <tr class="publicationDetail" data-oid="54321-NetTender-abc" data-category="InvitationToTender">
+        <td>20.11.2026</td>
+        <td class="tender">Rahmenvertrag Reinigungsmittel und Hygienepapier</td>
+        <td class="tenderAuthority">Stadt Beispiel</td>
+        <td class="tenderType">Offenes Verfahren</td>
+        <td class="tenderType">UVgO/VgV</td>
+        <td class="tenderDeadline">17.12.2026 24:00</td>
+      </tr>
+    </tbody></table>
+"""
+    cards = NetServerScraper.parse_cards(
+        html,
+        "https://vergabe.landbw.de/NetServer/PublicationSearchControllerServlet?function=Search",
+    )
+
+    assert len(cards) == 1
+    card = cards[0]
+    assert card.portal_id == "54321-NetTender-abc"
+    assert card.title == "Rahmenvertrag Reinigungsmittel und Hygienepapier"
+    assert card.client == "Stadt Beispiel"
+    assert card.deadline is not None and card.deadline.isoformat().startswith("2026-12-17T23:59")
+    assert "PublicationControllerServlet?function=Detail" in card.url
+    assert "TOID=54321-NetTender-abc" in card.url
+
+
+def test_cosinex_project_table_rows_parse_columns() -> None:
+    html = """
+    <table><tbody><tr>
+      <td><abbr title="20.11.2026 um 00:00 Uhr">20.11.2026</abbr></td>
+      <td><abbr title="17.12.2026 um 09:30 Uhr">17.12.2026</abbr></td>
+      <td class="word-break">Lieferung von Einweghandschuhen</td>
+      <td>UVgO<br>Ausschreibung</td>
+      <td>Stadt Beispiel</td>
+      <td><a href="https://portal.example/VMPCenter/public/company/projectForwarding.do?pid=12345">open</a></td>
+    </tr></tbody></table>
+"""
+    cards = CosinexEngineScraper.parse_cards(html, "https://portal.example/VMPCenter/company/welcome.do")
+
+    assert len(cards) == 1
+    card = cards[0]
+    assert card.portal_id == "12345"
+    assert card.title == "Lieferung von Einweghandschuhen"
+    assert card.client == "Stadt Beispiel"
+    assert card.deadline is not None and card.deadline.isoformat().startswith("2026-12-17T09:30")
+    assert card.url.endswith("projectForwarding.do?pid=12345")
+
+
+def test_cosinex_falls_back_to_generic_article_cards() -> None:
+    html = """
+    <article>
+      <h2><a href="/vergabe/notice/1">Lieferung von Hygienepapier</a></h2>
+      <p class="client">Stadt Beispiel</p>
+      <p class="deadline">Abgabefrist: 17.12.2026 09:30</p>
+      <p>CPV: 33760000-5</p>
+    </article>
+"""
+    cards = CosinexEngineScraper.parse_cards(html, "https://portal.example/vergabe")
+    assert len(cards) == 1
+    assert cards[0].title == "Lieferung von Hygienepapier"
+    assert cards[0].cpv_codes == ("33760000-5",)
 
 
 def test_german_and_english_deadline_formats() -> None:
