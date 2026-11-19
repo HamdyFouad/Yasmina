@@ -7,6 +7,7 @@ the HTML engine only when the feed fails and ``fallback_to_html`` is enabled.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import xml.etree.ElementTree as ET
@@ -15,11 +16,17 @@ from datetime import UTC, date, datetime
 from typing import Any, ClassVar, cast
 from urllib.parse import urljoin
 
+import httpx
 from defusedxml import ElementTree as SafeET
 
 from src.config import Settings
 from src.models.enums import ProcurementProcedure
-from src.scrapers.base_scraper import BaseScraper, ObjectWriter, ScrapeReport
+from src.scrapers.base_scraper import (
+    BaseScraper,
+    ObjectWriter,
+    ScrapeReport,
+    ScraperHTTPError,
+)
 from src.scrapers.domain_limits import DomainRateLimiter
 from src.scrapers.models import (
     DiscoveredTender,
@@ -197,33 +204,88 @@ class ApiFeedScraper(BaseScraper):
             return []
         return [item for item in raw_items if isinstance(item, Mapping)]
 
-    async def discover(
-        self,
-        *,
-        max_pages: int | None = None,
-        since: datetime | None = None,
-    ) -> list[DiscoveredTender]:
-        page = await self.fetch(self.api_config.url)
-        if self.api_config.format == "json":
-            payload = json.loads(page.text)
-        else:
-            item_tag = self.mapping.get("items", "notice")
-            payload = _xml_items(page.text, item_tag)
-            if isinstance(payload, list):
-                payload = {self.mapping.get("items", "notice"): payload}
+    async def _post_query(self, payload: Mapping[str, Any]) -> Any:
+        """POST a JSON query to a search API and return the decoded body."""
 
+        headers = {"Accept": "application/json", **dict(self.api_config.headers)}
+        client = self._client
+        owns_client = client is None
+        if client is None:
+            client = httpx.AsyncClient(
+                timeout=self.settings.scraper_timeout_seconds,
+                follow_redirects=True,
+            )
+        try:
+            try:
+                response = await client.post(
+                    self.api_config.url,
+                    json=dict(payload),
+                    headers=headers,
+                )
+            except httpx.HTTPError as exc:
+                raise ScraperHTTPError(f"API search request failed: {exc}") from exc
+            if not 200 <= response.status_code < 300:
+                raise ScraperHTTPError(
+                    f"API search returned {response.status_code} for {self.api_config.url}",
+                    status_code=response.status_code,
+                )
+            try:
+                return response.json()
+            except ValueError as exc:
+                raise ScraperHTTPError(f"API search returned invalid JSON for {self.api_config.url}") from exc
+        finally:
+            if owns_client:
+                await client.aclose()
+
+    async def _query_items(self, max_pages: int | None) -> tuple[list[Mapping[str, Any]], int]:
+        """Run a paginated POST search and concatenate its result rows."""
+
+        base = copy.deepcopy(dict(self.api_config.query))
+        page_config = base.get("PAGE")
+        page_data: Mapping[str, Any] = page_config if isinstance(page_config, Mapping) else {}
+        has_page = bool(page_data)
+        page_size = int(page_data.get("size", 0)) if has_page else 0
+        start_page = int(page_data.get("number", 0)) if has_page else 0
+        limit = max_pages or self.settings.scraper_max_pages
+        items: list[Mapping[str, Any]] = []
+        pages_fetched = 0
+        for offset in range(limit):
+            payload = copy.deepcopy(base)
+            if has_page:
+                page = dict(payload.get("PAGE", {}))
+                page["number"] = start_page + offset
+                payload["PAGE"] = page
+            body = await self._post_query(payload)
+            pages_fetched += 1
+            batch = self._items(body)
+            items.extend(batch)
+            if not has_page or page_size <= 0 or len(batch) < page_size:
+                break
+        return items, pages_fetched
+
+    def _build_discovered(
+        self,
+        items: list[Mapping[str, Any]],
+        *,
+        since: datetime | None,
+        pages_fetched: int,
+        raw_object: str | None,
+    ) -> list[DiscoveredTender]:
         since_date = since.date() if since is not None else None
         discovered: list[DiscoveredTender] = []
         skipped_cpv = 0
         skipped_invalid = 0
         errors: list[str] = []
-        for item in self._items(payload):
+        seen_portal_ids: set[str] = set()
+        for item in items:
             portal_id = (
                 _text(_lookup(item, self.mapping.get("id")))
                 or hashlib.sha256(json.dumps(item, sort_keys=True, default=str).encode("utf-8")).hexdigest()[
                     :16
                 ]
             )
+            if portal_id in seen_portal_ids:
+                continue
             title = _text(_lookup(item, self.mapping.get("title")))
             client = _text(_lookup(item, self.mapping.get("client"))) or "Unbekannter Auftraggeber"
             deadline = self._parse_deadline(item)
@@ -238,6 +300,7 @@ class ApiFeedScraper(BaseScraper):
                 errors.append(f"{portal_id}: missing title or deadline")
                 skipped_invalid += 1
                 continue
+            seen_portal_ids.add(portal_id)
             try:
                 discovered.append(
                     DiscoveredTender(
@@ -251,8 +314,12 @@ class ApiFeedScraper(BaseScraper):
                         cpv_codes=cpv_codes,
                         publication_date=publication_date,
                         procedure=ProcurementProcedure.OPEN_PROCEDURE,
-                        raw_object=page.archived_object,
-                        metadata={"listing": self.api_config.type, "api_url": self.api_config.url},
+                        raw_object=raw_object,
+                        metadata={
+                            "listing": self.api_config.type,
+                            "api_url": self.api_config.url,
+                            "api_query": bool(self.api_config.query),
+                        },
                     )
                 )
             except Exception as exc:
@@ -262,12 +329,43 @@ class ApiFeedScraper(BaseScraper):
         self.last_report = ScrapeReport(
             portal=self.portal_name,
             discovered=tuple(discovered),
-            pages_fetched=1,
+            pages_fetched=pages_fetched,
             skipped_cpv=skipped_cpv,
             skipped_invalid=skipped_invalid,
             errors=tuple(errors),
         )
         return discovered
+
+    async def discover(
+        self,
+        *,
+        max_pages: int | None = None,
+        since: datetime | None = None,
+    ) -> list[DiscoveredTender]:
+        if self.api_config.query:
+            items, pages_fetched = await self._query_items(max_pages)
+            return self._build_discovered(
+                items,
+                since=since,
+                pages_fetched=pages_fetched,
+                raw_object=None,
+            )
+
+        page = await self.fetch(self.api_config.url)
+        if self.api_config.format == "json":
+            payload = json.loads(page.text)
+        else:
+            item_tag = self.mapping.get("items", "notice")
+            payload = _xml_items(page.text, item_tag)
+            if isinstance(payload, list):
+                payload = {self.mapping.get("items", "notice"): payload}
+
+        return self._build_discovered(
+            self._items(payload),
+            since=since,
+            pages_fetched=1,
+            raw_object=page.archived_object,
+        )
 
 
 class TEDApiScraper(ApiFeedScraper):

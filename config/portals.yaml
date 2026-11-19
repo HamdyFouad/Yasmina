@@ -36,6 +36,46 @@ portals:
     metadata:
       verified: true
       domain: public-procurement
+    api:
+      type: feed
+      url: https://oeffentlichevergabe.de/bkmk/searches
+      format: json
+      fallback_to_html: false
+      detail_url_template: "https://oeffentlichevergabe.de/ui/de/search/details?noticeId={id}"
+      mapping:
+        items: elements
+        id: noticeIdentifier
+        title: noticeTitle.0.value
+        client: buyers.0.name
+        deadline: deadlineReceiptTenders
+        cpv: mainCpvCode
+        publication_date: publicationDate
+      query:
+        SELECT: ALL
+        WHERE:
+          - fields: ["active"]
+            operator: "="
+            operands: [true]
+          - fields: ["allCpvCodes"]
+            operator: STARTS_WITH
+            operands: ["3376", "1952", "3314", "3983"]
+          - fields: ["noticeType"]
+            operator: IN
+            operands:
+              - pin-cfc-standard
+              - qu-sy
+              - cn-standard
+              - subco
+              - cn-desg
+              - pin-cfc-social
+              - cn-social
+        FROM: lots
+        PAGE:
+          number: 0
+          size: 100
+        ORDER:
+          field: publicationDate
+          direction: DESC
 
   - id: nrw
     name: "e-Vergabe NRW"

@@ -761,10 +761,36 @@ portals:
       fallback_to_html: true
 ```
 
-Only targets with `enabled: true` are scraped. The shipped catalogue enables the
-two live-verified portals (`bayern`, `bund`); the remaining 118 entries are
-discovery targets with `verified: false` and must be checked before enabling.
-Add or enable targets by editing the YAML only.
+When `api.query` is present the adapter sends it as a JSON `POST` (rather than
+`GET`) and, if the query has a `PAGE` object, requests subsequent pages until
+`max_pages`. The optional `mapping` block maps the feed's field names onto the
+normalized tender fields. The federal `bund` target uses the official
+Bekanntmachungsservice search API this way:
+
+```yaml
+api:
+  type: feed
+  url: https://oeffentlichevergabe.de/bkmk/searches
+  format: json
+  fallback_to_html: false
+  mapping:
+    items: elements
+    id: noticeIdentifier
+    title: noticeTitle.0.value
+    client: buyers.0.name
+    deadline: deadlineReceiptTenders
+    cpv: mainCpvCode
+    publication_date: publicationDate
+  query:
+    SELECT: ALL
+    FROM: lots
+    PAGE: {number: 0, size: 100}
+```
+
+Only targets with `enabled: true` are scraped. The shipped catalogue enables
+`bund` (official search API) and `bayern` (HTML target); the remaining entries
+are discovery targets with `verified: false` and must be checked before
+enabling. Add or enable targets by editing the YAML only.
 
 Discovery guardrails are shared by every engine:
 

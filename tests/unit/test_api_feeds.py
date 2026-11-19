@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC
 
 import httpx
@@ -119,6 +120,90 @@ async def test_ted_json_feed_extracts_hygiene_notices() -> None:
     assert notice.submission_deadline.astimezone(UTC).date().isoformat() == "2026-04-30"
     assert notice.detail_url.endswith("123456-2026")
     assert scraper.last_report is not None
+    assert scraper.last_report.skipped_cpv == 1
+
+
+async def test_post_query_feed_extracts_hygiene_notices() -> None:
+    payload = {
+        "elements": [
+            {
+                "noticeIdentifier": "notice-1",
+                "noticeTitle": [{"value": "Reinigungsmittel für Verwaltungsgebäude"}],
+                "buyers": [{"name": "Stadt Beispiel"}],
+                "mainCpvCode": "39830000",
+                "deadlineReceiptTenders": "2026-12-08T12:00:00+01:00",
+                "publicationDate": "2026-11-19T20:00:00+01:00",
+            },
+            {
+                "noticeIdentifier": "notice-1",
+                "noticeTitle": [{"value": "Duplicate lot"}],
+                "buyers": [{"name": "Stadt Beispiel"}],
+                "mainCpvCode": "39830000",
+                "deadlineReceiptTenders": "2026-12-08T12:00:00+01:00",
+            },
+            {
+                "noticeIdentifier": "notice-2",
+                "noticeTitle": [{"value": "Straßenbau"}],
+                "buyers": [{"name": "Stadt Beispiel"}],
+                "mainCpvCode": "45233120",
+                "deadlineReceiptTenders": "2026-12-08T12:00:00+01:00",
+            },
+        ]
+    }
+    target = PortalTarget(
+        id="bund",
+        name="Bund",
+        start_url="https://oeffentlichevergabe.de/ui/search",
+        engine="standard",
+        portal_name="bund",
+        portal_code="OV",
+        enabled=True,
+        api=PortalApiConfig(
+            type="feed",
+            url="https://oeffentlichevergabe.de/bkmk/searches",
+            format="json",
+            fallback_to_html=False,
+            mapping={
+                "items": "elements",
+                "id": "noticeIdentifier",
+                "title": "noticeTitle.0.value",
+                "client": "buyers.0.name",
+                "deadline": "deadlineReceiptTenders",
+                "cpv": "mainCpvCode",
+                "publication_date": "publicationDate",
+            },
+            detail_url_template=("https://oeffentlichevergabe.de/ui/de/search/details?noticeId={id}"),
+            query={
+                "SELECT": "ALL",
+                "FROM": "lots",
+                "PAGE": {"number": 0, "size": 10},
+            },
+        ),
+    )
+    seen_bodies: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        seen_bodies.append(json.loads(request.content))
+        return httpx.Response(200, json=payload)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        scraper = build_api_scraper(
+            target,
+            make_settings(),
+            storage=FakeStorage(),
+            client=http,
+        )
+        discovered = await scraper.discover()
+
+    assert len(discovered) == 1
+    assert discovered[0].portal_id == "notice-1"
+    assert discovered[0].cpv_codes == ("39830000",)
+    assert discovered[0].submission_deadline.isoformat().startswith("2026-12-08T11:00")
+    assert discovered[0].detail_url.endswith("noticeId=notice-1")
+    assert seen_bodies[0]["PAGE"] == {"number": 0, "size": 10}
+    assert scraper.last_report is not None
+    assert scraper.last_report.pages_fetched == 1
     assert scraper.last_report.skipped_cpv == 1
 
 
