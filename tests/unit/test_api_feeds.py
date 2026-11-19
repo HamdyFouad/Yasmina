@@ -282,6 +282,74 @@ async def test_ted_post_query_extracts_current_notices() -> None:
     assert scraper.last_report.skipped_cpv == 1
 
 
+async def test_hamburg_public_api_bootstraps_token_and_pages() -> None:
+    home_html = "<script>var auth_token = 'session-token';</script>"
+    payload = {
+        "totalCount": 1,
+        "results": [
+            {
+                "identifier": "hh-1",
+                "title": "Lieferung von Reinigungsmitteln",
+                "contractingAuthority": "Bezirksamt Hamburg-Mitte",
+                "biddingPeriod": "2026-12-21T11:00:00",
+                "publicationDate": "2026-11-20T00:00:08.107",
+                "info": "Reinigungsmittel und Hygienepapier",
+                "deepLink": "https://fbhh-evergabe.web.hamburg.de/deeplink/hh-1",
+            }
+        ],
+    }
+    target = PortalTarget(
+        id="hamburg",
+        name="Hamburg",
+        start_url="https://fbhh-evergabe.web.hamburg.de/home",
+        engine="standard",
+        portal_name="hamburg",
+        portal_code="HH",
+        enabled=True,
+        api=PortalApiConfig(
+            type="hamburg",
+            url="https://fbhh-evergabe.web.hamburg.de/api/projects",
+            format="json",
+            fallback_to_html=False,
+            mapping={
+                "items": "results",
+                "id": "identifier",
+                "title": "title",
+                "client": "contractingAuthority",
+                "deadline": "biddingPeriod",
+                "url": "deepLink",
+                "description": "info",
+                "publication_date": "publicationDate",
+            },
+            query={"cultureName": "de-DE", "pageSize": 50},
+        ),
+    )
+    seen_tokens: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/home":
+            return httpx.Response(200, text=home_html)
+        assert request.url.path == "/api/projects"
+        seen_tokens.append(request.headers.get("__requestverificationtoken", ""))
+        assert request.url.params["pageIndex"] == "0"
+        return httpx.Response(200, json=payload)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        scraper = build_api_scraper(
+            target,
+            make_settings(),
+            storage=FakeStorage(),
+            client=http,
+        )
+        discovered = await scraper.discover(max_pages=1)
+
+    assert len(discovered) == 1
+    assert discovered[0].portal_id == "hh-1"
+    assert discovered[0].title == "Lieferung von Reinigungsmitteln"
+    assert discovered[0].submission_deadline.isoformat().startswith("2026-12-21T10:00")
+    assert seen_tokens == ["session-token"]
+
+
 async def test_xvergabe_xml_feed_extracts_notices() -> None:
     payload = """
     <notices>

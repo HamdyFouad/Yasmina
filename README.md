@@ -795,21 +795,37 @@ api:
 ### Current state coverage
 
 The catalogue contains all sixteen German state procurement gateways plus the
-federal and EU sources. Eleven are enabled and live-tested:
+federal and EU sources. Thirteen are enabled and live-tested:
 
 | Source | Status |
 |---|---|
 | `bund` | official Bekanntmachungsservice search API — working |
-| `ted` | official TED v3 search API — working |
-| `bw`, `bremen`, `mv`, `sachsen`, `saarland` | Vergabe@Net `NetServer` — enabled |
+| `ted` | official TED v3 search API, German supply notices — working |
+| `bremen` | Vergabe@Net `NetServer` — delivered matching tenders |
+| `hamburg` | public supplier-portal JSON API — delivered matching tenders |
+| `berlin` | official announcements RSS feed — working |
+| `bw`, `mv`, `sachsen`, `saarland` | Vergabe@Net `NetServer` — enabled |
 | `nrw`, `niedersachsen`, `rlp` | Cosinex project tables — enabled |
 | `bayern` | RIB publication iframe — enabled |
 | `hessen` | disabled: `robots.txt` disallows the search endpoint; use an official export |
-| `berlin`, `brandenburg`, `hamburg`, `sachsen-anhalt`, `schleswig-holstein`, `thueringen` | registered but disabled; each needs a portal-specific SPA/form/Liferay adapter |
+| `brandenburg` | disabled: `robots.txt` disallows the whole portal |
+| `sachsen-anhalt`, `schleswig-holstein`, `thueringen` | registered but disabled; each needs a portal-specific form/modal adapter |
 
 The 118 city-level entries remain as discovery targets. Most were checked and are
 stale, duplicated by a state gateway, or dead; they are **not** treated as live
-coverage until a probe returns real matching notices.
+coverage until an audit returns real matching notices.
+
+Run the read-only coverage audit against every enabled source:
+
+```bash
+python scripts/audit_portals.py
+python scripts/audit_portals.py --all --output var/all-portals.json
+```
+
+The audit uses the same API/HTML discovery path as the worker but disables raw
+archival, attachment harvesting and detail enrichment. It writes a machine-readable
+report with per-source `ok` / `zero_results` / `error`, found tender count, pages
+and notes. A source is not considered live merely because its YAML entry exists.
 
 Discovery guardrails are shared by every engine:
 

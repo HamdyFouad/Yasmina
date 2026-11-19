@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
 from datetime import UTC, date, datetime
@@ -40,6 +41,7 @@ from src.scrapers.portal_config import PortalApiConfig, PortalTarget
 
 __all__ = [
     "ApiFeedScraper",
+    "HamburgApiScraper",
     "TEDApiScraper",
     "XVergabeApiScraper",
     "build_api_scraper",
@@ -288,13 +290,14 @@ class ApiFeedScraper(BaseScraper):
             if portal_id in seen_portal_ids:
                 continue
             title = _text(_lookup(item, self.mapping.get("title")))
+            description = _text(_lookup(item, self.mapping.get("description")))
             client = _text(_lookup(item, self.mapping.get("client"))) or "Unbekannter Auftraggeber"
             deadline = self._parse_deadline(item)
             cpv_codes = self._cpv_codes(item)
             publication_date = self._parse_publication(item)
             if since_date is not None and publication_date is not None and publication_date < since_date:
                 continue
-            if not cpv_codes and not match_target_keywords(title):
+            if not cpv_codes and not match_target_keywords(title, description):
                 skipped_cpv += 1
                 continue
             if not title or deadline is None:
@@ -318,6 +321,7 @@ class ApiFeedScraper(BaseScraper):
                         submission_deadline=deadline.astimezone(UTC),
                         cpv_codes=cpv_codes,
                         publication_date=publication_date,
+                        description=description[:8000] or None,
                         procedure=ProcurementProcedure.OPEN_PROCEDURE,
                         raw_object=raw_object,
                         metadata={
@@ -413,6 +417,89 @@ class TEDApiScraper(ApiFeedScraper):
         )
 
 
+class HamburgApiScraper(ApiFeedScraper):
+    """Hamburg's public supplier-portal project search.
+
+    The API is anonymous but requires the per-session ``auth_token`` embedded in
+    the supplier-portal home page and the corresponding ASP.NET session cookie.
+    """
+
+    default_detail_template = None
+
+    async def discover(
+        self,
+        *,
+        max_pages: int | None = None,
+        since: datetime | None = None,
+    ) -> list[DiscoveredTender]:
+        client = self._client
+        owns_client = client is None
+        if client is None:
+            client = httpx.AsyncClient(
+                timeout=self.settings.scraper_timeout_seconds,
+                follow_redirects=True,
+            )
+        try:
+            home = await client.get(
+                self.start_url,
+                headers={"User-Agent": self.next_user_agent()},
+            )
+            if not 200 <= home.status_code < 300:
+                raise ScraperHTTPError(
+                    f"Hamburg supplier portal returned {home.status_code}",
+                    status_code=home.status_code,
+                )
+            match = re.search(r"var auth_token = '([^']+)'", home.text)
+            if match is None:
+                raise ScraperHTTPError("Hamburg supplier portal did not expose auth_token")
+            token = match.group(1)
+            query = copy.deepcopy(dict(self.api_config.query))
+            page_index = int(query.pop("pageIndex", 0))
+            page_size = int(query.pop("pageSize", 50))
+            pages = max_pages or self.settings.scraper_max_pages
+            headers = {
+                "User-Agent": self.next_user_agent(),
+                "Accept": "application/json",
+                "Referer": "https://fbhh-evergabe.web.hamburg.de/",
+                "__requestverificationtoken": token,
+                **dict(self.api_config.headers),
+            }
+            items: list[Mapping[str, Any]] = []
+            pages_fetched = 0
+            for offset in range(pages):
+                params = {
+                    **query,
+                    "pageIndex": page_index + offset,
+                    "pageSize": page_size,
+                }
+                response = await client.get(
+                    self.api_config.url,
+                    params=params,
+                    headers=headers,
+                )
+                if not 200 <= response.status_code < 300:
+                    raise ScraperHTTPError(
+                        f"Hamburg project API returned {response.status_code}",
+                        status_code=response.status_code,
+                    )
+                body = response.json()
+                batch = self._items(body)
+                pages_fetched += 1
+                items.extend(batch)
+                total = int(body.get("totalCount", 0) or 0)
+                if len(batch) < page_size or len(items) >= total:
+                    break
+            return self._build_discovered(
+                items,
+                since=since,
+                pages_fetched=pages_fetched,
+                raw_object=None,
+            )
+        finally:
+            if owns_client:
+                await client.aclose()
+
+
 class XVergabeApiScraper(ApiFeedScraper):
     """XVergabe/DTVP XML feed adapter."""
 
@@ -420,6 +507,7 @@ class XVergabeApiScraper(ApiFeedScraper):
 
 
 _API_TYPES: dict[str, type[ApiFeedScraper]] = {
+    "hamburg": HamburgApiScraper,
     "ted": TEDApiScraper,
     "xvergabe": XVergabeApiScraper,
     "dtvp": XVergabeApiScraper,

@@ -113,16 +113,26 @@ portals:
 
   - id: berlin
     name: "Vergabeplattform Berlin"
-    start_url: https://www.berlin.de/vergabeplattform/
+    start_url: https://www.berlin.de/vergabeplattform/veroeffentlichungen/bekanntmachungen/feed.rss
     engine: standard
     portal_code: "BE"
     portal_name: "berlin"
     region: "Berlin"
-    enabled: false
+    enabled: true
     metadata:
-      verified: false
+      verified: true
       domain: public-procurement
-      note: "JavaScript procurement portal; requires a portal-specific adapter/API"
+    api:
+      type: feed
+      url: https://www.berlin.de/vergabeplattform/veroeffentlichungen/bekanntmachungen/feed.rss
+      format: xml
+      fallback_to_html: false
+      mapping:
+        items: item
+        id: guid
+        title: title
+        deadline: description
+        url: link
 
   - id: hamburg
     name: "eVergabe Hamburg"
@@ -131,11 +141,29 @@ portals:
     portal_code: "HH"
     portal_name: "hamburg"
     region: "Hamburg"
-    enabled: false
+    enabled: true
     metadata:
-      verified: false
+      verified: true
       domain: public-procurement
-      note: "Bieterportal SPA; requires the public search API or an official export"
+    api:
+      type: hamburg
+      url: https://fbhh-evergabe.web.hamburg.de/evergabe.bieter/api/supplier/project/public
+      format: json
+      fallback_to_html: false
+      mapping:
+        items: results
+        id: identifier
+        title: title
+        client: contractingAuthority
+        deadline: biddingPeriod
+        url: deepLink
+        description: info
+        publication_date: publicationDate
+      query:
+        cultureName: de-DE
+        pageSize: 50
+        sortExpression: publicationDate desc
+        filterByBuyerCompanyId: b3ab3b91-c77a-4aac-9991-c00359c4c727
 
   - id: bremen
     name: "Vergabeplattform Bremen"
