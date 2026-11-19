@@ -1143,7 +1143,7 @@ portals:
         publication_date: publication-date
       query:
         query: >-
-          buyer-country=DEU AND notice-type=cn-standard AND
+          buyer-country=DEU AND notice-type=cn-standard AND contract-nature=supplies AND
           (classification-cpv=39830000 OR classification-cpv=39810000 OR
           classification-cpv=39820000 OR classification-cpv=33760000 OR
           classification-cpv=33770000 OR classification-cpv=19640000 OR
