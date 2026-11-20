@@ -31,7 +31,7 @@ from src.scrapers.api_feeds import build_api_scraper  # noqa: E402
 from src.scrapers.engines import build_engine_scraper  # noqa: E402
 from src.scrapers.portal_config import PortalTarget, load_portal_targets  # noqa: E402
 
-__all__ = ["audit_target", "main", "render_table"]
+__all__ = ["audit_target", "exit_code", "main", "render_table"]
 
 
 def _settings(timeout: float) -> Settings:
@@ -125,6 +125,16 @@ def render_table(rows: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def exit_code(rows: list[dict[str, Any]], *, fail_on_zero: bool = False) -> int:
+    """Return a process exit code for CI/automated coverage checks."""
+
+    if any(row["status"] == "error" for row in rows):
+        return 1
+    if fail_on_zero and any(row["enabled"] and row["status"] != "ok" for row in rows):
+        return 1
+    return 0
+
+
 async def _run(args: argparse.Namespace) -> int:
     targets = load_portal_targets(enabled_only=not args.all)
     if args.source:
@@ -152,7 +162,7 @@ async def _run(args: argparse.Namespace) -> int:
     else:
         print(render_table(rows))
         print(f"\nwrote {output}")
-    return 1 if any(row["status"] == "error" for row in rows) else 0
+    return exit_code(rows, fail_on_zero=args.fail_on_zero)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -168,6 +178,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--concurrency", type=int, default=4, help="parallel targets")
     parser.add_argument("--timeout", type=float, default=15.0, help="HTTP timeout in seconds")
     parser.add_argument("--json", action="store_true", help="print JSON instead of a table")
+    parser.add_argument(
+        "--fail-on-zero",
+        action="store_true",
+        help="exit 1 when an enabled source returns zero matching tenders",
+    )
     parser.add_argument(
         "--output",
         default="var/portal-audit.json",

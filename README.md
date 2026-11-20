@@ -828,6 +828,7 @@ Run the read-only coverage audit against every enabled source:
 ```bash
 python scripts/audit_portals.py
 python scripts/audit_portals.py --all --output var/all-portals.json
+python scripts/audit_portals.py --fail-on-zero
 ```
 
 The audit uses the same API/HTML discovery path as the worker but disables raw
