@@ -22,7 +22,7 @@ coverage.
 | Bund | Bekanntmachungsservice JSON API | 8 |
 | TED | TED v3 JSON API, German supply notices | 40 |
 | Bremen | Vergabe@Net `NetServer` | 1 |
-| Hamburg | public supplier-portal JSON API | 2 |
+| Hamburg | public supplier-portal JSON API | 1 |
 | Thuringia | Liferay eVergabe publication table | 1 |
 | NRW | Cosinex CPV table | 2 |
 | Niedersachsen | Cosinex CPV table | 1 |
