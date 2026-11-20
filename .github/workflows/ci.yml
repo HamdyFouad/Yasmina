@@ -208,6 +208,24 @@ jobs:
       - name: Apply migrations
         run: python -m alembic upgrade head
 
+      - name: Rehearse migration rollback at 0017
+        env:
+          DATABASE_URL: postgresql+asyncpg://yasmina:yasmina@localhost:5432/yasmina_migration_rehearsal
+          PGPASSWORD: yasmina
+        run: |
+          set -euo pipefail
+          scratch=yasmina_migration_rehearsal
+          cleanup() {
+            dropdb -h localhost -U yasmina --if-exists "$scratch"
+          }
+          trap cleanup EXIT
+          dropdb -h localhost -U yasmina --if-exists "$scratch"
+          createdb -h localhost -U yasmina "$scratch"
+          python -m alembic upgrade 0017_ingestion_quarantine
+          python -m alembic upgrade head
+          python -m alembic downgrade 0017_ingestion_quarantine
+          python -m alembic upgrade head
+
       - name: Preflight against real services
         run: python -m src.preflight --skip n8n
 

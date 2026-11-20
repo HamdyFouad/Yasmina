@@ -44,6 +44,9 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_index("ix_invoices_dunning_due", table_name="invoices")
-    op.drop_constraint("ck_invoices_dunning_level_range", "invoices", type_="check")
+    # Pass the bare name so the metadata naming convention expands it once to
+    # ck_invoices_dunning_level_range, matching the constraint created above.
+    # Passing the expanded name again produces ck_invoices_ck_invoices_...
+    op.drop_constraint("dunning_level_range", "invoices", type_="check")
     op.drop_column("invoices", "dunning_last_sent_at")
     op.drop_column("invoices", "dunning_level")
