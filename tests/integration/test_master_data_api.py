@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, datetime
+from io import BytesIO
 from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
+from openpyxl import Workbook, load_workbook
 
 from src.api.deps import (
     get_audit_service,
@@ -108,6 +110,7 @@ class FakeSuppliers:
     def __init__(self) -> None:
         self.suppliers = [make_supplier()]
         self.created: SupplierInput | None = None
+        self.created_batch: list[SupplierInput] | None = None
         self.updated: SupplierInput | None = None
 
     async def list_suppliers(self, **kwargs: Any) -> list[SupplierView]:
@@ -118,6 +121,16 @@ class FakeSuppliers:
 
     async def get_supplier(self, supplier_id: UUID) -> SupplierView | None:
         return next((item for item in self.suppliers if item.id == supplier_id), None)
+
+    async def existing_supplier_names(self, names: list[str]) -> set[str]:
+        existing = {supplier.name for supplier in self.suppliers}
+        return {name for name in names if name in existing}
+
+    async def create_suppliers(self, payloads: list[SupplierInput]) -> list[SupplierView]:
+        self.created_batch = list(payloads)
+        created = [make_supplier(payload.name) for payload in payloads]
+        self.suppliers.extend(created)
+        return created
 
     async def create_supplier(self, payload: SupplierInput) -> SupplierView:
         self.created = payload
@@ -170,6 +183,31 @@ def make_client() -> tuple[TestClient, FakeSuppliers, FakeCustomers, FakeAudit]:
     app.dependency_overrides[get_customer_repository] = lambda: customers
     app.dependency_overrides[get_audit_service] = lambda: audit
     return TestClient(app), suppliers, customers, audit
+
+
+def supplier_workbook(rows: list[list[object]]) -> bytes:
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Suppliers"
+    sheet.append(
+        [
+            "name",
+            "legal_name",
+            "email",
+            "city",
+            "country_code",
+            "delivery_days",
+            "is_active",
+            "contact_name",
+            "contact_email",
+        ]
+    )
+    for row in rows:
+        sheet.append(row)
+    output = BytesIO()
+    workbook.save(output)
+    workbook.close()
+    return output.getvalue()
 
 
 def supplier_payload() -> dict[str, Any]:
@@ -262,3 +300,101 @@ def test_admin_can_create_and_deactivate_customers() -> None:
         "SYSTEM_CUSTOMER_CREATED",
         "SYSTEM_CUSTOMER_DEACTIVATED",
     ]
+
+
+def test_admin_can_download_template_and_import_suppliers() -> None:
+    client, suppliers, _, audit = make_client()
+    workbook = supplier_workbook(
+        [
+            [
+                "Hygiene Nord",
+                "Hygiene Nord GmbH",
+                "orders@hygiene-nord.example",
+                "Leipzig",
+                "de",
+                7,
+                "TRUE",
+                "Erika Muster",
+                "erika@hygiene-nord.example",
+            ],
+            [
+                "CleanChem",
+                "CleanChem GmbH",
+                "sales@cleanchem.example",
+                "Halle",
+                "DE",
+                5,
+                "FALSE",
+            ],
+        ]
+    )
+    with client:
+        template = client.get("/api/v1/suppliers/import/template", headers=ADMIN)
+        template_forbidden = client.get("/api/v1/suppliers/import/template", headers=SALES)
+        imported = client.post(
+            "/api/v1/suppliers/import",
+            files={
+                "file": (
+                    "suppliers.xlsx",
+                    workbook,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+            headers=ADMIN,
+        )
+        forbidden = client.post(
+            "/api/v1/suppliers/import",
+            files={"file": ("suppliers.xlsx", workbook)},
+            headers=SALES,
+        )
+
+    assert template.status_code == 200, template.text
+    assert template_forbidden.status_code == 403
+    template_book = load_workbook(BytesIO(template.content), read_only=True)
+    assert [cell.value for cell in template_book["Suppliers"][1]][:3] == [
+        "name",
+        "legal_name",
+        "email",
+    ]
+    template_book.close()
+
+    assert imported.status_code == 201, imported.text
+    assert imported.json()["imported"] == 2
+    assert suppliers.created_batch is not None
+    assert [item.name for item in suppliers.created_batch] == ["Hygiene Nord", "CleanChem"]
+    assert suppliers.created_batch[0].country_code == "DE"
+    assert suppliers.created_batch[0].contacts[0].is_primary is True
+    assert suppliers.created_batch[1].is_active is False
+    assert [entry["event_type"].value for entry in audit.entries] == [
+        "SYSTEM_SUPPLIER_CREATED",
+        "SYSTEM_SUPPLIER_CREATED",
+    ]
+    assert all(entry["payload"]["bulk_import"] is True for entry in audit.entries)
+    assert forbidden.status_code == 403
+
+
+def test_supplier_import_rejects_invalid_rows_without_creating_anything() -> None:
+    client, suppliers, _, audit = make_client()
+    workbook = supplier_workbook(
+        [
+            ["", "Missing name", "missing@example.de", "Leipzig", "DE", 3, "TRUE"],
+            ["CleanChem", "CleanChem GmbH", "not-an-email", "Halle", "DE", 5, "TRUE"],
+        ]
+    )
+    with client:
+        response = client.post(
+            "/api/v1/suppliers/import",
+            files={
+                "file": (
+                    "suppliers.xlsx",
+                    workbook,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+            headers=ADMIN,
+        )
+
+    assert response.status_code == 422, response.text
+    assert "Row 2" in response.json()["detail"]
+    assert suppliers.created_batch is None
+    assert audit.entries == []

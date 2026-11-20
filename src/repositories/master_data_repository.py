@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -326,6 +327,64 @@ class SupplierRepository:
             options=(selectinload(Supplier.contacts),),
         )
         return None if row is None else _supplier_view(row)
+
+    async def existing_supplier_names(self, names: Sequence[str]) -> set[str]:
+        """Return the subset of ``names`` that already exist (case-sensitive)."""
+
+        if not names:
+            return set()
+        rows = await self.session.execute(select(Supplier.name).where(Supplier.name.in_(names)))
+        return set(rows.scalars())
+
+    async def create_suppliers(self, payloads: Sequence[SupplierInput]) -> list[SupplierView]:
+        """Insert a batch of suppliers in one transaction.
+
+        All rows commit together so an import cannot leave a partially-created
+        batch behind.
+        """
+
+        rows: list[Supplier] = []
+        for payload in payloads:
+            contacts = _normalized_contacts(payload.contacts)
+            row = Supplier(
+                name=payload.name,
+                legal_name=payload.legal_name,
+                email=payload.email,
+                phone=payload.phone,
+                street=payload.street,
+                postal_code=payload.postal_code,
+                city=payload.city,
+                country_code=payload.country_code,
+                payment_terms=payload.payment_terms,
+                delivery_days=payload.delivery_days,
+                notes=payload.notes,
+                is_active=payload.is_active,
+                contacts=[
+                    SupplierContact(
+                        name=contact.name,
+                        role=contact.role,
+                        email=contact.email,
+                        phone=contact.phone,
+                        is_primary=contact.is_primary,
+                    )
+                    for contact in contacts
+                ],
+            )
+            self.session.add(row)
+            rows.append(row)
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise MasterDataConflict(
+                "supplier name or primary contact conflicts with an existing supplier"
+            ) from exc
+        for row in rows:
+            await self.session.refresh(
+                row,
+                attribute_names=["contacts", "created_at", "updated_at"],
+            )
+        return [_supplier_view(row) for row in rows]
 
     async def create_supplier(self, payload: SupplierInput) -> SupplierView:
         contacts = _normalized_contacts(payload.contacts)

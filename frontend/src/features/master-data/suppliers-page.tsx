@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Building2, Pencil, Plus, Search } from 'lucide-react'
+import { Building2, FileSpreadsheet, Pencil, Plus, Search } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { EmptyState } from '@/components/empty-state'
@@ -21,6 +21,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { DeactivateDialog } from '@/features/master-data/deactivate-dialog'
 import { SupplierDialog } from '@/features/master-data/supplier-dialog'
+import { SupplierImportDialog } from '@/features/master-data/supplier-import-dialog'
 import { apiErrorMessage } from '@/lib/api-error'
 import { deactivateSupplier, fetchSuppliers } from '@/lib/master-data-api'
 import type { Supplier } from '@/types/domain'
@@ -35,6 +36,7 @@ export function SuppliersPage() {
   const [page, setPage] = React.useState(0)
   const [editing, setEditing] = React.useState<Supplier | null | undefined>(undefined)
   const [deactivating, setDeactivating] = React.useState<Supplier | null>(null)
+  const [importOpen, setImportOpen] = React.useState(false)
   const captionId = React.useId()
 
   const active = activeFilter === 'all' ? undefined : activeFilter === 'active'
@@ -71,10 +73,16 @@ export function SuppliersPage() {
         title="Suppliers"
         description="Supplier directory, contacts, commercial terms and RFQ address-book defaults."
         actions={
-          <Button type="button" size="sm" onClick={() => setEditing(null)}>
-            <Plus />
-            Create supplier
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setImportOpen(true)}>
+              <FileSpreadsheet />
+              Import Excel
+            </Button>
+            <Button type="button" size="sm" onClick={() => setEditing(null)}>
+              <Plus />
+              Create supplier
+            </Button>
+          </div>
         }
       />
 
@@ -262,6 +270,9 @@ export function SuppliersPage() {
 
       {editing !== undefined ? (
         <SupplierDialog supplier={editing} onClose={() => setEditing(undefined)} />
+      ) : null}
+      {importOpen ? (
+        <SupplierImportDialog onClose={() => setImportOpen(false)} />
       ) : null}
       {deactivating !== null ? (
         <DeactivateDialog

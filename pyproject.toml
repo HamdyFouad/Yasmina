@@ -30,6 +30,7 @@ dependencies = [
     "beautifulsoup4>=4.12",
     "defusedxml>=0.7",
     "pyyaml>=6.0",
+    "openpyxl>=3.1",
     "cryptography>=42",
     "argon2-cffi>=23.1",
     "langgraph>=0.2",
@@ -146,6 +147,8 @@ module = [
     "reportlab.*",
     "langchain_openai",
     "langchain_openai.*",
+    "openpyxl",
+    "openpyxl.*",
 ]
 ignore_missing_imports = true
 

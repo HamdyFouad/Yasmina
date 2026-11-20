@@ -107,3 +107,44 @@ async def test_supplier_contacts_and_customer_crud_commit() -> None:
             await session.commit()
     finally:
         await dispose_engine()
+
+
+async def test_bulk_supplier_creation_commits_one_batch() -> None:
+    suffix = datetime.now(UTC).strftime("%H%M%S%f")
+    names = [f"MASTER-BULK-A-{suffix}", f"MASTER-BULK-B-{suffix}"]
+    factory = get_session_factory(settings())
+    try:
+        async with factory() as session:
+            suppliers = SupplierRepository(session)
+            created = await suppliers.create_suppliers(
+                [
+                    SupplierInput(
+                        name=names[0],
+                        email="bulk-a@example.de",
+                        country_code="DE",
+                        contacts=(
+                            SupplierContactInput(
+                                name="Bulk Contact A",
+                                email="contact-a@example.de",
+                                is_primary=True,
+                            ),
+                        ),
+                    ),
+                    SupplierInput(
+                        name=names[1],
+                        city="Leipzig",
+                        country_code="DE",
+                        is_active=False,
+                    ),
+                ]
+            )
+            assert [item.name for item in created] == names
+            assert created[0].contacts[0].is_primary is True
+            assert created[1].is_active is False
+            assert await suppliers.existing_supplier_names(names) == set(names)
+
+        async with factory() as session:
+            await session.execute(delete(Supplier).where(Supplier.name.in_(names)))
+            await session.commit()
+    finally:
+        await dispose_engine()

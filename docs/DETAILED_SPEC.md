@@ -126,7 +126,10 @@ the public health surface.
   `src/lib/api-error.ts` and announces them with role=`alert`.
 - `/suppliers` and `/customers` expose paginated/searchable master data to
   authenticated roles; writes (including soft deactivation and contact
-  reconciliation) are admin-only and audit every change.
+  reconciliation) are admin-only and audit every change. Supplier bulk import is
+  admin-only: `GET /suppliers/import/template` returns an XLSX template and
+  `POST /suppliers/import` validates every row before committing the batch
+  atomically.
 - Manual worker commands are created before process launch, guarded by a partial
   unique index per active command type, and cancellable through
   `/ops/worker-commands/{id}/cancel`.
@@ -161,7 +164,8 @@ the public health surface.
 `src/api/schemas.py`, `src/api/routes/*.py`, `src/repositories/procurement_repository.py`,
 `src/repositories/reporting_repository.py`, `src/repositories/audit_repository.py`,
 `src/services/procurement_service.py`, `src/services/audit_export.py`,
-`src/services/dunning.py`, `frontend/src/lib/api-client.ts`,
+`src/services/dunning.py`, `src/services/supplier_import.py`,
+`frontend/src/lib/api-client.ts`,
 `frontend/src/lib/ops-api.ts`, `frontend/src/lib/procurement-api.ts`,
 `frontend/src/lib/reporting-api.ts`, `frontend/src/lib/audit-api.ts`.
 

@@ -1,4 +1,5 @@
 import { api } from '@/lib/api-client'
+import { filenameFromDisposition, saveBlob } from '@/lib/download'
 import type {
   Customer,
   CustomersResponse,
@@ -73,6 +74,33 @@ export async function fetchSupplier(supplierId: string): Promise<Supplier> {
 export async function createSupplier(payload: SupplierPayload): Promise<Supplier> {
   const response = await api.post<{ supplier: Supplier }>('/suppliers', payload)
   return response.data.supplier
+}
+
+export interface SupplierImportResult {
+  imported: number
+  suppliers: Supplier[]
+}
+
+export async function downloadSupplierTemplate(): Promise<void> {
+  const response = await api.get<Blob>('/suppliers/import/template', {
+    responseType: 'blob',
+  })
+  saveBlob(
+    response.data,
+    filenameFromDisposition(
+      response.headers['content-disposition'],
+      'yasmina-supplier-import-template.xlsx',
+    ),
+  )
+}
+
+export async function importSuppliers(file: File): Promise<SupplierImportResult> {
+  const form = new FormData()
+  form.append('file', file)
+  const response = await api.post<SupplierImportResult>('/suppliers/import', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  })
+  return response.data
 }
 
 export async function updateSupplier(

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 
 from src.api.deps import (
     get_audit_service,
@@ -26,6 +27,13 @@ from src.repositories.master_data_repository import (
     SupplierRepository,
 )
 from src.services.audit_service import AuditService
+from src.services.supplier_import import (
+    MAX_SUPPLIER_IMPORT_BYTES,
+    SUPPLIER_TEMPLATE_FILENAME,
+    SupplierImportError,
+    build_supplier_template,
+    parse_supplier_workbook,
+)
 
 router = APIRouter(tags=["master-data"])
 
@@ -84,7 +92,7 @@ def _master_data_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     if isinstance(exc, MasterDataConflict):
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
-    return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+    return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc))
 
 
 @router.get("/suppliers")
@@ -130,6 +138,86 @@ async def create_supplier(
         payload={"name": supplier.name, "contact_count": len(supplier.contacts)},
     )
     return {"supplier": supplier.as_dict()}
+
+
+@router.get("/suppliers/import/template")
+async def download_supplier_import_template(
+    _: Principal = Depends(require_roles(Role.ADMIN)),
+) -> Response:
+    data = build_supplier_template()
+    return Response(
+        content=data,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{SUPPLIER_TEMPLATE_FILENAME}"',
+            "Content-Length": str(len(data)),
+        },
+    )
+
+
+@router.post("/suppliers/import", status_code=status.HTTP_201_CREATED)
+async def import_suppliers(
+    file: UploadFile = File(...),
+    repository: SupplierRepository = Depends(get_supplier_repository),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(Role.ADMIN)),
+) -> dict[str, object]:
+    filename = file.filename or "suppliers.xlsx"
+    if Path(filename).suffix.lower() != ".xlsx":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="unsupported file type; expected an .xlsx workbook",
+        )
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="empty upload")
+    if len(data) > MAX_SUPPLIER_IMPORT_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"supplier workbook exceeds {MAX_SUPPLIER_IMPORT_BYTES // (1024 * 1024)} MB",
+        )
+    try:
+        rows = parse_supplier_workbook(data)
+    except SupplierImportError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+
+    existing = await repository.existing_supplier_names([row.payload.name for row in rows])
+    if existing:
+        conflicts = [
+            f"Row {row.row_number}: supplier {row.payload.name!r} already exists."
+            for row in rows
+            if row.payload.name in existing
+        ]
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="\n".join(conflicts),
+        )
+
+    try:
+        suppliers = await repository.create_suppliers([_supplier_input(row.payload) for row in rows])
+    except (MasterDataConflict, MasterDataValidationError) as exc:
+        raise _master_data_error(exc) from exc
+
+    for supplier in suppliers:
+        await audit.append(
+            event_type=AuditEventType.SYSTEM_SUPPLIER_CREATED,
+            actor=principal.sub,
+            entity_type="supplier",
+            entity_id=str(supplier.id),
+            payload={
+                "name": supplier.name,
+                "contact_count": len(supplier.contacts),
+                "bulk_import": True,
+                "filename": filename,
+            },
+        )
+    return {
+        "imported": len(suppliers),
+        "suppliers": [supplier.as_dict() for supplier in suppliers],
+    }
 
 
 @router.get("/suppliers/{supplier_id}")
