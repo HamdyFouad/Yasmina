@@ -741,6 +741,8 @@ entries), each selecting one of the underlying portal engines:
 |---|---|---|
 | `cosinex` | Many state, city and utility portals | project tables and detail-page enrichment |
 | `netserver` | Vergabe@Net state portals (BW, Bremen, MV, Sachsen, Saarland) | `publicationDetail` rows, synthetic `PublicationControllerServlet` detail URLs |
+| `thueringen` | Thuringia Liferay eVergabe table | publication/date/title/deadline columns |
+| `sh` | e-vergabe.Schleswig-Holstein TYPO3 form | POSTs product search terms and parses `data-table__row` cards |
 | `rib` | RIB iTWO portals, including Bavaria | follows the publication iframe |
 | `standard` / `xvergabe` / `dtvp` | Federal, municipal and XVergabe/DTVP portals | standard HTML notice cards and attachments |
 
@@ -795,7 +797,7 @@ api:
 ### Current state coverage
 
 The catalogue contains all sixteen German state procurement gateways plus the
-federal and EU sources. Thirteen are enabled and live-tested:
+federal and EU sources. Fifteen are enabled and live-tested:
 
 | Source | Status |
 |---|---|
@@ -803,13 +805,15 @@ federal and EU sources. Thirteen are enabled and live-tested:
 | `ted` | official TED v3 search API, German supply notices — working |
 | `bremen` | Vergabe@Net `NetServer` — delivered matching tenders |
 | `hamburg` | public supplier-portal JSON API — delivered matching tenders |
+| `thueringen` | Liferay publication table — delivered a matching notice |
 | `berlin` | official announcements RSS feed — working |
 | `bw`, `mv`, `sachsen`, `saarland` | Vergabe@Net `NetServer` — enabled |
 | `nrw`, `niedersachsen`, `rlp` | Cosinex project tables — enabled |
 | `bayern` | RIB publication iframe — enabled |
+| `sh` | TYPO3 `NcEvergabe` search form — enabled |
 | `hessen` | disabled: `robots.txt` disallows the search endpoint; use an official export |
 | `brandenburg` | disabled: `robots.txt` disallows the whole portal |
-| `sachsen-anhalt`, `schleswig-holstein`, `thueringen` | registered but disabled; each needs a portal-specific form/modal adapter |
+| `sachsen-anhalt` | disabled: results are rendered by a session-bound browser UI; needs a browser/API adapter |
 
 The 118 city-level entries remain as discovery targets. Most were checked and are
 stale, duplicated by a state gateway, or dead; they are **not** treated as live

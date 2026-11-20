@@ -8,10 +8,12 @@ common listing/detail HTML behaviour and take the portal URL from
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any, ClassVar, cast
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
+import httpx
 from bs4 import BeautifulSoup
 
 from src.config import Settings
@@ -32,7 +34,9 @@ __all__ = [
     "EngineScraperError",
     "NetServerScraper",
     "RibEngineScraper",
+    "ShEngineScraper",
     "StandardEVergabeScraper",
+    "ThueringenEngineScraper",
     "build_engine_scraper",
     "engine_class_for",
 ]
@@ -288,6 +292,187 @@ class NetServerScraper(HTMLPortalScraper):
         return list(cards.values())
 
 
+class ShEngineScraper(HTMLPortalScraper):
+    """e-vergabe.Schleswig-Holstein (TYPO3 NcEvergabe) search form."""
+
+    engine_name: ClassVar[str] = "sh"
+    follow_iframe = False
+    fetch_details = False
+    card_selectors: ClassVar[tuple[str, ...]] = ("article.data-table__row",)
+    search_terms: ClassVar[tuple[str, ...]] = ()
+
+    @classmethod
+    def parse_cards(
+        cls,
+        html: str,
+        page_url: str,
+        *,
+        raw_object: str | None = None,
+    ) -> list[_ParsedCard]:
+        soup = BeautifulSoup(html, "html.parser")
+        cards: dict[str, _ParsedCard] = {}
+        for article in soup.select("article.data-table__row"):
+            trigger = article.select_one("[data-item-id]")
+            if trigger is None:
+                continue
+            item_id = str(trigger.get("data-item-id", "")).strip()
+            title = _text(article.select_one(".data-table__cell--title .title"))
+            if not item_id or not title:
+                continue
+            text = " ".join(article.get_text(" ", strip=True).split())
+            date_text = _text(article.select_one(".data-table__cell--date"))
+            deadline_match = re.search(r"Frist:\s*(\d{2}\.\d{2}\.\d{4})", date_text)
+            publication_match = re.search(r"Online seit:\s*(\d{2}\.\d{2}\.\d{4})", date_text)
+            deadline = parse_portal_datetime(deadline_match.group(1)) if deadline_match is not None else None
+            publication = (
+                parse_portal_date(publication_match.group(1)) if publication_match is not None else None
+            )
+            url = f"{page_url.split('#', 1)[0]}#{item_id}"
+            card = _ParsedCard(
+                url=url,
+                title=title[:512],
+                client=None,
+                deadline=deadline,
+                cpv_codes=_cpvs(article, text),
+                publication_date=publication,
+                procedure=_procedure(text),
+                portal_id=item_id[:64],
+                text=text,
+                raw_object=raw_object,
+            )
+            cards.setdefault(card.portal_id, card)
+        return list(cards.values())
+
+    async def discover(
+        self,
+        *,
+        max_pages: int | None = None,
+        since: datetime | None = None,
+    ) -> list[DiscoveredTender]:
+        listing = await self.fetch(self.start_url)
+        soup = BeautifulSoup(listing.text, "html.parser")
+        form = soup.select_one("form#searchForm")
+        if form is None:
+            return await super().discover(max_pages=max_pages, since=since)
+
+        action = urljoin(listing.final_url, str(form.get("action", "")))
+        data: dict[str, str] = {}
+        for field in form.select("input[name]"):
+            kind = str(field.get("type", "text")).lower()
+            if kind in {"submit", "button", "reset"}:
+                continue
+            if kind in {"checkbox", "radio"} and not field.has_attr("checked"):
+                continue
+            data[str(field.get("name"))] = str(field.get("value", ""))
+
+        terms = tuple(term for term in self.search_terms if term.strip()) or ("",)
+        client = self._client
+        owns_client = client is None
+        if client is None:
+            client = httpx.AsyncClient(
+                timeout=self.settings.scraper_timeout_seconds,
+                follow_redirects=True,
+            )
+        discovered: dict[str, DiscoveredTender] = {}
+        errors: list[str] = []
+        skipped_cpv = 0
+        skipped_invalid = 0
+        try:
+            for term in terms:
+                payload = dict(data)
+                if term:
+                    payload["tx_ncevergabe_pi1[searchDemand][searchTerm]"] = term
+                response = await client.post(
+                    action,
+                    data=payload,
+                    headers={"User-Agent": self.next_user_agent()},
+                )
+                if not 200 <= response.status_code < 300:
+                    errors.append(f"{term or 'all'}: search returned {response.status_code}")
+                    continue
+                for card in self.parse_cards(
+                    response.text,
+                    str(response.url),
+                    raw_object=listing.archived_object,
+                ):
+                    if card.portal_id in discovered:
+                        continue
+                    if card.deadline is None:
+                        skipped_invalid += 1
+                        continue
+                    tender = self._to_discovered(card)
+                    if tender is None:
+                        skipped_cpv += 1
+                        continue
+                    discovered[tender.portal_id] = tender
+        finally:
+            if owns_client:
+                await client.aclose()
+
+        self.last_report = ScrapeReport(
+            portal=self.portal_name,
+            discovered=tuple(discovered.values()),
+            pages_fetched=1 + len(terms),
+            skipped_cpv=skipped_cpv,
+            skipped_invalid=skipped_invalid,
+            errors=tuple(errors),
+        )
+        return list(discovered.values())
+
+
+class ThueringenEngineScraper(HTMLPortalScraper):
+    """Thuringia's Liferay eVergabe publication table."""
+
+    engine_name: ClassVar[str] = "thueringen"
+    follow_iframe = False
+    fetch_details = False
+    harvest_attachments = False
+    card_selectors: ClassVar[tuple[str, ...]] = ("table.table tbody tr",)
+
+    @classmethod
+    def parse_cards(
+        cls,
+        html: str,
+        page_url: str,
+        *,
+        raw_object: str | None = None,
+    ) -> list[_ParsedCard]:
+        soup = BeautifulSoup(html, "html.parser")
+        cards: dict[str, _ParsedCard] = {}
+        for row in soup.select("table.table tbody tr"):
+            cells = row.find_all("td", recursive=False)
+            if len(cells) < 4:
+                continue
+            link = cells[1].select_one("a[href]")
+            if link is None:
+                continue
+            title = _text(link)
+            if not title:
+                continue
+            text = " ".join(row.get_text(" ", strip=True).split())
+            publication = parse_portal_date(_text(cells[0]))
+            deadline_text = _text(cells[3])
+            deadline = parse_portal_datetime(deadline_text)
+            href = str(link.get("href", "")).strip()
+            url = urljoin(page_url, href)
+            query = dict(parse_qsl(urlsplit(url).query))
+            portal_id = str(query.get("id") or url.rsplit("/", 1)[-1])[:64]
+            card = _ParsedCard(
+                url=url,
+                title=title[:512],
+                client="Freistaat Thüringen",
+                deadline=deadline,
+                cpv_codes=_cpvs(row, text),
+                publication_date=publication,
+                procedure=_procedure(text),
+                portal_id=portal_id,
+                text=text,
+                raw_object=raw_object,
+            )
+            cards.setdefault(card.portal_id, card)
+        return list(cards.values())
+
+
 class StandardEVergabeScraper(HTMLPortalScraper):
     """Standard e-Vergabe/DTVP-style HTML listings used by federal portals."""
 
@@ -318,7 +503,9 @@ ENGINE_REGISTRY: dict[str, type[HTMLPortalScraper]] = {
     "cosinex": CosinexEngineScraper,
     "netserver": NetServerScraper,
     "rib": RibEngineScraper,
+    "sh": ShEngineScraper,
     "standard": StandardEVergabeScraper,
+    "thueringen": ThueringenEngineScraper,
     # The XVergabe/DTVP standard uses the same generic HTML listing contract.
     "xvergabe": StandardEVergabeScraper,
     "dtvp": StandardEVergabeScraper,

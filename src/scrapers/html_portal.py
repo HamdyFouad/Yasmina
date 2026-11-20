@@ -325,6 +325,7 @@ class HTMLPortalScraper(BaseScraper):
     start_url: str = ""
     follow_iframe: ClassVar[bool] = False
     fetch_details: bool = True
+    harvest_attachments: ClassVar[bool] = True
     card_selectors: ClassVar[tuple[str, ...]] = _CARD_SELECTORS
     detail_hints: ClassVar[tuple[str, ...]] = _DETAIL_HINTS
 
@@ -567,6 +568,7 @@ class HTMLPortalScraper(BaseScraper):
             submission_deadline=card.deadline,
             cpv_codes=matched,
             publication_date=card.publication_date,
+            description=card.text[:8000] if not matched else None,
             procedure=card.procedure,
             raw_object=card.raw_object,
             raw_objects=raw_objects,
@@ -633,7 +635,9 @@ class HTMLPortalScraper(BaseScraper):
                 attachments: tuple[PortalAttachment, ...] = ()
                 attachment_objects: list[str] = []
                 needs_detail = self.fetch_details and self._needs_detail(card)
-                should_fetch_detail = needs_detail or self.settings.scraper_harvest_attachments
+                should_fetch_detail = needs_detail or (
+                    self.harvest_attachments and self.settings.scraper_harvest_attachments
+                )
                 if should_fetch_detail:
                     try:
                         detail_page = await self.fetch(card.url)
@@ -645,7 +649,7 @@ class HTMLPortalScraper(BaseScraper):
                         )
                         if needs_detail:
                             card = self._merge_detail(card, detail)
-                        if self.settings.scraper_harvest_attachments:
+                        if self.harvest_attachments and self.settings.scraper_harvest_attachments:
                             (
                                 harvested,
                                 attachment_errors,

@@ -219,15 +219,14 @@ portals:
   - id: thueringen
     name: "eVergabe Thüringen"
     start_url: https://verwaltung.thueringen.de/de/evergabe
-    engine: standard
+    engine: thueringen
     portal_code: "TH"
     portal_name: "thueringen"
     region: "Thüringen"
-    enabled: false
+    enabled: true
     metadata:
-      verified: false
+      verified: true
       domain: public-procurement
-      note: "Liferay portlet; requires a portlet/API adapter"
 
   - id: brandenburg
     name: "Vergabeportal Brandenburg"
@@ -283,15 +282,15 @@ portals:
   - id: sh
     name: "e-vergabe.Schleswig-Holstein"
     start_url: https://www.e-vergabe-sh.de/vergabeverfahren/aktuelle-vergabeverfahren
-    engine: standard
+    engine: sh
     portal_code: "SH"
     portal_name: "sh"
     region: "Schleswig-Holstein"
-    enabled: false
+    enabled: true
     metadata:
-      verified: false
+      verified: true
       domain: public-procurement
-      note: "TYPO3 NcEvergabe listing/modal; requires a portal-specific adapter"
+      search_terms: ["Reinigung", "Hygiene", "Reinigungsmittel", "Handschuh", "Papier", "Müllsack", "Desinfektion", "Seife", "Waschmittel", "Verbrauchsmaterial"]
 
   - id: bw
     name: "Vergabeplattform Baden-Württemberg"

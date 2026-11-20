@@ -49,6 +49,10 @@ def test_default_catalogue_has_wide_coverage_and_verified_enabled_subset() -> No
         "rlp",
         "bw",
         "ted",
+        "berlin",
+        "hamburg",
+        "sh",
+        "thueringen",
     }
     assert {target.id for target in all_targets} >= {
         "bayern",

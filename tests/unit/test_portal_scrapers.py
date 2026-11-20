@@ -11,7 +11,12 @@ import httpx
 from src.config import Settings
 from src.models.enums import ProcurementProcedure, TenderSourceFormat, TenderStatus
 from src.scrapers.bayern_vergabe import BayernVergabeScraper
-from src.scrapers.engines import CosinexEngineScraper, NetServerScraper
+from src.scrapers.engines import (
+    CosinexEngineScraper,
+    NetServerScraper,
+    ShEngineScraper,
+    ThueringenEngineScraper,
+)
 from src.scrapers.models import (
     filter_hygiene_cpv,
     is_hygiene_cpv,
@@ -150,6 +155,57 @@ def test_cosinex_falls_back_to_generic_article_cards() -> None:
     assert len(cards) == 1
     assert cards[0].title == "Lieferung von Hygienepapier"
     assert cards[0].cpv_codes == ("33760000-5",)
+
+
+def test_schleswig_holstein_row_parses_dates_and_item_id() -> None:
+    html = """
+    <article class="data-table__row">
+      <div data-item-id="121017044">
+        <div class="data-table__cell data-table__cell--title">
+          <div class="title">Unterhaltsreinigung Verwaltungsgebäude</div>
+        </div>
+        <div class="data-table__cell data-table__cell--date">
+          <span>Online seit:</span><span>19.11.2026</span>
+          <span>Frist:</span><span>21.12.2026</span>
+        </div>
+      </div>
+    </article>
+"""
+    cards = ShEngineScraper.parse_cards(
+        html,
+        "https://www.e-vergabe-sh.de/vergabeverfahren/aktuelle-vergabeverfahren",
+    )
+    assert len(cards) == 1
+    assert cards[0].portal_id == "121017044"
+    assert cards[0].deadline is not None and cards[0].deadline.isoformat().startswith("2026-12-21")
+    assert cards[0].publication_date is not None
+    assert cards[0].url.endswith("#121017044")
+
+
+def test_thuringia_table_row_parses_tender_link() -> None:
+    html = """
+    <table class="table table-bordered"><tbody>
+      <tr>
+        <td>19.11.2026</td>
+        <td><a href="https://www.evergabe-online.de/tenderdetails.html?id=905836">
+          Rahmenvertrag Reinigungsmittel
+        </a></td>
+        <td>UVgO</td>
+        <td>12.01.2027 Angebotsfrist</td>
+        <td>Lieferauftrag</td>
+        <td>Thüringen</td>
+      </tr>
+    </tbody></table>
+"""
+    cards = ThueringenEngineScraper.parse_cards(
+        html,
+        "https://verwaltung.thueringen.de/de/evergabe",
+    )
+    assert len(cards) == 1
+    assert cards[0].portal_id == "905836"
+    assert cards[0].title == "Rahmenvertrag Reinigungsmittel"
+    assert cards[0].deadline is not None and cards[0].deadline.isoformat().startswith("2027-01-12")
+    assert cards[0].url.endswith("id=905836")
 
 
 def test_german_and_english_deadline_formats() -> None:
