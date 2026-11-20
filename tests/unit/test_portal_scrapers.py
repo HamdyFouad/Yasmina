@@ -208,6 +208,34 @@ def test_thuringia_table_row_parses_tender_link() -> None:
     assert cards[0].url.endswith("id=905836")
 
 
+async def test_cosinex_cpv_search_returns_product_notices() -> None:
+    html = """
+    <table><tbody><tr>
+      <td>20.11.2026</td>
+      <td><abbr title="17.12.2030 um 09:30 Uhr">17.12.2030</abbr></td>
+      <td>Rahmenvertrag Reinigungs- und Hygieneartikel</td>
+      <td>UVgO<br>Ausschreibung</td>
+      <td>Stadt Beispiel</td>
+      <td><a href="https://portal.example/VMPCenter/public/company/projectForwarding.do?pid=12345">open</a></td>
+    </tr></tbody></table>
+"""
+    transport, requests = make_transport({"categoryOverview": html})
+    async with httpx.AsyncClient(transport=transport) as http:
+        scraper = CosinexEngineScraper(
+            make_settings(),
+            FakeStorage(),
+            client=http,
+            start_url="https://portal.example/VMPCenter/company/welcome.do",
+        )
+        scraper.search_cpv_codes = ("39830000-9",)
+        discovered = await scraper.discover(max_pages=1)
+
+    assert len(discovered) == 1
+    assert discovered[0].cpv_codes == ("39830000-9",)
+    assert discovered[0].title == "Rahmenvertrag Reinigungs- und Hygieneartikel"
+    assert any("method=showTable" in str(request.url) for request in requests)
+
+
 def test_german_and_english_deadline_formats() -> None:
     german = parse_portal_datetime("Abgabefrist: 31.03.2026 12:00 Uhr")
     english = parse_portal_datetime("Expiration time Nov 24, 2026, 9:00 AM")

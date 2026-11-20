@@ -88,6 +88,7 @@ portals:
     metadata:
       verified: true
       domain: public-procurement
+      search_cpv_codes: ["39830000-9", "39810000-3", "39820000-6", "33760000-5", "33770000-8", "19640000-2", "18424300-0", "33141420-0", "39224300-7", "39525800-6"]
 
   - id: hessen
     name: "Vergabeplattform Land Hessen"
@@ -189,6 +190,7 @@ portals:
     metadata:
       verified: true
       domain: public-procurement
+      search_cpv_codes: ["39830000-9", "39810000-3", "39820000-6", "33760000-5", "33770000-8", "19640000-2", "18424300-0", "33141420-0", "39224300-7", "39525800-6"]
 
   - id: sachsen
     name: "Vergabeplattform Sachsen"
@@ -278,6 +280,7 @@ portals:
     metadata:
       verified: true
       domain: public-procurement
+      search_cpv_codes: ["39830000-9", "39810000-3", "39820000-6", "33760000-5", "33770000-8", "19640000-2", "18424300-0", "33141420-0", "39224300-7", "39525800-6"]
 
   - id: sh
     name: "e-vergabe.Schleswig-Holstein"

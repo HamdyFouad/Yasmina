@@ -9,6 +9,7 @@ common listing/detail HTML behaviour and take the portal URL from
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, ClassVar, cast
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
@@ -22,6 +23,7 @@ from src.scrapers.domain_limits import DomainRateLimiter
 from src.scrapers.html_portal import HTMLPortalScraper, _cpvs, _ParsedCard, _procedure, _text
 from src.scrapers.models import (
     DiscoveredTender,
+    filter_hygiene_cpv,
     match_target_keywords,
     parse_portal_date,
     parse_portal_datetime,
@@ -52,6 +54,7 @@ class CosinexEngineScraper(HTMLPortalScraper):
     engine_name: ClassVar[str] = "cosinex"
     follow_iframe = False
     fetch_details = True
+    search_cpv_codes: ClassVar[tuple[str, ...]] = ()
     card_selectors: ClassVar[tuple[str, ...]] = (
         "table tbody tr",
         ".vergabe",
@@ -132,6 +135,75 @@ class CosinexEngineScraper(HTMLPortalScraper):
 
     def _needs_detail(self, card: _ParsedCard) -> bool:
         return not card.cpv_codes and bool(match_target_keywords(card.title, card.text))
+
+    async def discover(
+        self,
+        *,
+        max_pages: int | None = None,
+        since: datetime | None = None,
+    ) -> list[DiscoveredTender]:
+        """Query each configured product CPV through Cosinex's CPV table."""
+
+        if not self.search_cpv_codes:
+            return await super().discover(max_pages=max_pages, since=since)
+
+        parts = urlsplit(self.start_url)
+        prefix = parts.path.rsplit("/", 1)[0]
+        endpoint = f"{parts.scheme}://{parts.netloc}{prefix}/announcements/categoryOverview.do"
+        discovered: dict[str, DiscoveredTender] = {}
+        errors: list[str] = []
+        skipped_cpv = 0
+        skipped_invalid = 0
+        skipped_stale = 0
+        pages_fetched = 0
+        since_date = since.date() if since is not None else None
+        now = datetime.now().astimezone()
+        for cpv in self.search_cpv_codes:
+            accepted = filter_hygiene_cpv((cpv,))
+            if not accepted:
+                continue
+            url = f"{endpoint}?{urlencode({'method': 'showTable', 'cpvCode': cpv})}"
+            try:
+                page = await self.fetch(url)
+                pages_fetched += 1
+                cards = self.parse_cards(
+                    page.text,
+                    page.final_url,
+                    raw_object=page.archived_object,
+                )
+            except Exception as exc:
+                errors.append(f"{cpv}: {exc}")
+                continue
+            for card in cards:
+                if (
+                    since_date is not None
+                    and card.publication_date is not None
+                    and card.publication_date < since_date
+                ):
+                    continue
+                if card.deadline is None:
+                    skipped_invalid += 1
+                    continue
+                if card.deadline < now:
+                    skipped_stale += 1
+                    continue
+                candidate = replace(card, cpv_codes=accepted) if not card.cpv_codes else card
+                tender = self._to_discovered(candidate)
+                if tender is None:
+                    skipped_cpv += 1
+                    continue
+                discovered.setdefault(tender.portal_id, tender)
+
+        self.last_report = ScrapeReport(
+            portal=self.portal_name,
+            discovered=tuple(discovered.values()),
+            pages_fetched=pages_fetched,
+            skipped_cpv=skipped_cpv,
+            skipped_invalid=skipped_invalid,
+            skipped_stale=skipped_stale,
+            errors=tuple(errors),
+        )
+        return list(discovered.values())
 
 
 class RibEngineScraper(HTMLPortalScraper):
@@ -541,6 +613,9 @@ def build_engine_scraper(
             "start_url": target.start_url,
             "search_terms": tuple(
                 str(term).strip() for term in target.metadata.get("search_terms", ()) if str(term).strip()
+            ),
+            "search_cpv_codes": tuple(
+                str(code).strip() for code in target.metadata.get("search_cpv_codes", ()) if str(code).strip()
             ),
         },
     )
