@@ -202,7 +202,8 @@ src/
     xrechnung_generator.py # XRechnung 3.0 UBL XML + KoSIT validation
 alembic/                 # async migrations (… 0020 procurement, 0021 dunning)
 config/
-  portals.yaml           # 120-target engine/API catalogue (verified targets enabled)
+  portals.yaml           # 18-target verified nationwide catalogue
+  portals.legacy.yaml    # 102 stale discovery targets, research only (not loaded)
 docker/                  # PostgreSQL bootstrap (pgvector, n8n database)
 docs/
   DETAILED_SPEC.md       # authoritative engineering specification
@@ -734,8 +735,10 @@ Operators no longer need the CLI to pin catalogue values. Both routes require
 ### Portal scrapers (config-driven engine catalogue)
 
 `src/scrapers/` no longer needs one class per portal. `config/portals.yaml`
-contains the target catalogue (120 German, municipal, institutional and European
-entries), each selecting one of the underlying portal engines:
+contains the verified nationwide catalogue (16 state gateways plus Bund and TED),
+each selecting one of the underlying portal engines. The audited city, university,
+ministry and commercial research backlog lives in `config/portals.legacy.yaml` and
+is **not** loaded by the application:
 
 | Engine | Used for | Behaviour |
 |---|---|---|
@@ -815,9 +818,10 @@ federal and EU sources. Fifteen are enabled and live-tested:
 | `brandenburg` | disabled: `robots.txt` disallows the whole portal |
 | `sachsen-anhalt` | disabled: results are rendered by a session-bound browser UI; needs a browser/API adapter |
 
-The 118 city-level entries remain as discovery targets. Most were checked and are
-stale, duplicated by a state gateway, or dead; they are **not** treated as live
-coverage until an audit returns real matching notices.
+The 102 stale city, university, ministry and commercial targets were moved to
+`config/portals.legacy.yaml`. They are kept as a research backlog only; most were
+checked and are dead, duplicated by a state gateway, or barred by `robots.txt`, so
+they are **not** treated as live coverage.
 
 Run the read-only coverage audit against every enabled source:
 
@@ -953,7 +957,7 @@ detail pages through the configured engine with archival and attachment
 harvesting forced off and a storage stub that raises on any write. It never
 opens a database session, never writes MinIO and never enqueues ingestion or
 outbox jobs. It accepts disabled entries (`enabled: false`), which is what makes
-the 118 rollout candidates safe to test.
+the remaining disabled state targets safe to test.
 
 The report distinguishes **notices discovered** (listing cards recognised) from
 **notices parsed** (cards that produced a complete tender) and lists extraction
@@ -1790,7 +1794,7 @@ secrets in production, and verifies that Argon2id password hashing is available.
 - [x] P5.3 — Redis-backed distributed token-bucket rate limiting with trusted `X-Forwarded-For` handling, Bandit + Trivy CI security gates, a hardened no-package-manager runtime image, and a Locust load profile for authentication and pgvector matching
 - [x] P5.4 — operations dashboard foundation: Vite/React 18/TypeScript/Tailwind/shadcn shell, branded MFA login, Axios JWT + single-flight refresh interceptors, typed API layer, RBAC-aware user menu and live overview counts
 - [x] P5.5 — dashboard views: owner-scoped tender board with a detail sheet (document download, hybrid catalogue matching, linked-offer pricing), paginated invoice table with ZUGFeRD/XRechnung downloads and an admin-only payment dialog, plus the ops KPI/activity feed; backend adds tender read/document routes, `/ops/summary`, `/ops/activity`, `/offers?tender_id=`, invoice document downloads and HttpOnly refresh cookies
-- [x] P6.3 — config-driven portal expansion: 120-target `portals.yaml`, engine-based cosinex/RIB/standard scrapers, JSON/XML/TED API preference with HTML fallback, cross-portal `dedup_hash` (title + client + deadline), Redis per-domain spacing/locks and bounded concurrent portal scraping
+- [x] P6.3 — config-driven portal expansion: verified `portals.yaml` (16 state gateways + Bund/TED) with a separate 102-target legacy backlog, engine-based cosinex/NetServer/RIB/TYPO3/Liferay scrapers, JSON/XML/TED API preference with HTML fallback, cross-portal `dedup_hash` (title + client + deadline), Redis per-domain spacing/locks and bounded concurrent portal scraping
 - [x] P6.4 — ingestion security and ERP hardening: mandatory ClamAV scanning of scraped attachments with terminal job quarantine + `SYSTEM_SECURITY_ALERT`, durable `quotation_sync_jobs` ERPNext outbox with exponential-backoff worker, and admin catalogue override GET/POST APIs
 - [x] P6.5 — frontend admin parity and local-first production edge: admin Catalogue Overrides table/dialog, ERPNext outbox dashboard widget and `/ops/outbox-status`, plus a Caddy image serving the Vite bundle over local HTTPS with strict security headers and API/docs reverse proxying
 - [x] P7.1 — staging deployment: GHCR-built SHA images, SSH rollout with `pg_dump`, Alembic and smoke-tested rollback, plus a staging Caddy edge with real Let's Encrypt TLS

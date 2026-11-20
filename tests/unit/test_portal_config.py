@@ -32,11 +32,31 @@ def make_settings() -> Settings:
     )
 
 
-def test_default_catalogue_has_wide_coverage_and_verified_enabled_subset() -> None:
+def test_default_catalogue_is_verified_nationwide_and_states_are_present() -> None:
     enabled = load_portal_targets()
     all_targets = load_portal_targets(enabled_only=False)
 
-    assert len(all_targets) >= 100
+    assert len(all_targets) == 18
+    assert {target.id for target in all_targets} == {
+        "bayern",
+        "bund",
+        "nrw",
+        "hessen",
+        "berlin",
+        "hamburg",
+        "bremen",
+        "niedersachsen",
+        "sachsen",
+        "sachsen-anhalt",
+        "thueringen",
+        "brandenburg",
+        "mv",
+        "saarland",
+        "rlp",
+        "sh",
+        "bw",
+        "ted",
+    }
     assert {target.id for target in enabled} >= {
         "bayern",
         "bund",
@@ -53,14 +73,6 @@ def test_default_catalogue_has_wide_coverage_and_verified_enabled_subset() -> No
         "hamburg",
         "sh",
         "thueringen",
-    }
-    assert {target.id for target in all_targets} >= {
-        "bayern",
-        "bund",
-        "nrw",
-        "hessen",
-        "charite",
-        "ted",
     }
     assert next(target for target in all_targets if target.id == "bayern").engine == "rib"
     assert next(target for target in all_targets if target.id == "nrw").engine == "cosinex"
