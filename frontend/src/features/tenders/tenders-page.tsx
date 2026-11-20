@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Upload,
 } from 'lucide-react'
+import { toast } from 'sonner'
 
 import { EmptyState } from '@/components/empty-state'
 import { PageHeader } from '@/components/page-header'
@@ -97,6 +98,19 @@ export function TendersPage() {
     setPage(0)
   }
 
+  const handleRefresh = async (): Promise<void> => {
+    const result = await tenders.refetch()
+    if (result.isError) {
+      toast.error('Could not refresh tenders', {
+        description: apiErrorMessage(result.error),
+      })
+      return
+    }
+    toast.success('Tenders refreshed', {
+      description: `${(result.data?.count ?? 0).toLocaleString('de-DE')} tender(s) visible`,
+    })
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -115,10 +129,11 @@ export function TendersPage() {
               variant="outline"
               size="sm"
               disabled={tenders.isFetching}
-              onClick={() => void tenders.refetch()}
+              aria-busy={tenders.isFetching}
+              onClick={() => void handleRefresh()}
             >
-              {tenders.isFetching ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-              Refresh
+              {tenders.isFetching ? <Loader2 className="motion-safe:animate-spin" /> : <RefreshCw />}
+              {tenders.isFetching ? 'Refreshing…' : 'Refresh'}
             </Button>
           </div>
         }
