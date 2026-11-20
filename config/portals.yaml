@@ -1,10 +1,20 @@
 # Yasmina portal catalogue (P6.3).
 #
 # The worker reads this file, selects the engine and scrapes every target with
-# enabled: true. Entries marked verified:false are discovery targets whose
-# start_url and engine must be validated against the live portal before they
-# are enabled. Only verified portals are enabled by default so a scheduled run
-# never hammers an unverified endpoint. Verify a disabled entry without writing to\n# PostgreSQL/MinIO with: python -m src.worker probe --portal <id> --json
+# enabled: true. Disabled entries are disabled by an explicit coverage decision,
+# not because they are untested. Verify one read-only without writing to
+# PostgreSQL/MinIO with: python -m src.worker probe --portal <id> --json
+#
+# Final coverage decisions (2026-11-20):
+# - hessen and brandenburg stay disabled: their robots.txt restrictions are
+#   respected and not bypassed (metadata status: robots_restricted).
+# - sachsen-anhalt stays disabled: the portal needs a session-bound browser UI,
+#   and the backend deliberately remains HTTP-only (browser_required_deferred).
+# - Bund/TED syndication is accepted as indirect coverage for those three states
+#   (metadata coverage: indirect_bund_ted).
+# - The eight enabled states with a temporary zero result stay enabled:
+#   bayern, berlin, bw, mv, rlp, saarland, sachsen, sh. A zero is temporal and
+#   is reported by scripts/audit_portals.py; it is not a reason to disable them.
 version: 1
 defaults:
   engine: standard
@@ -102,7 +112,9 @@ portals:
     metadata:
       verified: false
       domain: public-procurement
-      note: "robots.txt disallows /NetServer/PublicationSearchControllerServlet; use an official export/API instead"
+      status: robots_restricted
+      coverage: indirect_bund_ted
+      note: "robots.txt disallows /NetServer/PublicationSearchControllerServlet; disabled by policy; indirect coverage via Bund/TED"
 
   - id: berlin
     name: "Vergabeplattform Berlin"
@@ -208,7 +220,9 @@ portals:
     metadata:
       verified: false
       domain: public-procurement
-      note: "TYPO3/zfinder search form; requires a form/API adapter"
+      status: browser_required_deferred
+      coverage: indirect_bund_ted
+      note: "Session-bound browser UI; Python Playwright/Chromium explicitly deferred. Disabled by decision; indirect coverage via Bund/TED"
 
   - id: thueringen
     name: "eVergabe Thüringen"
@@ -233,7 +247,9 @@ portals:
     metadata:
       verified: false
       domain: public-procurement
-      note: "JavaScript procurement portal; requires a portal-specific adapter/API"
+      status: robots_restricted
+      coverage: indirect_bund_ted
+      note: "robots.txt disallows the whole portal; disabled by policy; indirect coverage via Bund/TED"
 
   - id: mv
     name: "Vergabemarktplatz Mecklenburg-Vorpommern"

@@ -775,26 +775,30 @@ for deterministic fixture and chain-verification tests.
 
 ## Portal expansion assumptions (P6.3)
 
-- `config/portals.yaml` is the source of truth for the 120-target catalogue.
-  Each target names an engine (`cosinex`, `rib`, `standard`, `xvergabe`, `dtvp`)
-  and may add `region`, `portal_code`, `domain`, `request_delay_seconds`,
-  `max_pages` and an optional `api` block. Duplicate ids and non-HTTP(S) URLs
-  are rejected at load time.
-- Only `bayern` and `bund` are enabled by default because they are the two
-  portals verified against their live HTML. The other 118 entries are
-  discovery targets marked `metadata.verified: false`; enabling one is a
-  deliberate operator action after a pilot parse. This avoids a scheduled run
-  hammering guessed URLs. `python -m src.worker scrape --include-unverified`
-  runs the full catalogue once for controlled verification; the daily scheduler
-  still uses only enabled targets.
+- `config/portals.yaml` is the source of truth for the verified nationwide
+  catalogue: the 16 state portals plus the federal Bekanntmachungsservice
+  (`bund`) and TED (`ted`), 18 targets in total. Each target names an engine
+  (`cosinex`, `netserver`, `rib`, `sh`, `thueringen`, `standard`) or an API
+  adapter and may add `region`, `portal_code`, `domain`,
+  `request_delay_seconds`, `max_pages` and an optional `api` block. Duplicate
+  ids and non-HTTP(S) URLs are rejected at load time. The 102 stale city,
+  university, ministry and commercial entries live in
+  `config/portals.legacy.yaml`, are not loaded and are not counted as coverage.
+- Fifteen targets are enabled: 13 state portals plus `bund` and `ted`. The three
+  disabled states are settled policy decisions rather than untested discovery
+  targets: Hessen and Brandenburg are `robots_restricted`, and Sachsen-Anhalt is
+  `browser_required_deferred`. Enabling any of them later requires a new
+  explicit decision, not merely a successful probe. All other targets carry
+  `metadata.verified: true`.
 - Engine classes share the generic HTML parser but tune card selectors, detail
   hints and iframe handling. Portal-specific class identity is derived
   dynamically from the target, so no Python class is required per municipality.
-- The API preference reads a configured JSON or XML **GET feed**. TED's v3
-  search endpoint is a POST API; when a deployment points `api.url` at a TED
-  export/feed, the TED adapter's default mapping applies. A POST client is not
-  implemented yet. If the feed fails and `fallback_to_html` is true, the worker
-  scrapes the HTML engine and records the API error in the scrape report.
+- The API preference supports configured JSON/XML feeds, the Bund
+  Bekanntmachungsservice POST API (paginated), the TED v3 POST search API and
+  the Hamburg supplier-portal token/session API. If an API fails and
+  `fallback_to_html` is true, the worker scrapes the HTML engine and records the
+  API error in the scrape report; Bund, TED and Hamburg otherwise stay on their
+  structured APIs.
 - Cross-portal deduplication hashes `v1|normalized title|normalized client|
   UTC deadline date`. The date (not the exact minute) is deliberate because
   syndicated feeds often round or shift the deadline time. `tenders.dedup_hash`
@@ -1471,3 +1475,41 @@ for deterministic fixture and chain-verification tests.
   roles (admin/approver/viewer) see procurement exceptions, ClamAV quarantine
   counts, dead-letter/outbox failures and overdue invoice counts; zero-count
   alerts are omitted.
+
+## Final portal coverage decisions (2026-11-20)
+
+These four decisions close the 16-state coverage review and are recorded in
+`config/portals.yaml` and `docs/PORTAL_COVERAGE.md`. They supersede any earlier
+exploratory assumption that a disabled or zero-match target is unfinished work.
+
+- **Sachsen-Anhalt is deferred, not browser-automated.** The portal renders its
+  results in a session-bound browser UI, so a plain HTTP adapter is not
+  sufficient. Adding Python Playwright/Chromium to the backend was rejected: the
+  scraper stack stays lean and HTTP-only. The target remains disabled with
+  `metadata.status: browser_required_deferred` and
+  `metadata.coverage: indirect_bund_ted`.
+- **Hessen and Brandenburg remain disabled and robots-respecting.** Hessen's
+  `robots.txt` disallows the `NetServer/PublicationSearchControllerServlet`
+  search path and Brandenburg's disallows the whole procurement portal.
+  Bypassing either restriction is out of scope. Both carry
+  `metadata.status: robots_restricted` and
+  `metadata.coverage: indirect_bund_ted`.
+- **Bund/TED indirect coverage is accepted for the three disabled states.**
+  Where Hessen, Brandenburg or Sachsen-Anhalt publish through the federal
+  Bekanntmachungsservice or TED, those notices are in scope. This is explicitly
+  indirect coverage and is labelled `indirect_bund_ted`; it is not claimed as a
+  direct state adapter. The resulting direct coverage is 13 of 16 states, with
+  Bund and TED as separate federal sources.
+- **The eight enabled zero-match states stay enabled.** Bayern, Berlin,
+  Baden-Württemberg (`bw`), Mecklenburg-Vorpommern (`mv`), Rheinland-Pfalz
+  (`rlp`), Saarland, Sachsen and Schleswig-Holstein (`sh`) parse correctly but
+  had no notice matching the product filter at audit time. Zero matches are
+  temporal, so all eight remain enabled and are re-checked by
+  `scripts/audit_portals.py`; disabling them would hide future matches.
+
+The live audit after these decisions reports `ok=7`, `zero_results=8` and
+`errors=0` (Bund 8, TED 40, Bremen 1, Hamburg 1, NRW 2, Niedersachsen 1,
+Thuringia 1). A plain `python scripts/audit_portals.py` run exits `0` in this
+state and writes `var/portal-audit.json`. `--fail-on-zero` is an optional
+stricter regression gate and intentionally exits `1` while the eight temporal
+zeros persist; it is not the default pass criterion.
