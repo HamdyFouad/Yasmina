@@ -14,6 +14,7 @@ from src.scrapers.bayern_vergabe import BayernVergabeScraper
 from src.scrapers.engines import (
     CosinexEngineScraper,
     NetServerScraper,
+    RibEngineScraper,
     ShEngineScraper,
     ThueringenEngineScraper,
 )
@@ -234,6 +235,55 @@ async def test_cosinex_cpv_search_returns_product_notices() -> None:
     assert discovered[0].cpv_codes == ("39830000-9",)
     assert discovered[0].title == "Rahmenvertrag Reinigungs- und Hygieneartikel"
     assert any("method=showTable" in str(request.url) for request in requests)
+
+
+async def test_rib_keyword_search_posts_form_and_parses_cards() -> None:
+    shell = '<html><body><iframe src="/public/publicationsFrame?filter=1"></iframe></body></html>'
+    iframe = """
+    <html><body>
+      <form action="/public/publicationsFrame?filter=1" method="post">
+        <input type="hidden" name="YII_CSRF_TOKEN" value="test-token" />
+        <input name="TenderSearchForm[keyword]" value="" />
+      </form>
+    </body></html>
+"""
+    results = """
+    <html><body><div class="item">
+      <strong>Hygienepapier Rahmenvertrag</strong>
+      <div class="text-muted">Stadt Beispiel</div>
+      <div class="date">19</div><div class="month">November 2026</div>
+      <span>Expiration time</span><div>17.12.2030, 10:00 AM</div>
+      <a href="/public/publicationsFrame/2026-003">Details</a>
+    </div></body></html>
+"""
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path.endswith("/robots.txt"):
+            return httpx.Response(200, text="User-agent: *\nAllow: /\n")
+        if request.method == "POST":
+            assert b"Hygienepapier" not in request.content
+            assert b"Hygiene" in request.content
+            return httpx.Response(200, text=results)
+        if request.url.path.endswith("/publicationsFrame"):
+            return httpx.Response(200, text=iframe)
+        return httpx.Response(200, text=shell)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        scraper = RibEngineScraper(
+            make_settings(),
+            FakeStorage(),
+            client=http,
+            start_url="https://portal.example/veroeffentlichungen",
+        )
+        scraper.search_terms = ("Hygiene",)
+        discovered = await scraper.discover(max_pages=1)
+
+    assert len(discovered) == 1
+    assert discovered[0].title == "Hygienepapier Rahmenvertrag"
+    assert discovered[0].detail_url.endswith("/public/publicationsFrame/2026-003")
+    assert any(request.method == "POST" for request in requests)
 
 
 def test_german_and_english_deadline_formats() -> None:

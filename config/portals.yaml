@@ -24,6 +24,7 @@ portals:
     metadata:
       verified: true
       domain: public-procurement
+      search_terms: ["Reinigung", "Hygiene", "Reinigungsmittel", "Handschuh", "Papier", "Müllsack", "Desinfektion", "Seife", "Waschmittel", "Verbrauchsmaterial"]
 
   - id: bund
     name: "Öffentliche Vergabe des Bundes"

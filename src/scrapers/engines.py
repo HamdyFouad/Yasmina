@@ -212,6 +212,7 @@ class RibEngineScraper(HTMLPortalScraper):
     engine_name: ClassVar[str] = "rib"
     follow_iframe = True
     fetch_details = True
+    search_terms: ClassVar[tuple[str, ...]] = ()
     card_selectors: ClassVar[tuple[str, ...]] = (
         "li[id^='tender-']",
         ".item",
@@ -233,6 +234,89 @@ class RibEngineScraper(HTMLPortalScraper):
         "/detail/",
         "/publication/",
     )
+
+    async def discover(
+        self,
+        *,
+        max_pages: int | None = None,
+        since: datetime | None = None,
+    ) -> list[DiscoveredTender]:
+        terms = tuple(term for term in self.search_terms if term.strip())
+        if not terms:
+            return await super().discover(max_pages=max_pages, since=since)
+
+        listing = await self._first_listing_page(self.start_url)
+        soup = BeautifulSoup(listing.text, "html.parser")
+        form = soup.select_one("form")
+        if form is None:
+            return await super().discover(max_pages=max_pages, since=since)
+        action = urljoin(listing.final_url, str(form.get("action", "")))
+        data: dict[str, str] = {}
+        for field in form.select("input[name]"):
+            kind = str(field.get("type", "text")).lower()
+            if kind in {"submit", "button", "reset"}:
+                continue
+            if kind in {"checkbox", "radio"} and not field.has_attr("checked"):
+                continue
+            data[str(field.get("name"))] = str(field.get("value", ""))
+
+        client = self._client
+        owns_client = client is None
+        if client is None:
+            client = httpx.AsyncClient(
+                timeout=self.settings.scraper_timeout_seconds,
+                follow_redirects=True,
+            )
+        discovered: dict[str, DiscoveredTender] = {}
+        errors: list[str] = []
+        skipped_cpv = 0
+        skipped_invalid = 0
+        skipped_stale = 0
+        now = datetime.now().astimezone()
+        try:
+            for term in terms:
+                payload = dict(data)
+                payload["TenderSearchForm[keyword]"] = term
+                response = await client.post(
+                    action,
+                    data=payload,
+                    headers={"User-Agent": self.next_user_agent()},
+                )
+                if not 200 <= response.status_code < 300:
+                    errors.append(f"{term}: search returned {response.status_code}")
+                    continue
+                for card in self.parse_cards(
+                    response.text,
+                    str(response.url),
+                    raw_object=listing.archived_object,
+                ):
+                    if card.portal_id in discovered:
+                        continue
+                    if card.deadline is None:
+                        skipped_invalid += 1
+                        continue
+                    if card.deadline < now:
+                        skipped_stale += 1
+                        continue
+                    tender = self._to_discovered(card)
+                    if tender is None:
+                        skipped_cpv += 1
+                        continue
+                    discovered[tender.portal_id] = tender
+        finally:
+            if owns_client:
+                await client.aclose()
+
+        self.last_report = ScrapeReport(
+            portal=self.portal_name,
+            discovered=tuple(discovered.values()),
+            pages_fetched=1 + len(terms),
+            skipped_cpv=skipped_cpv,
+            skipped_invalid=skipped_invalid,
+            skipped_stale=skipped_stale,
+            errors=tuple(errors),
+        )
+        return list(discovered.values())
 
 
 class NetServerScraper(HTMLPortalScraper):
