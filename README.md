@@ -835,6 +835,8 @@ The audit uses the same API/HTML discovery path as the worker but disables raw
 archival, attachment harvesting and detail enrichment. It writes a machine-readable
 report with per-source `ok` / `zero_results` / `error`, found tender count, pages
 and notes. A source is not considered live merely because its YAML entry exists.
+The current source-by-source status is recorded in
+`docs/PORTAL_COVERAGE.md`.
 
 Discovery guardrails are shared by every engine:
 
