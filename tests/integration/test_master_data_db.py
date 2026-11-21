@@ -121,6 +121,8 @@ async def test_bulk_supplier_creation_commits_one_batch() -> None:
                     SupplierInput(
                         name=names[0],
                         email="bulk-a@example.de",
+                        website="https://bulk-a.example",
+                        product_categories=("Tissue", "Paper towels"),
                         country_code="DE",
                         contacts=(
                             SupplierContactInput(
@@ -139,6 +141,8 @@ async def test_bulk_supplier_creation_commits_one_batch() -> None:
                 ]
             )
             assert [item.name for item in created] == names
+            assert created[0].website == "https://bulk-a.example"
+            assert created[0].product_categories == ("Tissue", "Paper towels")
             assert created[0].contacts[0].is_primary is True
             assert created[1].is_active is False
             assert await suppliers.existing_supplier_names(names) == set(names)

@@ -163,6 +163,10 @@ class Supplier(Base, TimestampMixin):
     erpnext_supplier_id: Mapped[str | None] = mapped_column(String(140), nullable=True, unique=True)
     email: Mapped[str | None] = mapped_column(String(320), nullable=True)
     phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    website: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    product_categories: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
     street: Mapped[str | None] = mapped_column(String(256), nullable=True)
     postal_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
     city: Mapped[str | None] = mapped_column(String(128), nullable=True)

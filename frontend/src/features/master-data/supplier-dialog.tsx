@@ -42,6 +42,8 @@ interface FormValues {
   legalName: string
   email: string
   phone: string
+  website: string
+  productCategories: string
   street: string
   postalCode: string
   city: string
@@ -68,6 +70,8 @@ function initialValues(supplier: Supplier | null): FormValues {
     legalName: supplier?.legal_name ?? '',
     email: supplier?.email ?? '',
     phone: supplier?.phone ?? '',
+    website: supplier?.website ?? '',
+    productCategories: supplier?.product_categories.join(', ') ?? '',
     street: supplier?.street ?? '',
     postalCode: supplier?.postal_code ?? '',
     city: supplier?.city ?? '',
@@ -203,6 +207,11 @@ export function SupplierDialog({
       legal_name: values.legalName.trim() || null,
       email: values.email.trim() || null,
       phone: values.phone.trim() || null,
+      website: values.website.trim() || null,
+      product_categories: values.productCategories
+        .split(/[,;]/)
+        .map((category) => category.trim())
+        .filter((category) => category.length > 0),
       street: values.street.trim() || null,
       postal_code: values.postalCode.trim() || null,
       city: values.city.trim() || null,
@@ -336,6 +345,29 @@ export function SupplierDialog({
                   {error('deliveryDays')}
                 </p>
               ) : null}
+            </div>
+            <div className="space-y-1 sm:col-span-2">
+              <Label htmlFor="supplier-website">Website</Label>
+              <Input
+                id="supplier-website"
+                type="url"
+                value={values.website}
+                onChange={(event) => update('website', event.target.value)}
+                maxLength={512}
+                placeholder="https://example.com"
+              />
+            </div>
+            <div className="space-y-1 sm:col-span-2">
+              <Label htmlFor="supplier-product-categories">Product categories</Label>
+              <Input
+                id="supplier-product-categories"
+                value={values.productCategories}
+                onChange={(event) => update('productCategories', event.target.value)}
+                placeholder="Tissue, Paper towels, Napkins"
+              />
+              <p className="text-xs text-muted-foreground">
+                Comma-separated. Used by sourcing and reporting filters.
+              </p>
             </div>
             <div className="space-y-1 sm:col-span-2">
               <Label htmlFor="supplier-payment-terms">Payment terms</Label>

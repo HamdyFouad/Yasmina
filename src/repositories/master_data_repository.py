@@ -58,6 +58,8 @@ class SupplierInput:
     legal_name: str | None = None
     email: str | None = None
     phone: str | None = None
+    website: str | None = None
+    product_categories: tuple[str, ...] = ()
     street: str | None = None
     postal_code: str | None = None
     city: str | None = None
@@ -115,6 +117,8 @@ class SupplierView:
     erpnext_supplier_id: str | None
     email: str | None
     phone: str | None
+    website: str | None
+    product_categories: tuple[str, ...]
     street: str | None
     postal_code: str | None
     city: str | None
@@ -140,6 +144,8 @@ class SupplierView:
             "erpnext_supplier_id": self.erpnext_supplier_id,
             "email": self.email,
             "phone": self.phone,
+            "website": self.website,
+            "product_categories": list(self.product_categories),
             "street": self.street,
             "postal_code": self.postal_code,
             "city": self.city,
@@ -219,6 +225,8 @@ def _supplier_view(row: Supplier) -> SupplierView:
         erpnext_supplier_id=row.erpnext_supplier_id,
         email=row.email,
         phone=row.phone,
+        website=row.website,
+        product_categories=tuple(row.product_categories or ()),
         street=row.street,
         postal_code=row.postal_code,
         city=row.city,
@@ -351,6 +359,8 @@ class SupplierRepository:
                 legal_name=payload.legal_name,
                 email=payload.email,
                 phone=payload.phone,
+                website=payload.website,
+                product_categories=list(payload.product_categories),
                 street=payload.street,
                 postal_code=payload.postal_code,
                 city=payload.city,
@@ -393,6 +403,8 @@ class SupplierRepository:
             legal_name=payload.legal_name,
             email=payload.email,
             phone=payload.phone,
+            website=payload.website,
+            product_categories=list(payload.product_categories),
             street=payload.street,
             postal_code=payload.postal_code,
             city=payload.city,
@@ -431,6 +443,8 @@ class SupplierRepository:
         row.legal_name = payload.legal_name
         row.email = payload.email
         row.phone = payload.phone
+        row.website = payload.website
+        row.product_categories = list(payload.product_categories)
         row.street = payload.street
         row.postal_code = payload.postal_code
         row.city = payload.city

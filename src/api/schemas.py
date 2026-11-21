@@ -197,6 +197,8 @@ class SupplierPayload(BaseModel):
     legal_name: str | None = Field(default=None, max_length=256)
     email: EmailStr | None = None
     phone: str | None = Field(default=None, max_length=64)
+    website: str | None = Field(default=None, max_length=512)
+    product_categories: list[str] = Field(default_factory=list, max_length=20)
     street: str | None = Field(default=None, max_length=256)
     postal_code: str | None = Field(default=None, max_length=32)
     city: str | None = Field(default=None, max_length=128)
@@ -211,6 +213,22 @@ class SupplierPayload(BaseModel):
     @classmethod
     def _upper_country(cls, value: str) -> str:
         return value.upper()
+
+    @field_validator("product_categories")
+    @classmethod
+    def _clean_product_categories(cls, values: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for value in values:
+            category = value.strip()
+            if not category:
+                continue
+            if len(category) > 64:
+                raise ValueError("product categories must be at most 64 characters")
+            if category not in cleaned:
+                cleaned.append(category)
+        if len(cleaned) > 20:
+            raise ValueError("at most 20 product categories are allowed")
+        return cleaned
 
     @model_validator(mode="after")
     def _single_primary_contact(self) -> SupplierPayload:

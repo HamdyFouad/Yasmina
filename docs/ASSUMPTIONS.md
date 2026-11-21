@@ -1513,3 +1513,20 @@ Thuringia 1). A plain `python scripts/audit_portals.py` run exits `0` in this
 state and writes `var/portal-audit.json`. `--fail-on-zero` is an optional
 stricter regression gate and intentionally exits `1` while the eight temporal
 zeros persist; it is not the default pass criterion.
+
+## Supplier profile and curated directory assumptions (0022)
+
+- Suppliers now carry a free-form `website` URL and a JSONB
+  `product_categories` array. The API trims, deduplicates and caps categories
+  (20 entries, 64 characters each); the database default is `[]` for existing
+  rows. Bulk import accepts semicolon- or comma-separated categories.
+- `scripts/seed_tissue_suppliers.py` is the curated 40-row tissue directory:
+  39 active suppliers plus the deliberately inactive
+  `WEPA Poland Office (Rzeszów)`. Every row has a website, categories and one
+  primary contact. The script refuses to run unless the supplier directory is
+  empty.
+- `scripts/reset_suppliers.py` is the supplier-only reset path. It deletes
+  supplier master rows, contacts, quotes, POs and supplier invoices that block
+  the FKs, leaves tenders/users/customers/worker runs untouched, and appends a
+  `SYSTEM_MIGRATION` event to the existing hash chain. The full runbook is
+  `docs/SUPPLIER_RESET.md`.

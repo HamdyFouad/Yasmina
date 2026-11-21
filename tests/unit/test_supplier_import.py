@@ -83,6 +83,24 @@ def test_parse_supplier_workbook_accepts_aliases_and_primary_contact() -> None:
     assert row.payload.contacts[0].is_primary is True
 
 
+def test_parse_supplier_workbook_reads_website_and_product_categories() -> None:
+    data = workbook_bytes(
+        [
+            ["name", "website", "product_categories"],
+            [
+                "Tissue Supplier",
+                "https://tissue.example",
+                "Tissue; Paper towels, Napkins",
+            ],
+        ]
+    )
+
+    row = parse_supplier_workbook(data)[0]
+
+    assert row.payload.website == "https://tissue.example"
+    assert row.payload.product_categories == ["Tissue", "Paper towels", "Napkins"]
+
+
 def test_parse_supplier_workbook_reports_validation_problems() -> None:
     data = workbook_bytes(
         [

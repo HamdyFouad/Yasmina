@@ -85,6 +85,14 @@ _COLUMNS: tuple[_Column, ...] = (
     _Column("legal_name", "Legal name", False, "Registered legal name.", 32),
     _Column("email", "E-mail", False, "General supplier e-mail address.", 30),
     _Column("phone", "Phone", False, "General supplier phone number.", 22),
+    _Column("website", "Website", False, "Supplier website URL.", 36),
+    _Column(
+        "product_categories",
+        "Product categories",
+        False,
+        "Semicolon-separated categories, e.g. Tissue; Paper towels.",
+        38,
+    ),
     _Column("street", "Street", False, "Street and house number.", 26),
     _Column("postal_code", "Postal code", False, "Postal code.", 14),
     _Column("city", "City", False, "City.", 20),
@@ -208,11 +216,19 @@ def _row_payload(row: Sequence[object], headers: dict[int, str], row_number: int
     ):
         raise ValueError("Contact name is required when contact details are supplied.")
 
+    raw_categories = _text(values.get("product_categories"))
+    categories = (
+        [part.strip() for part in re.split(r"[;,]", raw_categories) if part.strip()]
+        if raw_categories is not None
+        else []
+    )
     data: dict[str, object] = {
         "name": _text(values.get("name")) or "",
         "legal_name": _text(values.get("legal_name")),
         "email": _text(values.get("email")),
         "phone": _text(values.get("phone")),
+        "website": _text(values.get("website")),
+        "product_categories": categories,
         "street": _text(values.get("street")),
         "postal_code": _text(values.get("postal_code")),
         "city": _text(values.get("city")),

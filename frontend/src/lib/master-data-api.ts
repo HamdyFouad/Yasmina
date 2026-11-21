@@ -22,6 +22,8 @@ export interface SupplierPayload {
   legal_name?: string | null
   email?: string | null
   phone?: string | null
+  website?: string | null
+  product_categories: string[]
   street?: string | null
   postal_code?: string | null
   city?: string | null
@@ -171,6 +173,8 @@ export function toSupplierPayload(supplier: Supplier): SupplierPayload {
     legal_name: supplier.legal_name,
     email: supplier.email,
     phone: supplier.phone,
+    website: supplier.website,
+    product_categories: supplier.product_categories,
     street: supplier.street,
     postal_code: supplier.postal_code,
     city: supplier.city,

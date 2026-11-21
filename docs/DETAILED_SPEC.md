@@ -129,7 +129,10 @@ the public health surface.
   reconciliation) are admin-only and audit every change. Supplier bulk import is
   admin-only: `GET /suppliers/import/template` returns an XLSX template and
   `POST /suppliers/import` validates every row before committing the batch
-  atomically.
+  atomically. Suppliers carry a website and structured `product_categories`
+  alongside address, terms and contacts; the curated 40-supplier tissue set is
+  loaded by `scripts/seed_tissue_suppliers.py`, while
+  `scripts/reset_suppliers.py` owns the audited supplier-only reset.
 - Manual worker commands are created before process launch, guarded by a partial
   unique index per active command type, and cancellable through
   `/ops/worker-commands/{id}/cancel`.
@@ -196,7 +199,10 @@ quarantine state, retention jobs and object/artifact ownership.
   evidence, and backups remain encrypted under `BACKUP_ENCRYPTION_KEY`.
 - Supplier contacts are cascade-owned by suppliers and limited to one primary row
   per supplier; customer/supplier names remain unique. Soft deactivation is the
-  default lifecycle operation, preserving historical references.
+  default lifecycle operation, preserving historical references. A supplier-only
+  reset may delete master rows and dependent test quotes/POs, but never tenders,
+  users, customers, worker runs or audit history; the cleanup is audited as
+  `SYSTEM_MIGRATION`.
 
 **Authoritative code:** `src/models/orm.py`, `alembic/versions/*`,
 `src/services/audit_service.py`, `src/repositories/invoice_event_repository.py`,

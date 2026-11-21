@@ -1068,6 +1068,8 @@ export interface Supplier {
   erpnext_supplier_id: string | null
   email: string | null
   phone: string | null
+  website: string | null
+  product_categories: string[]
   street: string | null
   postal_code: string | null
   city: string | null

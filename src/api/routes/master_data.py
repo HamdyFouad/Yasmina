@@ -46,6 +46,8 @@ def _supplier_input(payload: SupplierPayload) -> SupplierInput:
         legal_name=payload.legal_name.strip() if payload.legal_name else None,
         email=str(payload.email) if payload.email else None,
         phone=payload.phone,
+        website=payload.website.strip() if payload.website else None,
+        product_categories=tuple(payload.product_categories),
         street=payload.street,
         postal_code=payload.postal_code,
         city=payload.city,

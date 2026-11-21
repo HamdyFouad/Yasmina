@@ -61,6 +61,8 @@ def make_supplier(name: str = "Hygiene Gross") -> SupplierView:
         erpnext_supplier_id=None,
         email="rfq@hygiene-gross.de",
         phone="+49 941 123456",
+        website="https://hygiene-gross.example",
+        product_categories=("Tissue", "Paper towels"),
         street="Gewerbepark 7",
         postal_code="93055",
         city="Regensburg",
@@ -215,6 +217,8 @@ def supplier_payload() -> dict[str, Any]:
         "name": "Hygiene Gross",
         "legal_name": "Hygiene Gross GmbH",
         "email": "rfq@hygiene-gross.de",
+        "website": "https://hygiene-gross.example",
+        "product_categories": ["Tissue", "Paper towels"],
         "country_code": "de",
         "payment_terms": "Payable within 30 days",
         "delivery_days": 5,
@@ -260,6 +264,8 @@ def test_admin_can_create_update_and_deactivate_suppliers() -> None:
     assert created.json()["supplier"]["primary_contact_name"] == "Erika Muster"
     assert suppliers.created is not None
     assert suppliers.created.country_code == "DE"
+    assert suppliers.created.website == "https://hygiene-gross.example"
+    assert suppliers.created.product_categories == ("Tissue", "Paper towels")
     assert updated.status_code == 200, updated.text
     assert suppliers.updated is not None
     assert suppliers.updated.name == "Hygiene Gross Nord"

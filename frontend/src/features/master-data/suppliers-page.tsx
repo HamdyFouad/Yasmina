@@ -194,6 +194,16 @@ export function SuppliersPage() {
                           {supplier.email}
                         </span>
                       ) : null}
+                      {supplier.website ? (
+                        <span className="block truncate text-xs text-muted-foreground">
+                          {supplier.website.replace(/^https?:\/\//, '')}
+                        </span>
+                      ) : null}
+                      {supplier.product_categories.length > 0 ? (
+                        <span className="mt-1 block text-[11px] text-muted-foreground">
+                          {supplier.product_categories.join(' · ')}
+                        </span>
+                      ) : null}
                     </th>
                     <td data-label="Primary contact" className="px-3 py-3 align-top">
                       {supplier.primary_contact_name ?? '—'}
