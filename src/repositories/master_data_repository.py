@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -284,6 +284,10 @@ class SupplierRepository:
         *,
         active: bool | None = None,
         search: str | None = None,
+        country_code: str | None = None,
+        categories: Sequence[str] = (),
+        category_mode: str = "any",
+        city: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[SupplierView]:
@@ -305,6 +309,16 @@ class SupplierRepository:
                     Supplier.email.ilike(pattern),
                 )
             )
+        if country_code:
+            statement = statement.where(Supplier.country_code == country_code.strip().upper())
+        if categories:
+            category_list = list(categories)
+            if category_mode == "all":
+                statement = statement.where(Supplier.product_categories.contains(category_list))
+            else:
+                statement = statement.where(Supplier.product_categories.overlap(category_list))
+        if city:
+            statement = statement.where(Supplier.city.ilike(f"%{city.strip()}%"))
         rows = (await self.session.execute(statement)).scalars().all()
         return [_supplier_view(row) for row in rows]
 
@@ -313,6 +327,10 @@ class SupplierRepository:
         *,
         active: bool | None = None,
         search: str | None = None,
+        country_code: str | None = None,
+        categories: Sequence[str] = (),
+        category_mode: str = "any",
+        city: str | None = None,
     ) -> int:
         statement = select(func.count()).select_from(Supplier)
         if active is not None:
@@ -326,7 +344,53 @@ class SupplierRepository:
                     Supplier.email.ilike(pattern),
                 )
             )
+        if country_code:
+            statement = statement.where(Supplier.country_code == country_code.strip().upper())
+        if categories:
+            category_list = list(categories)
+            if category_mode == "all":
+                statement = statement.where(Supplier.product_categories.contains(category_list))
+            else:
+                statement = statement.where(Supplier.product_categories.overlap(category_list))
+        if city:
+            statement = statement.where(Supplier.city.ilike(f"%{city.strip()}%"))
         return int((await self.session.execute(statement)).scalar_one())
+
+    async def facets(self) -> dict[str, object]:
+        """Return country and category facet counts across all suppliers."""
+
+        country_rows = (
+            (
+                await self.session.execute(
+                    select(Supplier.country_code, func.count().label("count"))
+                    .group_by(Supplier.country_code)
+                    .order_by(Supplier.country_code)
+                )
+            )
+            .mappings()
+            .all()
+        )
+        category_rows = (
+            (
+                await self.session.execute(
+                    text(
+                        "SELECT category, count(*)::int AS count "
+                        "FROM suppliers CROSS JOIN LATERAL unnest(product_categories) AS category "
+                        "GROUP BY category ORDER BY category"
+                    )
+                )
+            )
+            .mappings()
+            .all()
+        )
+        return {
+            "countries": [
+                {"country_code": str(row["country_code"]), "count": int(row["count"])} for row in country_rows
+            ],
+            "categories": [
+                {"category": str(row["category"]), "count": int(row["count"])} for row in category_rows
+            ],
+        }
 
     async def get_supplier(self, supplier_id: UUID) -> SupplierView | None:
         row = await self.session.get(
@@ -395,6 +459,84 @@ class SupplierRepository:
                 attribute_names=["contacts", "created_at", "updated_at"],
             )
         return [_supplier_view(row) for row in rows]
+
+    async def upsert_suppliers(self, payloads: Sequence[SupplierInput]) -> tuple[list[SupplierView], int]:
+        """Create or update suppliers and reconcile their contacts in one transaction.
+
+        Returns the saved views and the number of newly created suppliers.
+        """
+
+        if not payloads:
+            return [], 0
+        names = [payload.name for payload in payloads]
+        existing_rows = (
+            (
+                await self.session.execute(
+                    select(Supplier).options(selectinload(Supplier.contacts)).where(Supplier.name.in_(names))
+                )
+            )
+            .scalars()
+            .all()
+        )
+        by_name = {row.name: row for row in existing_rows}
+        created = 0
+        rows: list[Supplier] = []
+        pending_contacts: list[tuple[Supplier, list[SupplierContact]]] = []
+        for payload in payloads:
+            contacts = _normalized_contacts(payload.contacts)
+            contact_rows = [
+                SupplierContact(
+                    name=contact.name,
+                    role=contact.role,
+                    email=contact.email,
+                    phone=contact.phone,
+                    is_primary=contact.is_primary,
+                )
+                for contact in contacts
+            ]
+            row = by_name.get(payload.name)
+            if row is None:
+                row = Supplier(
+                    name=payload.name,
+                    contacts=contact_rows,
+                )
+                self.session.add(row)
+                by_name[payload.name] = row
+                created += 1
+            else:
+                for existing_contact in list(row.contacts):
+                    row.contacts.remove(existing_contact)
+                pending_contacts.append((row, contact_rows))
+            row.legal_name = payload.legal_name
+            row.email = payload.email
+            row.phone = payload.phone
+            row.website = payload.website
+            row.product_categories = list(payload.product_categories)
+            row.street = payload.street
+            row.postal_code = payload.postal_code
+            row.city = payload.city
+            row.country_code = payload.country_code
+            row.payment_terms = payload.payment_terms
+            row.delivery_days = payload.delivery_days
+            row.notes = payload.notes
+            row.is_active = payload.is_active
+            rows.append(row)
+        try:
+            await self.session.flush()
+            for row, contact_rows in pending_contacts:
+                row.contacts.extend(contact_rows)
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise MasterDataConflict(
+                "supplier name or primary contact conflicts with an existing supplier"
+            ) from exc
+        for row in rows:
+            await self.session.refresh(
+                row,
+                attribute_names=["contacts", "created_at", "updated_at"],
+            )
+        return [_supplier_view(row) for row in rows], created
 
     async def create_supplier(self, payload: SupplierInput) -> SupplierView:
         contacts = _normalized_contacts(payload.contacts)

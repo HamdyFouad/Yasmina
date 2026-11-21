@@ -23,7 +23,8 @@ import {
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { apiErrorMessage, isApiError } from '@/lib/api-error'
-import { fetchSuppliers } from '@/lib/master-data-api'
+import { fetchSupplierFacets, fetchSuppliers } from '@/lib/master-data-api'
+import { categoryLabel } from '@/lib/supplier-categories'
 import { dispatchRfq } from '@/lib/sourcing-api'
 import type { RfqDispatchRequest, RfqDispatchResponse, RfqSupplier, Tender } from '@/types/domain'
 
@@ -125,9 +126,26 @@ export function DispatchRfqDialog({
 }) {
   const queryClient = useQueryClient()
   const [suppliers, setSuppliers] = React.useState<SupplierDraft[]>(() => [newSupplier()])
+  const [filterCountry, setFilterCountry] = React.useState('')
+  const [filterCategory, setFilterCategory] = React.useState('')
+  const facets = useQuery({
+    queryKey: ['master-data', 'supplier-facets'],
+    queryFn: fetchSupplierFacets,
+    staleTime: 60_000,
+  })
   const savedSuppliers = useQuery({
-    queryKey: ['master-data', 'suppliers', { active: true, limit: 200 }],
-    queryFn: () => fetchSuppliers({ active: true, limit: 200 }),
+    queryKey: [
+      'master-data',
+      'suppliers',
+      { active: true, filterCountry, filterCategory, limit: 200 },
+    ],
+    queryFn: () =>
+      fetchSuppliers({
+        active: true,
+        ...(filterCountry ? { countryCode: filterCountry } : {}),
+        ...(filterCategory ? { categories: [filterCategory] } : {}),
+        limit: 200,
+      }),
     staleTime: 60_000,
   })
   const [responseDeadline, setResponseDeadline] = React.useState('')
@@ -265,6 +283,69 @@ export function DispatchRfqDialog({
               <p className="text-xs text-muted-foreground">
                 Each recipient receives the tender positions and a signed callback URL.
               </p>
+              <div className="grid gap-3 rounded-md border border-border bg-muted/30 p-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label htmlFor="rfq-filter-country">Country</Label>
+                  <Select
+                    value={filterCountry || 'all'}
+                    onValueChange={(value) =>
+                      setFilterCountry(value === 'all' ? '' : value)
+                    }
+                  >
+                    <SelectTrigger id="rfq-filter-country">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All countries</SelectItem>
+                      {(facets.data?.countries ?? []).map((country) => (
+                        <SelectItem key={country.country_code} value={country.country_code}>
+                          {country.country_code} ({country.count.toLocaleString('de-DE')})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="rfq-filter-category">Product category</Label>
+                  <Select
+                    value={filterCategory || 'all'}
+                    onValueChange={(value) =>
+                      setFilterCategory(value === 'all' ? '' : value)
+                    }
+                  >
+                    <SelectTrigger id="rfq-filter-category">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All categories</SelectItem>
+                      {(facets.data?.categories ?? []).map((item) => (
+                        <SelectItem key={item.category} value={item.category}>
+                          {categoryLabel(item.category)} ({item.count.toLocaleString('de-DE')})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="flex items-center justify-between gap-2 sm:col-span-2">
+                  <p className="text-xs text-muted-foreground" aria-live="polite">
+                    {(savedSuppliers.data?.count ?? 0).toLocaleString('de-DE')} matching saved
+                    supplier(s)
+                  </p>
+                  {filterCountry || filterCategory ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setFilterCountry('')
+                        setFilterCategory('')
+                      }}
+                    >
+                      Clear supplier filters
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
               <div className="space-y-3">
                 {suppliers.map((supplier, index) => {
                   const errors = supplierErrors[index] ?? { name: undefined, email: undefined }

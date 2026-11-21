@@ -122,7 +122,7 @@ async def test_bulk_supplier_creation_commits_one_batch() -> None:
                         name=names[0],
                         email="bulk-a@example.de",
                         website="https://bulk-a.example",
-                        product_categories=("Tissue", "Paper towels"),
+                        product_categories=("tissue", "paper_towels"),
                         country_code="DE",
                         contacts=(
                             SupplierContactInput(
@@ -142,10 +142,82 @@ async def test_bulk_supplier_creation_commits_one_batch() -> None:
             )
             assert [item.name for item in created] == names
             assert created[0].website == "https://bulk-a.example"
-            assert created[0].product_categories == ("Tissue", "Paper towels")
+            assert created[0].product_categories == ("tissue", "paper_towels")
             assert created[0].contacts[0].is_primary is True
             assert created[1].is_active is False
             assert await suppliers.existing_supplier_names(names) == set(names)
+
+        async with factory() as session:
+            await session.execute(delete(Supplier).where(Supplier.name.in_(names)))
+            await session.commit()
+    finally:
+        await dispose_engine()
+
+
+async def test_supplier_filters_facets_and_idempotent_upsert() -> None:
+    suffix = datetime.now(UTC).strftime("%H%M%S%f")
+    names = [f"MASTER-FILTER-PL-{suffix}", f"MASTER-FILTER-DE-{suffix}"]
+    factory = get_session_factory(settings())
+    try:
+        async with factory() as session:
+            suppliers = SupplierRepository(session)
+            await suppliers.create_suppliers(
+                [
+                    SupplierInput(
+                        name=names[0],
+                        city="Teststadt",
+                        country_code="PL",
+                        product_categories=("paper_towels", "waste_bags"),
+                    ),
+                    SupplierInput(
+                        name=names[1],
+                        city="Teststadt",
+                        country_code="DE",
+                        product_categories=("paper_towels",),
+                    ),
+                ]
+            )
+
+            any_match = await suppliers.list_suppliers(
+                country_code="pl",
+                categories=("paper_towels", "waste_bags"),
+                category_mode="any",
+                city="teststadt",
+            )
+            all_match = await suppliers.list_suppliers(
+                categories=("paper_towels", "waste_bags"),
+                category_mode="all",
+            )
+            assert [item.name for item in any_match] == [names[0]]
+            assert [item.name for item in all_match] == [names[0]]
+
+            facets = await suppliers.facets()
+            country_codes = {item["country_code"] for item in facets["countries"]}
+            categories = {item["category"] for item in facets["categories"]}
+            assert {"DE", "PL"} <= country_codes
+            assert {"paper_towels", "waste_bags"} <= categories
+
+            updated, created = await suppliers.upsert_suppliers(
+                [
+                    SupplierInput(
+                        name=names[0],
+                        city="Updatedstadt",
+                        country_code="PL",
+                        product_categories=("paper_towels",),
+                        contacts=(
+                            SupplierContactInput(
+                                name="Updated Contact",
+                                email="updated@example.de",
+                                is_primary=True,
+                            ),
+                        ),
+                    )
+                ]
+            )
+            assert created == 0
+            assert updated[0].city == "Updatedstadt"
+            assert updated[0].product_categories == ("paper_towels",)
+            assert updated[0].contacts[0].name == "Updated Contact"
 
         async with factory() as session:
             await session.execute(delete(Supplier).where(Supplier.name.in_(names)))

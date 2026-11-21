@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
@@ -27,6 +28,7 @@ from src.repositories.master_data_repository import (
     SupplierRepository,
 )
 from src.services.audit_service import AuditService
+from src.services.supplier_categories import parse_category_query
 from src.services.supplier_import import (
     MAX_SUPPLIER_IMPORT_BYTES,
     SUPPLIER_TEMPLATE_FILENAME,
@@ -101,24 +103,56 @@ def _master_data_error(exc: Exception) -> HTTPException:
 async def list_suppliers(
     active: bool | None = Query(default=None),
     search: str | None = Query(default=None, max_length=128),
+    country_code: str | None = Query(default=None, min_length=2, max_length=2, pattern=r"^[A-Za-z]{2}$"),
+    category: list[str] | None = Query(default=None),
+    category_mode: Literal["any", "all"] = Query(default="any"),
+    city: str | None = Query(default=None, max_length=128),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0, le=100_000),
     repository: SupplierRepository = Depends(get_supplier_repository),
     _: Principal = Depends(require_roles(*READ_ROLES)),
 ) -> dict[str, object]:
+    try:
+        categories = parse_category_query(category)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"invalid product category: {exc}",
+        ) from exc
     rows = await repository.list_suppliers(
         active=active,
         search=search,
+        country_code=country_code,
+        categories=categories,
+        category_mode=category_mode,
+        city=city,
         limit=limit,
         offset=offset,
     )
-    total = await repository.count_suppliers(active=active, search=search)
+    total = await repository.count_suppliers(
+        active=active,
+        search=search,
+        country_code=country_code,
+        categories=categories,
+        category_mode=category_mode,
+        city=city,
+    )
     return {
         "suppliers": [row.as_dict() for row in rows],
         "count": total,
         "limit": limit,
         "offset": offset,
     }
+
+
+@router.get("/suppliers/facets")
+async def supplier_facets(
+    repository: SupplierRepository = Depends(get_supplier_repository),
+    _: Principal = Depends(require_roles(*READ_ROLES)),
+) -> dict[str, object]:
+    """Return country and category facet counts across the supplier directory."""
+
+    return await repository.facets()
 
 
 @router.post("/suppliers", status_code=status.HTTP_201_CREATED)

@@ -53,6 +53,7 @@ export function SupplierImportDialog({ onClose }: { onClose: () => void }) {
       })
       onClose()
       await queryClient.invalidateQueries({ queryKey: ['master-data', 'suppliers'] })
+      await queryClient.invalidateQueries({ queryKey: ['master-data', 'supplier-facets'] })
     },
   })
 

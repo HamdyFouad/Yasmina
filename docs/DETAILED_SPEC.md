@@ -130,8 +130,11 @@ the public health surface.
   admin-only: `GET /suppliers/import/template` returns an XLSX template and
   `POST /suppliers/import` validates every row before committing the batch
   atomically. Suppliers carry a website and structured `product_categories`
-  alongside address, terms and contacts; the curated 40-supplier tissue set is
-  loaded by `scripts/seed_tissue_suppliers.py`, while
+  alongside address, terms and contacts. `GET /suppliers` filters by
+  `country_code`, `city` and repeatable/comma-separated `category` (any-match by
+  default, `category_mode=all` for containment); `GET /suppliers/facets` returns
+  the country/category counts that drive the UI. The curated 40-supplier tissue
+  set is loaded idempotently by `scripts/seed_tissue_suppliers.py`, while
   `scripts/reset_suppliers.py` owns the audited supplier-only reset.
 - Manual worker commands are created before process launch, guarded by a partial
   unique index per active command type, and cancellable through

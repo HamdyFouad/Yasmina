@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Building2, FileSpreadsheet, Pencil, Plus, Search } from 'lucide-react'
+import { Building2, FileSpreadsheet, Pencil, Plus, Search, X } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { EmptyState } from '@/components/empty-state'
@@ -23,7 +23,12 @@ import { DeactivateDialog } from '@/features/master-data/deactivate-dialog'
 import { SupplierDialog } from '@/features/master-data/supplier-dialog'
 import { SupplierImportDialog } from '@/features/master-data/supplier-import-dialog'
 import { apiErrorMessage } from '@/lib/api-error'
-import { deactivateSupplier, fetchSuppliers } from '@/lib/master-data-api'
+import {
+  deactivateSupplier,
+  fetchSupplierFacets,
+  fetchSuppliers,
+} from '@/lib/master-data-api'
+import { categoryLabel } from '@/lib/supplier-categories'
 import type { Supplier } from '@/types/domain'
 
 const PAGE_SIZE = 20
@@ -33,6 +38,8 @@ export function SuppliersPage() {
   const [search, setSearch] = React.useState('')
   const deferredSearch = React.useDeferredValue(search)
   const [activeFilter, setActiveFilter] = React.useState<'all' | 'active' | 'inactive'>('all')
+  const [countryCode, setCountryCode] = React.useState('')
+  const [category, setCategory] = React.useState('')
   const [page, setPage] = React.useState(0)
   const [editing, setEditing] = React.useState<Supplier | null | undefined>(undefined)
   const [deactivating, setDeactivating] = React.useState<Supplier | null>(null)
@@ -40,12 +47,23 @@ export function SuppliersPage() {
   const captionId = React.useId()
 
   const active = activeFilter === 'all' ? undefined : activeFilter === 'active'
+  const facets = useQuery({
+    queryKey: ['master-data', 'supplier-facets'],
+    queryFn: fetchSupplierFacets,
+    staleTime: 60_000,
+  })
   const suppliersQuery = useQuery({
-    queryKey: ['master-data', 'suppliers', { page, deferredSearch, active }],
+    queryKey: [
+      'master-data',
+      'suppliers',
+      { page, deferredSearch, active, countryCode, category },
+    ],
     queryFn: () =>
       fetchSuppliers({
         ...(active !== undefined ? { active } : {}),
         search: deferredSearch.trim(),
+        ...(countryCode ? { countryCode } : {}),
+        ...(category ? { categories: [category] } : {}),
         limit: PAGE_SIZE,
         offset: page * PAGE_SIZE,
       }),
@@ -61,11 +79,60 @@ export function SuppliersPage() {
         setPage((current) => Math.max(0, current - 1))
       }
       await queryClient.invalidateQueries({ queryKey: ['master-data', 'suppliers'] })
+      await queryClient.invalidateQueries({ queryKey: ['master-data', 'supplier-facets'] })
     },
   })
 
   const suppliers = suppliersQuery.data?.suppliers ?? []
   const total = suppliersQuery.data?.count ?? 0
+  const clearFilters = (): void => {
+    setSearch('')
+    setActiveFilter('all')
+    setCountryCode('')
+    setCategory('')
+    setPage(0)
+  }
+  const filterChips: { key: string; label: string; onClear: () => void }[] = []
+  if (search.trim().length > 0) {
+    filterChips.push({
+      key: 'search',
+      label: `Search: ${search.trim()}`,
+      onClear: () => {
+        setSearch('')
+        setPage(0)
+      },
+    })
+  }
+  if (activeFilter !== 'all') {
+    filterChips.push({
+      key: 'status',
+      label: `Status: ${activeFilter === 'active' ? 'Active' : 'Inactive'}`,
+      onClear: () => {
+        setActiveFilter('all')
+        setPage(0)
+      },
+    })
+  }
+  if (countryCode) {
+    filterChips.push({
+      key: 'country',
+      label: `Country: ${countryCode}`,
+      onClear: () => {
+        setCountryCode('')
+        setPage(0)
+      },
+    })
+  }
+  if (category) {
+    filterChips.push({
+      key: 'category',
+      label: `Category: ${categoryLabel(category)}`,
+      onClear: () => {
+        setCategory('')
+        setPage(0)
+      },
+    })
+  }
 
   return (
     <div className="space-y-6">
@@ -125,10 +192,81 @@ export function SuppliersPage() {
             </SelectContent>
           </Select>
         </div>
-        <p className="ml-auto text-xs text-muted-foreground">
+        <div className="space-y-1">
+          <Label htmlFor="supplier-country-filter">Country</Label>
+          <Select
+            value={countryCode || 'all'}
+            onValueChange={(value) => {
+              setCountryCode(value === 'all' ? '' : value)
+              setPage(0)
+            }}
+          >
+            <SelectTrigger id="supplier-country-filter" className="w-48">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All countries</SelectItem>
+              {(facets.data?.countries ?? []).map((country) => (
+                <SelectItem key={country.country_code} value={country.country_code}>
+                  {country.country_code} ({country.count.toLocaleString('de-DE')})
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="supplier-category-filter">Product category</Label>
+          <Select
+            value={category || 'all'}
+            onValueChange={(value) => {
+              setCategory(value === 'all' ? '' : value)
+              setPage(0)
+            }}
+          >
+            <SelectTrigger id="supplier-category-filter" className="w-52">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All categories</SelectItem>
+              {(facets.data?.categories ?? []).map((item) => (
+                <SelectItem key={item.category} value={item.category}>
+                  {categoryLabel(item.category)} ({item.count.toLocaleString('de-DE')})
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <p className="ml-auto text-xs text-muted-foreground" aria-live="polite">
           {total.toLocaleString('de-DE')} supplier(s)
         </p>
       </div>
+
+      {filterChips.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-2" aria-label="Active supplier filters">
+          <span className="text-xs font-medium text-muted-foreground">Active filters:</span>
+          {filterChips.map((chip) => (
+            <span
+              key={chip.key}
+              className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/50 py-1 pl-3 pr-1 text-xs"
+            >
+              {chip.label}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6 rounded-full"
+                aria-label={`Remove filter ${chip.label}`}
+                onClick={chip.onClear}
+              >
+                <X className="h-3 w-3" />
+              </Button>
+            </span>
+          ))}
+          <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>
+            Clear filters
+          </Button>
+        </div>
+      ) : null}
 
       {suppliersQuery.isLoading ? (
         <Card>
@@ -158,13 +296,22 @@ export function SuppliersPage() {
             tabIndex={0}
             className="stacked-table max-h-[62vh] overflow-auto focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <table className="w-full min-w-[880px] border-collapse text-sm">
+            <table className="w-full min-w-[1040px] border-collapse text-sm">
               <caption id={captionId} className="sr-only">
-                Suppliers with primary contact, location, terms, status and actions
+                Suppliers with primary contact, location, product categories, terms, status and
+                actions
               </caption>
               <thead className="sticky top-0 z-10 bg-card shadow-sm">
                 <tr className="border-b border-border">
-                  {['Supplier', 'Primary contact', 'Location', 'Terms', 'Status', 'Actions'].map(
+                  {[
+                    'Supplier',
+                    'Primary contact',
+                    'Location',
+                    'Categories',
+                    'Terms',
+                    'Status',
+                    'Actions',
+                  ].map(
                     (label) => (
                       <th
                         key={label}
@@ -199,11 +346,6 @@ export function SuppliersPage() {
                           {supplier.website.replace(/^https?:\/\//, '')}
                         </span>
                       ) : null}
-                      {supplier.product_categories.length > 0 ? (
-                        <span className="mt-1 block text-[11px] text-muted-foreground">
-                          {supplier.product_categories.join(' · ')}
-                        </span>
-                      ) : null}
                     </th>
                     <td data-label="Primary contact" className="px-3 py-3 align-top">
                       {supplier.primary_contact_name ?? '—'}
@@ -217,12 +359,23 @@ export function SuppliersPage() {
                       </span>
                     </td>
                     <td data-label="Location" className="px-3 py-3 align-top">
-                      {supplier.city ?? '—'}
-                      {supplier.country_code ? (
-                        <span className="block text-xs text-muted-foreground">
-                          {supplier.country_code}
-                        </span>
-                      ) : null}
+                      {supplier.city ? `${supplier.city}, ${supplier.country_code}` : supplier.country_code}
+                    </td>
+                    <td data-label="Categories" className="max-w-64 px-3 py-3 align-top">
+                      {supplier.product_categories.length > 0 ? (
+                        <div className="flex flex-wrap gap-1">
+                          {supplier.product_categories.map((item) => (
+                            <span
+                              key={item}
+                              className="rounded-full border border-border bg-muted/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+                            >
+                              {categoryLabel(item)}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">—</span>
+                      )}
                     </td>
                     <td data-label="Terms" className="max-w-64 px-3 py-3 align-top text-xs">
                       {supplier.payment_terms ?? '—'}
@@ -279,7 +432,11 @@ export function SuppliersPage() {
       />
 
       {editing !== undefined ? (
-        <SupplierDialog supplier={editing} onClose={() => setEditing(undefined)} />
+        <SupplierDialog
+          supplier={editing}
+          categorySuggestions={(facets.data?.categories ?? []).map((item) => item.category)}
+          onClose={() => setEditing(undefined)}
+        />
       ) : null}
       {importOpen ? (
         <SupplierImportDialog onClose={() => setImportOpen(false)} />

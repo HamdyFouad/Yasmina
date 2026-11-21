@@ -60,6 +60,9 @@ def test_initial_migration_renders_offline(monkeypatch) -> None:  # type: ignore
     assert "ck_invoices_dunning_level_range" in sql
     assert "ALTER TABLE suppliers ADD COLUMN website" in sql
     assert "ALTER TABLE suppliers ADD COLUMN product_categories" in sql
+    assert "product_categories TEXT[]" in sql
+    assert "USING gin (product_categories)" in sql
+    assert "CREATE INDEX ix_suppliers_country_code" in sql
     assert "ROUND(thickness_um / 1000.0, 3)" in sql
     assert "ALTER TABLE customer_offers ALTER COLUMN margin_rate TYPE NUMERIC(6, 4)" in sql
     assert "ck_tenders_source_format_valid" in sql

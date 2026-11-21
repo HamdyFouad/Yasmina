@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Loader2, Plus, Trash2 } from 'lucide-react'
+import { Loader2, Plus, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
@@ -22,6 +22,7 @@ import {
   type SupplierContactPayload,
   type SupplierPayload,
 } from '@/lib/master-data-api'
+import { categoryLabel, normalizeCategory } from '@/lib/supplier-categories'
 import type { Supplier } from '@/types/domain'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -43,7 +44,6 @@ interface FormValues {
   email: string
   phone: string
   website: string
-  productCategories: string
   street: string
   postalCode: string
   city: string
@@ -71,7 +71,6 @@ function initialValues(supplier: Supplier | null): FormValues {
     email: supplier?.email ?? '',
     phone: supplier?.phone ?? '',
     website: supplier?.website ?? '',
-    productCategories: supplier?.product_categories.join(', ') ?? '',
     street: supplier?.street ?? '',
     postalCode: supplier?.postal_code ?? '',
     city: supplier?.city ?? '',
@@ -81,6 +80,10 @@ function initialValues(supplier: Supplier | null): FormValues {
     notes: supplier?.notes ?? '',
     isActive: supplier?.is_active ?? true,
   }
+}
+
+function initialCategories(supplier: Supplier | null): string[] {
+  return supplier?.product_categories ?? []
 }
 
 function initialContacts(supplier: Supplier | null): ContactDraft[] {
@@ -100,9 +103,11 @@ function initialContacts(supplier: Supplier | null): ContactDraft[] {
 
 export function SupplierDialog({
   supplier,
+  categorySuggestions = [],
   onClose,
 }: {
   supplier: Supplier | null
+  categorySuggestions?: string[]
   onClose: () => void
 }) {
   const queryClient = useQueryClient()
@@ -110,6 +115,8 @@ export function SupplierDialog({
   const nameRef = React.useRef<HTMLInputElement>(null)
   const [values, setValues] = React.useState<FormValues>(() => initialValues(supplier))
   const [contacts, setContacts] = React.useState<ContactDraft[]>(() => initialContacts(supplier))
+  const [categories, setCategories] = React.useState<string[]>(() => initialCategories(supplier))
+  const [categoryInput, setCategoryInput] = React.useState('')
   const [attempted, setAttempted] = React.useState(false)
 
   const errors: Record<string, string> = {}
@@ -145,12 +152,33 @@ export function SupplierDialog({
       })
       onClose()
       await queryClient.invalidateQueries({ queryKey: ['master-data', 'suppliers'] })
+      await queryClient.invalidateQueries({ queryKey: ['master-data', 'supplier-facets'] })
       await queryClient.invalidateQueries({ queryKey: ['master-data', 'customers'] })
     },
   })
 
   const update = (field: keyof FormValues, value: string | boolean): void => {
     setValues((current) => ({ ...current, [field]: value }))
+  }
+
+  const addCategories = (raw: string): void => {
+    const incoming = raw
+      .split(/[,;]/)
+      .map((part) => normalizeCategory(part))
+      .filter((part) => part.length > 0)
+    if (incoming.length === 0) return
+    setCategories((current) => {
+      const next = [...current]
+      for (const category of incoming) {
+        if (!next.includes(category)) next.push(category)
+      }
+      return next
+    })
+    setCategoryInput('')
+  }
+
+  const removeCategory = (category: string): void => {
+    setCategories((current) => current.filter((item) => item !== category))
   }
 
   const updateContact = (contactKey: string, patch: Partial<ContactDraft>): void => {
@@ -208,10 +236,7 @@ export function SupplierDialog({
       email: values.email.trim() || null,
       phone: values.phone.trim() || null,
       website: values.website.trim() || null,
-      product_categories: values.productCategories
-        .split(/[,;]/)
-        .map((category) => category.trim())
-        .filter((category) => category.length > 0),
+      product_categories: categories,
       street: values.street.trim() || null,
       postal_code: values.postalCode.trim() || null,
       city: values.city.trim() || null,
@@ -225,6 +250,14 @@ export function SupplierDialog({
   }
 
   const error = (id: string): string | undefined => (attempted ? errors[id] : undefined)
+  const categoryQuery = normalizeCategory(categoryInput)
+  const categorySuggestionsVisible = categorySuggestions
+    .filter(
+      (suggestion) =>
+        !categories.includes(suggestion) &&
+        (categoryQuery.length === 0 || suggestion.includes(categoryQuery)),
+    )
+    .slice(0, 8)
 
   return (
     <Dialog open onOpenChange={(open) => (!open ? onClose() : undefined)}>
@@ -353,21 +386,83 @@ export function SupplierDialog({
                 type="url"
                 value={values.website}
                 onChange={(event) => update('website', event.target.value)}
-                maxLength={512}
+                maxLength={500}
                 placeholder="https://example.com"
               />
             </div>
             <div className="space-y-1 sm:col-span-2">
-              <Label htmlFor="supplier-product-categories">Product categories</Label>
-              <Input
-                id="supplier-product-categories"
-                value={values.productCategories}
-                onChange={(event) => update('productCategories', event.target.value)}
-                placeholder="Tissue, Paper towels, Napkins"
-              />
-              <p className="text-xs text-muted-foreground">
-                Comma-separated. Used by sourcing and reporting filters.
+              <Label htmlFor="supplier-category-input">Product categories</Label>
+              <div className="flex gap-2">
+                <Input
+                  id="supplier-category-input"
+                  value={categoryInput}
+                  onChange={(event) => setCategoryInput(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      addCategories(categoryInput)
+                    }
+                  }}
+                  placeholder="e.g. paper_towels, cleaning_chemicals"
+                  aria-describedby="supplier-category-hint"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => addCategories(categoryInput)}
+                  disabled={normalizeCategory(categoryInput).length === 0}
+                >
+                  <Plus />
+                  Add
+                </Button>
+              </div>
+              <p id="supplier-category-hint" className="text-xs text-muted-foreground">
+                Categories are normalized to lowercase snake_case. Choose a suggestion or add a new
+                product line; no schema change is needed.
               </p>
+              {categories.length > 0 ? (
+                <ul className="flex flex-wrap gap-1.5" aria-label="Selected product categories">
+                  {categories.map((item) => (
+                    <li
+                      key={item}
+                      className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/60 py-1 pl-2.5 pr-1 text-xs"
+                    >
+                      {categoryLabel(item)}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-6 w-6 rounded-full"
+                        aria-label={`Remove category ${categoryLabel(item)}`}
+                        onClick={() => removeCategory(item)}
+                      >
+                        <X className="h-3 w-3" />
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              {categorySuggestionsVisible.length > 0 ? (
+                <div className="space-y-1">
+                  <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                    Suggestions
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {categorySuggestionsVisible.map((suggestion) => (
+                      <Button
+                        key={suggestion}
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => addCategories(suggestion)}
+                      >
+                        <Plus />
+                        {categoryLabel(suggestion)}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </div>
             <div className="space-y-1 sm:col-span-2">
               <Label htmlFor="supplier-payment-terms">Payment terms</Label>

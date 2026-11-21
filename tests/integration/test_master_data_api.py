@@ -62,7 +62,7 @@ def make_supplier(name: str = "Hygiene Gross") -> SupplierView:
         email="rfq@hygiene-gross.de",
         phone="+49 941 123456",
         website="https://hygiene-gross.example",
-        product_categories=("Tissue", "Paper towels"),
+        product_categories=("tissue", "paper_towels"),
         street="Gewerbepark 7",
         postal_code="93055",
         city="Regensburg",
@@ -114,12 +114,21 @@ class FakeSuppliers:
         self.created: SupplierInput | None = None
         self.created_batch: list[SupplierInput] | None = None
         self.updated: SupplierInput | None = None
+        self.last_filters: dict[str, Any] = {}
 
     async def list_suppliers(self, **kwargs: Any) -> list[SupplierView]:
+        self.last_filters = kwargs
         return self.suppliers
 
     async def count_suppliers(self, **kwargs: Any) -> int:
+        self.last_filters = kwargs
         return len(self.suppliers)
+
+    async def facets(self) -> dict[str, list[dict[str, object]]]:
+        return {
+            "countries": [{"country_code": "DE", "count": 1}],
+            "categories": [{"category": "paper_towels", "count": 1}],
+        }
 
     async def get_supplier(self, supplier_id: UUID) -> SupplierView | None:
         return next((item for item in self.suppliers if item.id == supplier_id), None)
@@ -248,6 +257,33 @@ def test_master_data_reads_are_authenticated_and_writes_are_admin_only() -> None
     assert forbidden.status_code == 403
 
 
+def test_supplier_filters_and_facets_are_normalized() -> None:
+    client, suppliers, _, _ = make_client()
+    with client:
+        filtered = client.get(
+            "/api/v1/suppliers",
+            params={
+                "country_code": "de",
+                "category": "Paper Towels,Waste-Bags",
+                "category_mode": "all",
+                "city": "berlin",
+            },
+            headers=SALES,
+        )
+        facets = client.get("/api/v1/suppliers/facets", headers=SALES)
+        invalid = client.get("/api/v1/suppliers", params={"category": "!!!"}, headers=SALES)
+
+    assert filtered.status_code == 200, filtered.text
+    assert suppliers.last_filters["country_code"] == "de"
+    assert suppliers.last_filters["categories"] == ("paper_towels", "waste_bags")
+    assert suppliers.last_filters["category_mode"] == "all"
+    assert suppliers.last_filters["city"] == "berlin"
+    assert facets.status_code == 200, facets.text
+    assert facets.json()["countries"] == [{"country_code": "DE", "count": 1}]
+    assert facets.json()["categories"] == [{"category": "paper_towels", "count": 1}]
+    assert invalid.status_code == 422, invalid.text
+
+
 def test_admin_can_create_update_and_deactivate_suppliers() -> None:
     client, suppliers, _, audit = make_client()
     with client:
@@ -265,7 +301,7 @@ def test_admin_can_create_update_and_deactivate_suppliers() -> None:
     assert suppliers.created is not None
     assert suppliers.created.country_code == "DE"
     assert suppliers.created.website == "https://hygiene-gross.example"
-    assert suppliers.created.product_categories == ("Tissue", "Paper towels")
+    assert suppliers.created.product_categories == ("tissue", "paper_towels")
     assert updated.status_code == 200, updated.text
     assert suppliers.updated is not None
     assert suppliers.updated.name == "Hygiene Gross Nord"

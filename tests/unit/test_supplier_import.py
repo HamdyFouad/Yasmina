@@ -98,7 +98,27 @@ def test_parse_supplier_workbook_reads_website_and_product_categories() -> None:
     row = parse_supplier_workbook(data)[0]
 
     assert row.payload.website == "https://tissue.example"
-    assert row.payload.product_categories == ["Tissue", "Paper towels", "Napkins"]
+    assert row.payload.product_categories == ["tissue", "paper_towels", "napkins"]
+
+
+def test_parse_supplier_workbook_accepts_german_category_headers() -> None:
+    data = workbook_bytes(
+        [
+            ["Firma", "Webseite", "Kategorien", "Land"],
+            [
+                "Hygiene Nord",
+                "https://hygiene.example",
+                "Müllsäcke; Paper Towels",
+                "de",
+            ],
+        ]
+    )
+
+    row = parse_supplier_workbook(data)[0]
+
+    assert row.payload.website == "https://hygiene.example"
+    assert row.payload.country_code == "DE"
+    assert row.payload.product_categories == ["muellsaecke", "paper_towels"]
 
 
 def test_parse_supplier_workbook_reports_validation_problems() -> None:

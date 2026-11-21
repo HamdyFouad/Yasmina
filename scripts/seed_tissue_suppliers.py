@@ -1,16 +1,18 @@
-"""Seed the curated 40-supplier tissue directory.
+"""Seed/update the curated 40-supplier tissue directory idempotently.
 
-This script is intentionally limited to the supplier directory. It refuses to
-run when suppliers already exist so it cannot silently duplicate or overwrite
-the master data. Clear the supplier directory first (see
-``docs/SUPPLIER_RESET.md``) and then run::
+The dataset is the cleaned version of the raw Polish/German/European tissue
+list: 44 rows collapse to 40 suppliers because POL-MAK, HANKE and GZP have
+multiple department rows. Those departments become secondary supplier contacts.
 
+The script can be run repeatedly. It updates matching supplier names in place,
+creates missing suppliers and reconciles their contacts, so it never duplicates
+the directory. It records one ``SYSTEM_MIGRATION`` audit event with the
+created/updated counts.
+
+Examples::
+
+    python scripts/seed_tissue_suppliers.py --dry-run --json
     python scripts/seed_tissue_suppliers.py
-
-The dataset contains 39 active suppliers and the inactive
-``WEPA Poland Office (Rzeszów)`` row. Locations, websites and product
-categories are stored in the supplier master data; every supplier gets one
-primary sales contact.
 """
 
 from __future__ import annotations
@@ -38,6 +40,23 @@ from src.services.audit_service import AuditService
 __all__ = ["SUPPLIERS", "main", "seed"]
 
 
+def _contact(
+    name: str,
+    role: str,
+    *,
+    email: str | None = None,
+    phone: str | None = None,
+    is_primary: bool = False,
+) -> SupplierContactInput:
+    return SupplierContactInput(
+        name=name,
+        role=role,
+        email=email,
+        phone=phone,
+        is_primary=is_primary,
+    )
+
+
 def _supplier(
     name: str,
     country_code: str,
@@ -51,13 +70,20 @@ def _supplier(
     city: str | None = None,
     notes: str | None = None,
     is_active: bool = True,
-    contact_name: str = "Sales",
-    contact_role: str = "Sales",
-    contact_email: str | None = None,
-    contact_phone: str | None = None,
+    contacts: tuple[SupplierContactInput, ...] | None = None,
 ) -> SupplierInput:
-    """Build one supplier with a primary contact."""
+    """Build one supplier and add a generic primary contact when none is given."""
 
+    if contacts is None:
+        contacts = (
+            _contact(
+                "Sales",
+                "Sales",
+                email=email,
+                phone=phone,
+                is_primary=True,
+            ),
+        )
     return SupplierInput(
         name=name,
         email=email,
@@ -70,157 +96,56 @@ def _supplier(
         country_code=country_code,
         notes=notes,
         is_active=is_active,
-        contacts=(
-            SupplierContactInput(
-                name=contact_name,
-                role=contact_role,
-                email=contact_email if contact_email is not None else email,
-                phone=contact_phone if contact_phone is not None else phone,
-                is_primary=True,
-            ),
-        ),
+        contacts=contacts,
     )
 
 
 SUPPLIERS: tuple[SupplierInput, ...] = (
     _supplier(
-        "ABENA",
-        "DK",
-        email="abena@abena.de",
-        phone="+49 34956 3540",
-        website="https://www.abena.de/geschaeftskunden/papier/",
-        categories=("Paper towels", "Waste bags", "Hygiene paper"),
-        notes="Danish group with German sales; tissue and waste-bag range.",
-    ),
-    _supplier(
-        "ARCTIC PAPER KOSTRZYN",
+        "SOFIDEL POLAND Sp. z o.o.",
         "PL",
-        email="bill.cunningham@arcticpaper.com",
-        phone="+48 605 409 218",
-        website="https://www.arcticpaper.com",
-        city="Kostrzyn nad Odrą",
-        categories=("Offset paper", "Packaging paper"),
-        notes="Offset and packaging papers; not a hygiene-tissue producer.",
-    ),
-    _supplier(
-        "DANO TISSUE s.c.",
-        "PL",
-        phone="+48 886 553 031",
-        website="https://www.poland-export.com",
-        categories=("Hygiene paper", "Sanitary paper"),
-        notes="Directory listing; verify export terms before use.",
-    ),
-    _supplier(
-        "Duni",
-        "SE",
-        email="service@duni.de",
-        phone="+49 5461 820",
-        website="https://de.duni.com",
-        categories=("Napkins", "Food service"),
-        notes="Swedish food-service napkins with German sales.",
-    ),
-    _supplier(
-        "Ekoryza",
-        "PL",
-        phone="+48 694 079 493",
-        website="https://www.poland-export.com",
-        categories=("Hygiene paper", "Sanitary paper"),
-        notes="Directory listing; verify export terms before use.",
-    ),
-    _supplier(
-        "Essity / Tork",
-        "SE",
-        email="torkmaster@essity.com",
-        phone="+49 621 7784700",
-        website="https://www.torkglobal.com/de/de/distributor-finder",
-        categories=("Paper towels", "Toilet paper", "Napkins"),
-        notes="Swedish group; Tork professional hygiene range.",
-    ),
-    _supplier(
-        "F.P.H.U. FORPAP",
-        "PL",
-        phone="+48 50 761 30 22",
-        website="https://www.poland-export.com",
-        categories=("Hygiene paper",),
-        notes="Directory listing; verify export terms before use.",
-    ),
-    _supplier(
-        "Fabryka Papieru KACZORY",
-        "PL",
-        phone="+48 67 284 21 28",
-        website="https://www.poland-export.com",
-        categories=("Hygiene paper",),
-        notes="Directory listing; verify export terms before use.",
-    ),
-    _supplier(
-        "FLESZ Sp. z o.o.",
-        "PL",
-        phone="+48 22 423 88 66",
-        website="https://www.poland-export.com",
-        categories=("Hygiene paper",),
-        notes="Directory listing; verify export terms before use.",
-    ),
-    _supplier(
-        "Franz Mensch",
-        "DE",
-        email="verkauf@franz-mensch.de",
-        phone="+49 8241 96330",
-        website="https://www.franz-mensch.de",
-        city="Buchloe",
-        categories=("Paper towels", "Waste bags", "Hygiene paper"),
-        notes="German distributor; tissue and waste bags.",
-    ),
-    _supplier(
-        "Fripa",
-        "DE",
-        email="info@fripa.de",
-        phone="+49 9371 5020",
-        website="https://www.fripa.de",
-        city="Miltenberg",
-        categories=("Paper towels", "Toilet paper", "Paper rolls"),
-        notes="German tissue manufacturer; hand towels, toilet paper and rolls.",
-    ),
-    _supplier(
-        "Gomà-Camps",
-        "ES",
-        email="info@gomacamps.com",
-        phone="+34 977 876800",
-        website="https://www.gomacamps.com",
-        city="La Riba",
-        categories=("Hygiene paper", "Napkins"),
-        notes="Spanish tissue and napkin manufacturer.",
-    ),
-    _supplier(
-        "GRIGEO TISSUE Sp. z o.o.",
-        "PL",
-        email="tissue.PL@grigeo.com",
-        phone="+370 5 243 5801",
-        website="https://www.grigeo.com",
-        street="ul. Niedomicka 45",
-        postal_code="33-132",
-        city="Niedomice",
-        categories=("Tissue", "Tissue paper"),
-        notes="Lithuanian group with Poland operations; tissue producer.",
-    ),
-    _supplier(
-        "GTP GROUP",
-        "PL",
-        phone="+48 78 444 1481",
-        website="https://www.paperindex.com/profile/gtp-group",
-        categories=("Tissue", "Trading"),
-        notes="Trading and stocklot paper supplier.",
+        email="info@sofidelamerica.com",
+        phone="+48 23 674 3100",
+        website="https://www.sofidel.com",
+        street="ul. Mleczarska 31",
+        postal_code="06-400",
+        city="Ciechanów",
+        categories=("tissue_reels", "private_label"),
+        notes=(
+            "Products: Tissue reels, Regina, Softis brands. Export DE: Yes. "
+            "Italian global company, Consumer market."
+        ),
     ),
     _supplier(
         "GŁUCHOŁASKIE ZAKŁADY PAPIERNICZE (GZP)",
         "PL",
-        email="sprzedaz@gzp.com.pl",
-        phone="+48 14 6458715",
+        email="zbyt@gzp.com.pl",
+        phone="+48 77 4391 911",
         website="https://www.gzp.com.pl",
-        street="ul. Niedomicka 45",
-        postal_code="33-132",
-        city="Niedomice",
-        categories=("Paper towels", "Toilet paper", "Facial tissues", "Tissue"),
-        notes="Polish tissue manufacturer; ELFI and LINTEO brands.",
+        street="ul. Gen. Andersa 32",
+        postal_code="48-340",
+        city="Głuchołazy",
+        categories=("paper_towels", "toilet_paper", "facial_tissues"),
+        notes=(
+            "Products: Paper towels, toilet paper, tissues; ELFI, LINTEO brands. "
+            "Export DE: Yes. Biggest Polish manufacturer, 5600 tons/month. "
+            "Niedomice plant: ul. Niedomicka 45, 33-132 Niedomice; No answer."
+        ),
+        contacts=(
+            _contact(
+                "Head Office Sales",
+                "Sales",
+                email="zbyt@gzp.com.pl",
+                phone="+48 77 4391 911",
+                is_primary=True,
+            ),
+            _contact(
+                "Niedomice Sales Department",
+                "Sales · ul. Niedomicka 45, 33-132 Niedomice",
+                email="sprzedaz@gzp.com.pl",
+                phone="+48 14 6458715",
+            ),
+        ),
     ),
     _supplier(
         "HANKE TISSUE Sp. z o.o.",
@@ -231,111 +156,32 @@ SUPPLIERS: tuple[SupplierInput, ...] = (
         street="ul. Fabryczna 1",
         postal_code="66-470",
         city="Kostrzyn nad Odrą",
-        categories=("Facial tissues", "Toilet paper", "Napkins", "Tissue"),
-        notes="German-owned (MBB SE), AHA brand; private label available.",
-        contact_name="Tomasz Molczyk",
-        contact_role="Export",
-        contact_email="tomasz.molczyk@hanketissue.com.pl",
-    ),
-    _supplier(
-        "Herrmann Betriebshygiene",
-        "DE",
-        email="info@herrmann-hygiene.de",
-        phone="+49 2161 9022360",
-        website="https://www.herrmann-hygiene.de",
-        city="Mönchengladbach",
-        categories=("Paper towels", "Waste bags", "Hygiene paper"),
-        notes="German hygiene distributor; tissue and waste bags.",
-    ),
-    _supplier(
-        "HUCHTEMEIER PAPIER (Poland Office)",
-        "PL",
-        email="info@huchtemeier.com",
-        phone="+49 231 4494 0",
-        website="https://www.huchtemeier.com",
-        categories=("Paper reels", "Napkins"),
-        notes="German company with a Poland office; parent reels and napkins.",
-    ),
-    _supplier(
-        "hygi.de",
-        "DE",
-        email="info@hygi.de",
-        phone="+49 2504 8899888",
-        website="https://www.hygi.de",
-        city="Telgte",
-        categories=("Paper towels", "Waste bags", "Hygiene paper"),
-        notes="German online distributor; tissue and waste bags.",
-    ),
-    _supplier(
-        "HyPaFol",
-        "DE",
-        email="service@hypafol.de",
-        phone="+49 8761 630520",
-        website="https://hypafol.de",
-        categories=("Paper towels", "Waste bags", "Hygiene paper"),
-        notes="German tissue and waste-bag supplier.",
-    ),
-    _supplier(
-        "igefa / CLEAN and CLEVER",
-        "DE",
-        email="info@igefa.de",
-        phone="+49 4321 55900",
-        website="https://www.igefa.de",
-        city="Neumünster",
-        categories=("Paper towels", "Waste bags", "Hygiene paper"),
-        notes="German wholesaler; tissue and waste bags.",
-    ),
-    _supplier(
-        "LAMIX Fabryka Papieru",
-        "PL",
-        email="lamix@lamix.pl",
-        phone="+48 95 751 70 09",
-        website="https://www.lamix.pl",
-        street="ul. Papiernicza 1",
-        postal_code="66-460",
-        city="Witnica",
-        categories=("V-fold towels", "Paper rolls", "Napkins", "Toilet paper"),
-        notes="Polish tissue manufacturer; V-fold, rolls, napkins and toilet paper.",
-    ),
-    _supplier(
-        "METSÄ TISSUE (Poland)",
-        "PL",
-        email="marketing.cee@metsagroup.com",
-        phone="+48 77 541 91 00",
-        website="https://www.metsagroup.com/metsatissue",
-        categories=("Tissue paper", "Greaseproof paper"),
-        notes="Finnish group with Poland operations; tissue and greaseproof paper.",
-    ),
-    _supplier(
-        "Nordvlies",
-        "DE",
-        email="info@nordvlies.de",
-        phone="+49 4532 50500",
-        website="https://nordvlies.de",
-        city="Bargteheide",
-        categories=("Paper towels", "Tissue rolls"),
-        notes="German tissue rolls and towel supplier.",
-    ),
-    _supplier(
-        "NT PAPER",
-        "PL",
-        email="bogacki.wojciech@gmail.com",
-        phone="+48 606 25 33 00",
-        website="https://ntpaper.pl",
-        categories=("Tissue", "Trading", "Premium paper"),
-        notes="Trading company serving Poland, Germany and Switzerland.",
-        contact_name="Wojciech Bogacki",
-        contact_role="Sales",
-        contact_email="bogacki.wojciech@gmail.com",
-    ),
-    _supplier(
-        "P.H.U. DEMPAP",
-        "PL",
-        phone="+48 660 418 141",
-        website="https://www.paperindex.com/profile/p-h-u-dempap",
-        city="Szczecin",
-        categories=("Tissue paper",),
-        notes="Tissue paper supplier; directory listing.",
+        categories=("facial_tissues", "toilet_paper", "napkins"),
+        notes=(
+            "Products: Facial tissues, toilet paper, napkins; all tissue products. "
+            "Export DE: Yes. German owned (MBB SE), AHA brand. Outreach: called 2 phone "
+            "numbers and email sent to 3 emails; direct export contact."
+        ),
+        contacts=(
+            _contact(
+                "Hanke Sales",
+                "Sales",
+                email="hanke.tissue@hanketissue.com.pl",
+                phone="+48 95 713 1300",
+                is_primary=True,
+            ),
+            _contact(
+                "Łukasz Węsierski",
+                "AFH Sales",
+                email="lukasz.wesierski.afh@hanketissue.pl",
+            ),
+            _contact(
+                "Tomasz Molczyk",
+                "Export Department",
+                email="tomasz.molczyk@hanketissue.com.pl",
+                phone="+48 95 713 1320",
+            ),
+        ),
     ),
     _supplier(
         "PAPER PRODUCTS Sp. z o.o.",
@@ -346,100 +192,79 @@ SUPPLIERS: tuple[SupplierInput, ...] = (
         street="ul. Kolejowa 2",
         postal_code="32-312",
         city="Jaroszowiec",
-        categories=("Toilet paper", "Kitchen towels", "AFH"),
-        notes="Polish tissue producer; Puffi brand for the German market.",
-    ),
-    _supplier(
-        "PAPSTAR",
-        "DE",
-        website="https://papstar.com/de/sortiment",
-        categories=("Napkins", "Food service"),
-        notes="German food-service and napkin supplier.",
+        categories=("toilet_paper", "paper_towels", "hygiene_paper"),
+        notes=(
+            "Products: Toilet paper, kitchen towels, AFH. Export DE: Yes. "
+            "No answer. Puffi brand for German market."
+        ),
     ),
     _supplier(
         "POL-MAK SP. Z O.O.",
         "PL",
         email="sekretariat@pol-mak.com.pl",
-        phone="+48 61 654 55 50",
+        phone="+48 61 654 55 10",
         website="https://www.pol-mak.com",
         street="ul. Stefana Batorego 93",
         postal_code="62-080",
         city="Batorowo",
-        categories=("Napkins", "Tableware", "Decorated napkins", "Private label"),
+        categories=("napkins", "tableware", "private_label"),
         notes=(
-            "Polish decorative products and napkins; SEPMRE V-fold production in Iława; "
-            "private label available."
+            "Products: Decorative napkins, cups, plates; all decorative products. "
+            "Export DE: Yes. Largest European decorative products, 220M pcs/month. "
+            "Direct export contact, 70+ countries. Outreach: phone call and email sent. "
+            "For placing orders use order@pol-mak.com.pl."
         ),
-        contact_name="Krzys",
-        contact_role="Export",
-        contact_email="krzys@pol-mak.com.pl",
+        contacts=(
+            _contact(
+                "Head Office Sales",
+                "Sales",
+                email="sekretariat@pol-mak.com.pl",
+                phone="+48 61 654 55 10",
+                is_primary=True,
+            ),
+            _contact(
+                "Export Department",
+                "Export",
+                email="sekretariat@pol-mak.com.pl",
+                phone="+48 61 654 55 50",
+            ),
+            _contact(
+                "Export Orders",
+                "Orders",
+                email="order@pol-mak.com.pl",
+                phone="+48 61 654 55 51",
+            ),
+        ),
     ),
     _supplier(
-        "ppd Paperproducts Design",
-        "DE",
-        email="info@ppd.de",
-        phone="+49 2225 99350",
-        website="https://paperproductsdesign.de/private-label/",
-        city="Meckenheim",
-        categories=("Napkins", "Private label", "Food service"),
-        notes="German private-label napkins and printed hospitality products.",
-    ),
-    _supplier(
-        "RAJA / RAJAPACK",
-        "DE",
-        website="https://www.rajapack.de",
-        categories=("Paper towels", "Waste bags", "Hygiene paper"),
-        notes="French group with German sales; tissue and waste bags.",
-    ),
-    _supplier(
-        "Renova",
-        "PT",
-        phone="+351 249 830200",
-        website="https://renovaonline.net",
-        categories=("Hygiene paper", "Professional paper"),
-        notes="Portuguese tissue producer; professional range.",
-    ),
-    _supplier(
-        "SOFIDEL POLAND Sp. z o.o.",
+        "LAMIX Fabryka Papieru",
         "PL",
-        email="info@sofidelamerica.com",
-        phone="+48 23 674 3100",
-        website="https://www.sofidel.com",
-        street="ul. Mleczarska 31",
-        postal_code="06-400",
-        city="Ciechanów",
-        categories=("Tissue reels", "Consumer tissue", "Private label"),
-        notes="Italian group with Poland operations; Regina and Softis brands.",
+        email="lamix@lamix.pl",
+        phone="+48 95 751 70 09",
+        website="https://www.lamix.pl",
+        street="ul. Papiernicza 1",
+        postal_code="66-460",
+        city="Witnica",
+        categories=("paper_towels", "napkins", "toilet_paper"),
+        notes=(
+            "Products: V-fold towels, rolls, napkins, toilet paper. Export DE: Yes. "
+            "Outreach: call tomorrow in the morning. Major exporter."
+        ),
     ),
     _supplier(
-        "Tissue24 / Ruhrfalz",
-        "DE",
-        email="info@tissue24.com",
-        phone="+49 231 84163610",
-        website="https://www.tissue24.com",
-        city="Dortmund",
-        categories=("Paper towels", "Toilet paper", "Paper rolls"),
-        notes="German tissue distributor; folded towels, toilet paper and rolls.",
-    ),
-    _supplier(
-        "Tobi-Paper",
-        "DE",
-        email="info@tobi-paper.de",
-        phone="+49 212 25300556",
-        website="https://www.tobi-paper.de",
-        city="Solingen",
-        categories=("Paper towels", "Toilet paper", "Paper rolls"),
-        notes="German tissue supplier; towels, toilet paper and rolls.",
-    ),
-    _supplier(
-        "Vajda-Papír / Ooops!",
-        "HU",
-        email="export@vajdapapir.hu",
-        phone="+36 1 2839390",
-        website="https://www.vajdapapir.hu",
-        city="Budapest",
-        categories=("Hygiene paper", "Professional tissue"),
-        notes="Hungarian tissue producer; Ooops! professional range.",
+        "GRIGEO TISSUE Sp. z o.o.",
+        "PL",
+        email="tissue.PL@grigeo.com",
+        phone="+370 5 243 5801",
+        website="https://www.grigeo.com",
+        street="ul. Niedomicka 45",
+        postal_code="33-132",
+        city="Niedomice",
+        categories=("tissue_reels", "hygiene_paper"),
+        notes=(
+            "Products: Tissue paper products. Export DE: Yes. Outreach: Call tomorrow, "
+            "sent email. Lithuanian company, Poland operations."
+        ),
     ),
     _supplier(
         "VELVET CARE (Private Label Tissue)",
@@ -448,21 +273,11 @@ SUPPLIERS: tuple[SupplierInput, ...] = (
         phone="+48 46 811 58 91",
         website="https://www.velvetcare.com",
         city="Rawa Mazowiecka",
-        categories=("Toilet paper", "Paper towels", "Facial tissues", "Private label"),
-        notes="Polish private-label tissue producer; Kimberly-Clark partner.",
-    ),
-    _supplier(
-        "WEPA Poland Office (Rzeszów)",
-        "PL",
-        email="info@wepa.pl",
-        phone="+48 17 8642280",
-        website="https://www.wepa.pl",
-        street="ul. Magazynowa 1A",
-        postal_code="35-105",
-        city="Rzeszów",
-        categories=("Hygiene paper", "Professional tissue"),
-        notes="Inactive: source notes no tissue supply and no transport to Germany.",
-        is_active=False,
+        categories=("toilet_paper", "paper_towels", "facial_tissues", "private_label"),
+        notes=(
+            "Products: Toilet paper, towels, facial tissues. Export DE: Yes. "
+            "Most recognized brand in Poland, Kimberly-Clark partner."
+        ),
     ),
     _supplier(
         "WEPA PROFESSIONAL PIECHOWICE S.A.",
@@ -473,21 +288,408 @@ SUPPLIERS: tuple[SupplierInput, ...] = (
         street="ul. Tysiąclecia 49",
         postal_code="58-573",
         city="Piechowice",
-        categories=("Hygiene paper", "Professional tissue"),
-        notes="German company with a Poland factory; professional hygiene paper.",
+        categories=("hygiene_paper", "paper_towels"),
+        notes="Products: Professional hygiene paper. Export DE: Yes. German company with Poland factory.",
+    ),
+    _supplier(
+        "WEPA Poland Office (Rzeszów)",
+        "PL",
+        email="info@wepa.pl",
+        phone="+48 17 8642280",
+        website="https://info.wepa.pl",
+        street="ul. Magazynowa 1A",
+        postal_code="35-105",
+        city="Rzeszów",
+        categories=("hygiene_paper",),
+        notes=(
+            "Products: All WEPA products. Export DE: Yes. Outreach: no tissues, "
+            "no transport to germany. WEPA Poland sales office. Inactive because the "
+            "outreach note states no tissues and no transport to Germany."
+        ),
+        is_active=False,
+    ),
+    _supplier(
+        "METSÄ TISSUE (Poland)",
+        "PL",
+        email="marketing.cee@metsagroup.com",
+        phone="+48 77 541 91 00",
+        website="https://www.metsagroup.com/metsatissue",
+        categories=("tissue_reels", "packaging_paper"),
+        notes=(
+            "Products: Tissue papers, greaseproof papers. Export DE: Yes. "
+            "Finnish company, major European supplier."
+        ),
+    ),
+    _supplier(
+        "P.H.U. DEMPAP",
+        "PL",
+        phone="+48 660 418 141",
+        website="https://www.paperindex.com/profile/p-h-u-dempap",
+        city="Szczecin",
+        categories=("hygiene_paper",),
+        notes=(
+            "Products: Tissue paper. Export DE: Yes. Outreach: Via website. Established position in industry."
+        ),
+    ),
+    _supplier(
+        "HUCHTEMEIER PAPIER (Poland Office)",
+        "PL",
+        email="info@huchtemeier.com",
+        phone="+49 231 4494 0",
+        website="https://www.huchtemeier.com",
+        categories=("tissue_reels", "napkins"),
+        notes=(
+            "Products: Tissue parent reels, napkins. Export DE: Yes. International "
+            "network, acquired by Grigeo 2025. German phone +49 231 4494 0; Poland office."
+        ),
+    ),
+    _supplier(
+        "ARCTIC PAPER KOSTRZYN",
+        "PL",
+        email="bill.cunningham@arcticpaper.com",
+        phone="+48 605 409 218",
+        website="https://www.arcticpaper.com",
+        city="Kostrzyn nad Odrą",
+        categories=("graphical_paper", "packaging_paper"),
+        notes=(
+            "Products: Offset paper, packaging papers. Export DE: Yes. Graphical Paper. "
+            "Largest offset producer in Poland, 315K tons. Contact Maciej Kadziszewski "
+            "for paper enquiries."
+        ),
+        contacts=(
+            _contact(
+                "Bill Cunningham",
+                "Sales",
+                email="bill.cunningham@arcticpaper.com",
+                phone="+48 605 409 218",
+                is_primary=True,
+            ),
+            _contact(
+                "Maciej Kadziszewski",
+                "Sales",
+                email="maciej.kadziszewski@arcticpaper.com",
+            ),
+        ),
+    ),
+    _supplier(
+        "NT PAPER",
+        "PL",
+        email="bogacki.wojciech@gmail.com",
+        phone="+48 606 25 33 00",
+        website="https://ntpaper.pl",
+        categories=("stocklot_trading",),
+        notes=(
+            "Products: Stock, siderun, premium paper. Export DE: Yes. Trading company, "
+            "serves Poland, Germany, Switzerland."
+        ),
+    ),
+    _supplier(
+        "GTP GROUP",
+        "PL",
+        phone="+48 78 444 1481",
+        website="https://www.paperindex.com/profile/gtp-group",
+        categories=("stocklot_trading",),
+        notes=(
+            "Products: Stocklot, excess production papers. Export DE: Yes. "
+            "Outreach: Via website. Trading company."
+        ),
+    ),
+    _supplier(
+        "DANO TISSUE s.c.",
+        "PL",
+        phone="+48 886 553 031",
+        website="https://www.poland-export.com",
+        categories=("hygiene_paper",),
+        notes=(
+            "Products: Hygiene and sanitary articles. Export DE: Likely. "
+            "Outreach: Via Poland-Export directory. Listed in Poland-Export directory."
+        ),
+    ),
+    _supplier(
+        "F.P.H.U. FORPAP",
+        "PL",
+        phone="+48 50 761 30 22",
+        website="https://www.poland-export.com",
+        categories=("hygiene_paper",),
+        notes=(
+            "Products: Hygiene and sanitary articles. Export DE: Likely. "
+            "Outreach: Via Poland-Export directory. Listed in Poland-Export directory."
+        ),
+    ),
+    _supplier(
+        "Fabryka Papieru KACZORY",
+        "PL",
+        phone="+48 67 284 21 28",
+        website="https://www.poland-export.com",
+        categories=("hygiene_paper",),
+        notes=(
+            "Products: Hygiene and sanitary articles. Export DE: Likely. "
+            "Outreach: Via Poland-Export directory. Listed in Poland-Export directory."
+        ),
+    ),
+    _supplier(
+        "FLESZ Sp. z o.o.",
+        "PL",
+        phone="+48 22 423 88 66",
+        website="https://www.poland-export.com",
+        categories=("hygiene_paper",),
+        notes=(
+            "Products: Hygiene and sanitary articles. Export DE: Likely. "
+            "Outreach: Via Poland-Export directory. Listed in Poland-Export directory."
+        ),
+    ),
+    _supplier(
+        "Ekoryza",
+        "PL",
+        phone="+48 694 079 493",
+        website="https://www.poland-export.com",
+        categories=("hygiene_paper",),
+        notes=(
+            "Products: Hygiene and sanitary articles. Export DE: Likely. "
+            "Outreach: Via Poland-Export directory. Listed in Poland-Export directory."
+        ),
+    ),
+    _supplier(
+        "Fripa",
+        "DE",
+        email="info@fripa.de",
+        phone="+49 9371 5020",
+        website="https://www.fripa.de/impressum/",
+        city="Miltenberg",
+        categories=("paper_towels", "toilet_paper"),
+        notes=(
+            "Products: Hand towels, toilet paper, rolls. Export DE: German sales / "
+            "confirm terms. اطلب حساب موزع وأسعار البالتات"
+        ),
+    ),
+    _supplier(
+        "Tissue24 / Ruhrfalz",
+        "DE",
+        email="info@tissue24.com",
+        phone="+49 231 84163610",
+        website="https://www.tissue24.com/impressum/",
+        city="Dortmund",
+        categories=("paper_towels", "toilet_paper"),
+        notes=(
+            "Products: Folded towels, toilet paper, rolls. Export DE: German sales / "
+            "confirm terms. مرجع لمقارنة سعر البالتة الجاهزة"
+        ),
+    ),
+    _supplier(
+        "Tobi-Paper",
+        "DE",
+        email="info@tobi-paper.de",
+        phone="+49 212 25300556",
+        website="https://www.tobi-paper.de/",
+        city="Solingen",
+        categories=("paper_towels", "toilet_paper"),
+        notes=(
+            "Products: Paper towels, toilet paper, rolls. Export DE: German sales / "
+            "confirm terms. راجع شمول الشحن حسب الصنف والطلب"
+        ),
+    ),
+    _supplier(
+        "Essity / Tork",
+        "DE",
+        email="torkmaster@essity.com",
+        phone="+49 621 7784700",
+        website="https://www.torkglobal.com/de/de/distributor-finder",
+        categories=("paper_towels", "toilet_paper", "napkins"),
+        notes=(
+            "Products: Hand towels, toilet paper, restaurant napkins. Export DE: German "
+            "sales / confirm terms. HQ Sweden. طابق كود المنتج مع موزع المناديل لدى العميل"
+        ),
+    ),
+    _supplier(
+        "PAPSTAR",
+        "DE",
+        website="https://papstar.com/de/sortiment",
+        categories=("napkins",),
+        notes=(
+            "Products: Napkins for restaurants. Export DE: German sales / confirm terms. "
+            "أنسب إذا استهدفت المطاعم والكافيهات"
+        ),
+    ),
+    _supplier(
+        "Herrmann Betriebshygiene",
+        "DE",
+        email="info@herrmann-hygiene.de",
+        phone="+49 2161 9022360",
+        website="https://www.herrmann-hygiene.de/content/kontakt",
+        city="Mönchengladbach",
+        categories=("paper_towels",),
+        notes=(
+            "Products: Paper towels. Export DE: German sales / confirm terms. "
+            "اطلب عينات وكمية تجربة قبل البالتة"
+        ),
+    ),
+    _supplier(
+        "ppd Paperproducts Design",
+        "DE",
+        email="info@ppd.de",
+        phone="+49 2225 99350",
+        website="https://paperproductsdesign.de/private-label/",
+        city="Meckenheim",
+        categories=("napkins", "private_label"),
+        notes=(
+            "Products: Printed napkins and hospitality. Export DE: German sales / confirm "
+            "terms. للمطاعم والهدايا والعلامة الخاصة؛ تصنيع ألماني"
+        ),
     ),
     _supplier(
         "Zeus Packaging / Jasmine",
-        "EU",
-        website="https://global.zeuspackaging.com",
-        categories=("Hygiene paper", "Professional tissue", "Private label"),
-        notes="European group; professional and private-label tissue.",
+        "IE",
+        website="https://global.zeuspackaging.com/verpackungsloesungen/tissue-produktion/?lang=de",
+        categories=("hygiene_paper", "private_label"),
+        notes=(
+            "Products: Hygiene paper for professional and domestic use. Export DE: To be "
+            "confirmed. European group; ask about German office and Jasmine/private label. "
+            "اسأل عن مكتب ألمانيا وأصناف Jasmine والعلامة الخاصة"
+        ),
+    ),
+    _supplier(
+        "Duni",
+        "DE",
+        email="service@duni.de",
+        phone="+49 5461 820",
+        website="https://de.duni.com/en/napkins",
+        categories=("napkins",),
+        notes=(
+            "Products: Napkins for restaurants and hospitality. Export DE: German sales / "
+            "confirm terms. HQ Sweden. قناة ألمانية. ركز على السفرة عند استهداف المطاعم "
+            "(FAQ: https://de.duni.com/en/faq)"
+        ),
+    ),
+    _supplier(
+        "Vajda-Papír / Ooops!",
+        "HU",
+        email="export@vajdapapir.hu",
+        phone="+36 1 2839390",
+        website="https://www.vajdapapir.hu/contact/hungary-headquarters",
+        city="Budapest",
+        categories=("hygiene_paper", "paper_towels"),
+        notes=(
+            "Products: Professional hygiene paper from Ooops! line. Export DE: To be "
+            "confirmed. جهة تصدير واضحة؛ أكد أسعار وشحن ألمانيا "
+            "(Catalog: https://vajdapapir.hu/dynamic/catalogue/Ooops_Professional_Katalogus_2022.pdf)"
+        ),
+    ),
+    _supplier(
+        "Gomà-Camps",
+        "ES",
+        email="info@gomacamps.com",
+        phone="+34 977 876800",
+        website="https://www.gomacamps.com/wp-content/uploads/2025/10/GOMA-CAMPS-FactSheet-2025.pdf",
+        city="La Riba",
+        categories=("hygiene_paper", "napkins"),
+        notes=(
+            "Products: Hygiene paper and professional napkins. Export DE: To be confirmed. "
+            "يتعامل عبر موزعين؛ أكد أهلية الحساب والتصدير لألمانيا"
+        ),
+    ),
+    _supplier(
+        "Renova",
+        "PT",
+        phone="+351 249 830200",
+        website="https://renovaonline.net/",
+        categories=("hygiene_paper",),
+        notes=(
+            "Products: Hygiene paper and professional solutions. Export DE: To be "
+            "confirmed. اطلب قسم Professional؛ تكلفة التسليم لألمانيا تحتاج عرضاً"
+        ),
+    ),
+    _supplier(
+        "Nordvlies",
+        "DE",
+        email="info@nordvlies.de",
+        phone="+49 4532 50500",
+        website="https://nordvlies.de/kontakt/",
+        city="Bargteheide",
+        categories=("paper_towels", "hygiene_paper"),
+        notes=(
+            "Products: Paper towels and tissue rolls. Export DE: German sales / confirm "
+            "terms. قناة ألمانية. حدد الورق لأن لديه أيضاً أقمشة غير منسوجة"
+        ),
+    ),
+    _supplier(
+        "Franz Mensch",
+        "DE",
+        email="verkauf@franz-mensch.de",
+        phone="+49 8241 96330",
+        website="https://www.franz-mensch.de/unternehmen/service/kataloge",
+        city="Buchloe",
+        categories=("paper_towels",),
+        notes=(
+            "Products: Paper towels. Export DE: German sales / confirm terms. "
+            "قناة ألمانية. اطلب حساب تاجر وأسعار البالتات"
+        ),
+    ),
+    _supplier(
+        "igefa / CLEAN and CLEVER",
+        "DE",
+        email="info@igefa.de",
+        phone="+49 4321 55900",
+        website="https://www.igefa.de/markenwelt/clean-and-clever",
+        city="Neumünster",
+        categories=("paper_towels", "hygiene_paper"),
+        notes=(
+            "Products: Paper towels. Export DE: German sales / confirm terms. "
+            "قناة ألمانية. اسأل صراحة عن شروط إعادة البيع"
+        ),
+    ),
+    _supplier(
+        "ABENA",
+        "DE",
+        email="abena@abena.de",
+        phone="+49 34956 3540",
+        website="https://www.abena.de/geschaeftskunden/papier/",
+        categories=("paper_towels", "waste_bags"),
+        notes=(
+            "Products: Paper towels and waste management (Abfallmanagement). Export DE: "
+            "German sales / confirm terms. HQ Denmark. قناة ألمانية. اطلب قسم "
+            "Geschäftskunden وعرض إعادة البيع"
+        ),
+    ),
+    _supplier(
+        "HyPaFol",
+        "DE",
+        email="service@hypafol.de",
+        phone="+49 8761 630520",
+        website="https://hypafol.de/kontakt/",
+        categories=("paper_towels",),
+        notes=(
+            "Products: Paper towels. Export DE: German sales / confirm terms. "
+            "للعينات والشراء الأولي. قارن أسعار الكميات بهامش إعادة البيع"
+        ),
+    ),
+    _supplier(
+        "hygi.de",
+        "DE",
+        email="info@hygi.de",
+        phone="+49 2504 8899888",
+        website="https://www.hygi.de/",
+        city="Telgte",
+        categories=("paper_towels",),
+        notes=(
+            "Products: Paper towels. Export DE: German sales / confirm terms. "
+            "مرجع سعر وعينات؛ سعر الموقع ليس بالضرورة سعر موزع"
+        ),
+    ),
+    _supplier(
+        "RAJA / RAJAPACK",
+        "DE",
+        website="https://www.rajapack.de/arbeitsschutz-hygiene/waschraumhygiene_C6060.html",
+        categories=("paper_towels", "waste_bags"),
+        notes=(
+            "Products: Paper towels and waste bags (Müllsäcke). Export DE: German sales / "
+            "confirm terms. French group. قناة ألمانية. قارن خصومات الكميات وتكلفة الشحن"
+        ),
     ),
 )
 
 
 async def seed(*, dry_run: bool = False) -> dict[str, object]:
-    """Insert the curated supplier set and return a summary."""
+    """Upsert the curated supplier set and return a summary."""
 
     summary: dict[str, object] = {
         "total": len(SUPPLIERS),
@@ -509,9 +711,7 @@ async def seed(*, dry_run: bool = False) -> dict[str, object]:
     try:
         async with factory() as session:
             repository = SupplierRepository(session)
-            if await repository.count_suppliers() > 0:
-                raise SystemExit("Supplier directory is not empty. Clear it before running this seed.")
-            created = await repository.create_suppliers(SUPPLIERS)
+            created_views, created_count = await repository.upsert_suppliers(SUPPLIERS)
             await AuditService(session).append(
                 event_type=AuditEventType.SYSTEM_MIGRATION,
                 actor="system:seed_tissue_suppliers",
@@ -519,14 +719,17 @@ async def seed(*, dry_run: bool = False) -> dict[str, object]:
                 entity_id="curated-tissue-40",
                 payload={
                     "action": "seed_tissue_suppliers",
-                    "total": len(created),
+                    "total": len(created_views),
+                    "created": created_count,
+                    "updated": len(created_views) - created_count,
                     "active": sum(1 for supplier in SUPPLIERS if supplier.is_active),
                     "inactive": sum(1 for supplier in SUPPLIERS if not supplier.is_active),
                     "countries": summary["countries"],
                 },
             )
-            summary["created"] = len(created)
-            summary["supplier_ids"] = [str(supplier.id) for supplier in created]
+            summary["created"] = created_count
+            summary["updated"] = len(created_views) - created_count
+            summary["supplier_ids"] = [str(supplier.id) for supplier in created_views]
     finally:
         await dispose_engine()
     return summary
@@ -545,11 +748,13 @@ def main() -> int:
         print(
             f"Seeded {summary['total']} tissue suppliers: "
             f"{summary['active']} active, {summary['inactive']} inactive, "
-            f"{summary['with_contacts']} contacts."
+            f"{summary['with_contacts']} with contacts."
         )
         print("Countries: " + json.dumps(summary["countries"], ensure_ascii=False))
         if args.dry_run:
             print("Dry run only; no rows were written.")
+        else:
+            print(f"Created {summary['created']}, updated {summary['updated']}.")
     return 0
 
 

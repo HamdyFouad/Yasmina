@@ -225,6 +225,9 @@ jobs:
           python -m alembic upgrade head
           python -m alembic downgrade 0017_ingestion_quarantine
           python -m alembic upgrade head
+          test "$(psql -h localhost -U yasmina -d "$scratch" -Atc "SELECT udt_name FROM information_schema.columns WHERE table_name='suppliers' AND column_name='product_categories'")" = "_text"
+          psql -h localhost -U yasmina -d "$scratch" -Atc "SELECT indexname FROM pg_indexes WHERE tablename='suppliers' AND indexname='ix_suppliers_product_categories'" | grep -qx ix_suppliers_product_categories
+          psql -h localhost -U yasmina -d "$scratch" -Atc "SELECT indexname FROM pg_indexes WHERE tablename='suppliers' AND indexname='ix_suppliers_country_code'" | grep -qx ix_suppliers_country_code
 
       - name: Preflight against real services
         run: python -m src.preflight --skip n8n

@@ -52,17 +52,49 @@ export interface CustomerPayload {
   is_active: boolean
 }
 
+export interface SupplierCountryFacet {
+  country_code: string
+  count: number
+}
+
+export interface SupplierCategoryFacet {
+  category: string
+  count: number
+}
+
+export interface SupplierFacets {
+  countries: SupplierCountryFacet[]
+  categories: SupplierCategoryFacet[]
+}
+
 export async function fetchSuppliers(
-  params: { active?: boolean; search?: string; limit?: number; offset?: number } = {},
+  params: {
+    active?: boolean
+    search?: string
+    countryCode?: string
+    categories?: string[]
+    city?: string
+    limit?: number
+    offset?: number
+  } = {},
 ): Promise<SuppliersResponse> {
+  const categoryParam = params.categories?.filter((category) => category.length > 0).join(',')
   const response = await api.get<SuppliersResponse>('/suppliers', {
     params: {
       ...(params.active !== undefined ? { active: params.active } : {}),
       ...(params.search ? { search: params.search } : {}),
+      ...(params.countryCode ? { country_code: params.countryCode } : {}),
+      ...(categoryParam ? { category: categoryParam } : {}),
+      ...(params.city ? { city: params.city } : {}),
       limit: params.limit ?? 50,
       offset: params.offset ?? 0,
     },
   })
+  return response.data
+}
+
+export async function fetchSupplierFacets(): Promise<SupplierFacets> {
+  const response = await api.get<SupplierFacets>('/suppliers/facets')
   return response.data
 }
 

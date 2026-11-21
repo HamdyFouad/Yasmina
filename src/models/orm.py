@@ -48,7 +48,7 @@ from sqlalchemy import (
 from sqlalchemy import (
     Enum as SAEnum,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -163,9 +163,9 @@ class Supplier(Base, TimestampMixin):
     erpnext_supplier_id: Mapped[str | None] = mapped_column(String(140), nullable=True, unique=True)
     email: Mapped[str | None] = mapped_column(String(320), nullable=True)
     phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    website: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    website: Mapped[str | None] = mapped_column(String(500), nullable=True)
     product_categories: Mapped[list[str]] = mapped_column(
-        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+        ARRAY(Text), nullable=False, default=list, server_default=text("'{}'::text[]")
     )
     street: Mapped[str | None] = mapped_column(String(256), nullable=True)
     postal_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -187,6 +187,15 @@ class Supplier(Base, TimestampMixin):
         cascade="all, delete-orphan",
         lazy="selectin",
         order_by="SupplierContact.name",
+    )
+
+    __table_args__ = (
+        Index(
+            "ix_suppliers_product_categories",
+            "product_categories",
+            postgresql_using="gin",
+        ),
+        Index("ix_suppliers_country_code", "country_code"),
     )
 
 

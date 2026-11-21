@@ -21,6 +21,7 @@ from src.agents.state import OfferRequest
 from src.api.security import Role
 from src.models.enums import PurchaseOrderStatus, UnitOfMeasure
 from src.models.schemas import CustomerOffer, SupplierQuote
+from src.services.supplier_categories import normalize_categories
 
 __all__ = [
     "ApprovalPayload",
@@ -197,7 +198,7 @@ class SupplierPayload(BaseModel):
     legal_name: str | None = Field(default=None, max_length=256)
     email: EmailStr | None = None
     phone: str | None = Field(default=None, max_length=64)
-    website: str | None = Field(default=None, max_length=512)
+    website: str | None = Field(default=None, max_length=500)
     product_categories: list[str] = Field(default_factory=list, max_length=20)
     street: str | None = Field(default=None, max_length=256)
     postal_code: str | None = Field(default=None, max_length=32)
@@ -217,15 +218,10 @@ class SupplierPayload(BaseModel):
     @field_validator("product_categories")
     @classmethod
     def _clean_product_categories(cls, values: list[str]) -> list[str]:
-        cleaned: list[str] = []
-        for value in values:
-            category = value.strip()
-            if not category:
-                continue
-            if len(category) > 64:
-                raise ValueError("product categories must be at most 64 characters")
-            if category not in cleaned:
-                cleaned.append(category)
+        try:
+            cleaned = list(normalize_categories(values))
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
         if len(cleaned) > 20:
             raise ValueError("at most 20 product categories are allowed")
         return cleaned
