@@ -19,13 +19,14 @@ from pydantic import (
 
 from src.agents.state import OfferRequest
 from src.api.security import Role
-from src.models.enums import PurchaseOrderStatus, UnitOfMeasure
+from src.models.enums import CompanyStage, PurchaseOrderStatus, UnitOfMeasure
 from src.models.schemas import CustomerOffer, SupplierQuote
 from src.services.supplier_categories import normalize_categories
 
 __all__ = [
     "ApprovalPayload",
     "CatalogOverridePayload",
+    "CompanyProfilePayload",
     "CustomerPayload",
     "InvoiceBuyerPayload",
     "InvoiceCancelPayload",
@@ -47,6 +48,8 @@ __all__ = [
     "PricePayload",
     "PurchaseOrderCreatePayload",
     "PurchaseOrderStatusPayload",
+    "QualifyBatchPayload",
+    "QualifyTenderPayload",
     "RFQDispatchPayload",
     "RFQSupplier",
     "RefreshTokenRequest",
@@ -164,6 +167,61 @@ class TenderOwnerPayload(BaseModel):
     """Admin-only reassignment of a tender to another active user."""
 
     owner: str = Field(min_length=1, max_length=128)
+
+
+class CompanyProfilePayload(BaseModel):
+    """Versioned single-tenant capability profile used for bid qualification."""
+
+    company_stage: CompanyStage
+    years_in_operation: int = Field(ge=0, le=200)
+    annual_revenue_eur: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=2)
+    max_contract_value_eur: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=2)
+    has_public_sector_references: bool = False
+    reference_count: int = Field(default=0, ge=0, le=10_000)
+    max_single_reference_eur: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=2)
+    certifications: list[str] = Field(default_factory=list, max_length=50)
+    target_regions: list[str] = Field(default_factory=list, max_length=50)
+    core_product_categories: list[str] = Field(default_factory=list, max_length=100)
+    can_use_subcontractors_or_consortium: bool = True
+    capability_notes: str | None = Field(default=None, max_length=4000)
+
+    @field_validator("certifications")
+    @classmethod
+    def _clean_certifications(cls, values: list[str]) -> list[str]:
+        cleaned = [value.strip() for value in values if value.strip()]
+        if any(len(value) > 64 for value in cleaned):
+            raise ValueError("certifications must be at most 64 characters each")
+        return list(dict.fromkeys(cleaned))
+
+    @field_validator("target_regions")
+    @classmethod
+    def _clean_regions(cls, values: list[str]) -> list[str]:
+        cleaned = [value.strip().upper() for value in values if value.strip()]
+        if any(not value.isalpha() or len(value) > 8 for value in cleaned):
+            raise ValueError("target_regions must be ISO-2 country or short region codes")
+        return list(dict.fromkeys(cleaned))
+
+    @field_validator("core_product_categories")
+    @classmethod
+    def _clean_categories(cls, values: list[str]) -> list[str]:
+        return list(normalize_categories(values))
+
+    @model_validator(mode="after")
+    def _validate_references(self) -> CompanyProfilePayload:
+        if not self.has_public_sector_references and self.reference_count > 0:
+            self.has_public_sector_references = True
+        return self
+
+
+class QualifyTenderPayload(BaseModel):
+    force: bool = False
+    use_llm: bool | None = None
+
+
+class QualifyBatchPayload(BaseModel):
+    tender_ids: list[UUID] | None = Field(default=None, max_length=500)
+    force: bool = False
+    use_llm: bool | None = None
 
 
 class IngestionDiscardPayload(BaseModel):

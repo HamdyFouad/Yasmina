@@ -11,14 +11,21 @@ from __future__ import annotations
 from enum import StrEnum
 
 __all__ = [
+    "AnalysisMode",
     "AuditEventType",
+    "ClamAVStatus",
+    "CompanyStage",
     "Currency",
     "CustomerOfferStatus",
+    "DocumentAccessStatus",
+    "DocumentExtractionStatus",
+    "DocumentSource",
     "GloveSize",
     "InvoiceStatus",
     "MaterialType",
     "ProcurementProcedure",
     "PurchaseOrderStatus",
+    "QualificationVerdict",
     "Role",
     "StandardizedColor",
     "SupplierInvoiceStatus",
@@ -194,6 +201,52 @@ class CustomerOfferStatus(StrEnum):
     EXPIRED = "EXPIRED"
 
 
+class CompanyStage(StrEnum):
+    STARTUP = "startup"
+    GROWING = "growing"
+    ESTABLISHED = "established"
+
+
+class DocumentAccessStatus(StrEnum):
+    NOT_CHECKED = "not_checked"
+    DOWNLOADED = "downloaded"
+    PORTAL_LOGIN_REQUIRED = "portal_login_required"
+    NO_ATTACHMENTS = "no_attachments"
+    MANUAL_UPLOADED = "manual_uploaded"
+    ERROR = "error"
+
+
+class DocumentSource(StrEnum):
+    PORTAL_AUTO = "portal_auto"
+    MANUAL_UPLOAD = "manual_upload"
+    ZIP_EXTRACTED = "zip_extracted"
+
+
+class ClamAVStatus(StrEnum):
+    CLEAN = "clean"
+    QUARANTINED = "quarantined"
+    SKIPPED_DEV = "skipped_dev"
+
+
+class DocumentExtractionStatus(StrEnum):
+    PENDING = "pending"
+    EXTRACTED = "extracted"
+    UNSUPPORTED = "unsupported"
+    FAILED = "failed"
+
+
+class QualificationVerdict(StrEnum):
+    RECOMMENDED = "RECOMMENDED"
+    CONSIDER = "CONSIDER"
+    SKIP = "SKIP"
+    NEEDS_DOCUMENTS = "NEEDS_DOCUMENTS"
+
+
+class AnalysisMode(StrEnum):
+    DEEPSEEK_LLM = "deepseek_llm"
+    HEURISTIC_FALLBACK = "heuristic_fallback"
+
+
 class AuditEventType(StrEnum):
     """Event vocabulary for the append-only, hash-chained audit log."""
 
@@ -253,6 +306,8 @@ class AuditEventType(StrEnum):
     SYSTEM_CUSTOMER_DEACTIVATED = "SYSTEM_CUSTOMER_DEACTIVATED"
     SYSTEM_INTEGRATION_RESERVATIONS_RECLAIMED = "SYSTEM_DISPATCH_RECLAIMED"
     SYSTEM_MIGRATION = "SYSTEM_MIGRATION"
+    SYSTEM_COMPANY_PROFILE_UPDATED = "SYSTEM_COMPANY_PROFILE_UPDATED"
+    TENDER_QUALIFICATION_EVALUATED = "TENDER_QUALIFICATION_EVALUATED"
 
 
 class InvoiceStatus(StrEnum):

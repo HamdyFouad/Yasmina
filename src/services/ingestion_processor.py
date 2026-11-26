@@ -11,7 +11,7 @@ from src.agents.nodes import enrich_specs
 from src.agents.state import AgentContext
 from src.config import Settings
 from src.integrations.clamav_client import ClamAVError, ClamAVScanner
-from src.models.enums import AuditEventType
+from src.models.enums import AuditEventType, DocumentAccessStatus, DocumentSource
 from src.models.schemas import Tender, TenderItem
 from src.parsers.gaeb_parser import GaebParseResult, parse_gaeb
 from src.parsers.pdf_parser import parse_pdf
@@ -22,6 +22,12 @@ from src.repositories.ingestion_repository import (
 from src.repositories.tender_repository import TenderRepository, TenderRepositoryError
 from src.services.approval_service import ApprovalService
 from src.services.audit_service import AuditService, AuditServiceError
+from src.services.tender_documents import (
+    SUPPORTED_SUFFIXES,
+    DocumentIngestionError,
+    DocumentIngestor,
+    DocumentRejectedError,
+)
 from src.services.unit_converter import UnitConverter
 
 __all__ = ["IngestionProcessingError", "SecurityRejectedError", "TenderIngestionProcessor"]
@@ -51,6 +57,7 @@ class _AttachmentSpec:
 class _ScannedAttachment:
     spec: _AttachmentSpec
     data: bytes
+    scan: Any | None = None
 
 
 class TenderIngestionProcessor:
@@ -66,6 +73,7 @@ class TenderIngestionProcessor:
         llm: Any | None = None,
         scanner: ClamAVScanner | None = None,
         audit: AuditService | None = None,
+        document_ingestor: DocumentIngestor | None = None,
         work_dir: Path | None = None,
         pdf_parser: Callable[[Path], Any] = parse_pdf,
         gaeb_parser: Callable[[Path], Any] = parse_gaeb,
@@ -81,6 +89,7 @@ class TenderIngestionProcessor:
             timeout=settings.clamav_timeout_seconds,
         )
         self.audit = audit or AuditService(jobs.session)
+        self.document_ingestor = document_ingestor
         self.work_dir = work_dir or Path("var/ingestion")
         self.pdf_parser = pdf_parser
         self.gaeb_parser = gaeb_parser
@@ -98,8 +107,14 @@ class TenderIngestionProcessor:
             if not kind:
                 suffix = Path(filename).suffix.casefold()
                 kind = (
-                    "pdf" if suffix == ".pdf" else "gaeb" if suffix in {".x83", ".d83", ".x84"} else "other"
+                    "pdf"
+                    if suffix == ".pdf"
+                    else "gaeb"
+                    if suffix in {".x83", ".d83", ".x84"}
+                    else "document"
                 )
+            if kind != "document" and Path(filename).suffix.casefold() not in SUPPORTED_SUFFIXES:
+                continue
             specs.append(_AttachmentSpec(object_name, filename, content_type, kind))
         return specs
 
@@ -189,9 +204,11 @@ class TenderIngestionProcessor:
         scanned: list[_ScannedAttachment] = []
         warnings: list[str] = []
         if not specs:
-            warnings.append("no PDF/GAEB attachments supplied")
+            warnings.append("no PDF/GAEB/document attachments supplied")
         for spec in specs:
-            if spec.kind not in {"pdf", "gaeb"}:
+            suffix = Path(spec.filename).suffix.casefold()
+            supported = suffix in SUPPORTED_SUFFIXES
+            if not supported:
                 warnings.append(f"{spec.filename}: unsupported attachment type")
                 continue
             try:
@@ -213,7 +230,7 @@ class TenderIngestionProcessor:
                     signature=result.signature,
                     raw=result.raw,
                 )
-            scanned.append(_ScannedAttachment(spec=spec, data=data))
+            scanned.append(_ScannedAttachment(spec=spec, data=data, scan=result))
         return scanned, warnings
 
     async def _parse_attachments(
@@ -232,6 +249,8 @@ class TenderIngestionProcessor:
         for attachment in scanned:
             spec = attachment.spec
             data = attachment.data
+            if spec.kind not in {"pdf", "gaeb"}:
+                continue
             suffix = Path(spec.filename).suffix or (".pdf" if spec.kind == "pdf" else ".x83")
             temp_path = self.work_dir / f"{job.id}-{Path(spec.object_name).stem}{suffix}"
             temp_path.write_bytes(data)
@@ -269,17 +288,43 @@ class TenderIngestionProcessor:
             return "skipped"
 
         specs = self._attachment_specs(job)
-        if job.attachments and not any(spec.kind in {"pdf", "gaeb"} for spec in specs):
-            await self.jobs.skip(job.id, "no supported PDF/GAEB attachments")
+        if job.attachments and not any(spec.kind in {"pdf", "gaeb", "document"} for spec in specs):
+            await self.jobs.skip(job.id, "no supported PDF/GAEB/document attachments")
             return "skipped"
+        if not specs:
+            set_access = getattr(self.repository, "set_document_access_status", None)
+            if callable(set_access):
+                await set_access(job.tender_id, DocumentAccessStatus.NO_ATTACHMENTS)
 
         try:
             scanned, warnings = await self._download_and_scan(job, specs)
         except SecurityRejectedError:
             return "rejected"
+        if job.attachments and not scanned:
+            set_access = getattr(self.repository, "set_document_access_status", None)
+            if callable(set_access):
+                await set_access(job.tender_id, DocumentAccessStatus.ERROR)
+
+        document_count = 0
+        if self.document_ingestor is not None:
+            for attachment in scanned:
+                try:
+                    rows = await self.document_ingestor.ingest(
+                        tender_id=job.tender_id,
+                        filename=attachment.spec.filename,
+                        data=attachment.data,
+                        source=DocumentSource.PORTAL_AUTO,
+                        scan=attachment.scan,
+                    )
+                except DocumentRejectedError:
+                    return "rejected"
+                except DocumentIngestionError as exc:
+                    warnings.append(f"{attachment.spec.filename}: document extraction failed: {exc}")
+                    continue
+                document_count += len(rows)
 
         items, warnings = await self._parse_attachments(stored.tender, job, scanned, warnings)
-        if not items and job.attachments:
+        if not items and job.attachments and document_count == 0:
             if warnings:
                 raise IngestionProcessingError("; ".join(warnings))
             raise IngestionProcessingError("no parseable positions found in attachments")

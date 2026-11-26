@@ -95,6 +95,10 @@ jobs:
           grep -q "ALTER TABLE supplier_quotes ADD COLUMN accepted_at" migration.sql
           grep -q "ALTER TABLE invoices ADD COLUMN dunning_level" migration.sql
           grep -q "ALTER TABLE users ADD COLUMN mfa_enabled" migration.sql
+          grep -q "CREATE TABLE company_profiles" migration.sql
+          grep -q "CREATE TABLE tender_documents" migration.sql
+          grep -q "CREATE TABLE tender_qualifications" migration.sql
+          grep -q "ALTER TABLE tenders ADD COLUMN document_access_status" migration.sql
           grep -q "INSERT INTO alembic_version" migration.sql
 
       - name: Ensure .env is not tracked

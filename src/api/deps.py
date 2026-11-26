@@ -30,6 +30,7 @@ from src.repositories.procurement_repository import ProcurementRepository
 from src.repositories.quotation_sync_repository import QuotationSyncJobRepository
 from src.repositories.reporting_repository import ReportingRepository
 from src.repositories.supplier_quote_repository import SupplierQuoteRepository
+from src.repositories.tender_qualification_repository import CompanyProfileRepository
 from src.repositories.tender_repository import TenderRepository
 from src.repositories.user_repository import (
     PasswordResetTokenRepository,
@@ -50,6 +51,7 @@ __all__ = [
     "get_audit_service",
     "get_catalog_repository",
     "get_clamav_scanner",
+    "get_company_profile_repository",
     "get_credit_note_repository",
     "get_customer_repository",
     "get_erpnext_client",
@@ -163,6 +165,12 @@ def get_tender_repository(
     session: AsyncSession = Depends(get_session),
 ) -> TenderRepository:
     return TenderRepository(session)
+
+
+def get_company_profile_repository(
+    session: AsyncSession = Depends(get_session),
+) -> CompanyProfileRepository:
+    return CompanyProfileRepository(session)
 
 
 def get_clamav_scanner(

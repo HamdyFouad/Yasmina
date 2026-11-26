@@ -31,6 +31,11 @@ const ProcurementPage = React.lazy(() =>
     default: module.ProcurementPage,
   })),
 )
+const CompanyProfilePage = React.lazy(() =>
+  import('@/features/company-profile/company-profile-page').then((module) => ({
+    default: module.CompanyProfilePage,
+  })),
+)
 const ReportingPage = React.lazy(() =>
   import('@/features/reporting/reporting-page').then((module) => ({
     default: module.ReportingPage,
@@ -68,6 +73,14 @@ export const router = createBrowserRouter([
         children: [
           { index: true, element: <DashboardPage /> },
           { path: 'tenders', element: <TendersPage /> },
+          {
+            path: 'company-profile',
+            element: (
+              <LazyPage>
+                <CompanyProfilePage />
+              </LazyPage>
+            ),
+          },
           { path: 'offers', element: <OffersPage /> },
           {
             path: 'procurement',

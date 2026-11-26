@@ -34,6 +34,7 @@ import {
 } from '@/components/ui/table'
 import { useAuth } from '@/features/auth/auth-context'
 import { SupplierQuotePanel } from '@/features/tenders/supplier-quote-panel'
+import { TenderQualificationPanel } from '@/features/tenders/tender-qualification-panel'
 import { apiErrorMessage } from '@/lib/api-error'
 import { unitLabel } from '@/lib/labels'
 import { downloadX84Bid, fetchOffers, matchTender } from '@/lib/offers-api'
@@ -319,6 +320,19 @@ function TenderDetailBody({
           </div>
         </div>
       ) : null}
+
+      <Separator />
+
+      <Section
+        title="Bid fit & eligibility"
+        description="Deterministic fit score, hard blockers, soft risks and parsed tender documents."
+      >
+        <TenderQualificationPanel
+          tender={tender}
+          canEdit={canEditSourcing}
+          onChanged={() => void detail.refetch()}
+        />
+      </Section>
 
       <Separator />
 

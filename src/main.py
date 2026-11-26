@@ -24,6 +24,7 @@ from src.api.routes import (
     approvals,
     audit,
     auth,
+    company_profile,
     integrations,
     invoices,
     master_data,
@@ -128,6 +129,7 @@ def create_app(settings: Settings | None = None, *, run_startup_checks: bool = T
         )
     application.include_router(auth.router, prefix="/api/v1")
     application.include_router(tenders.router, prefix="/api/v1")
+    application.include_router(company_profile.router, prefix="/api/v1")
     application.include_router(approvals.router, prefix="/api/v1")
     application.include_router(offers.router, prefix="/api/v1")
     application.include_router(supplier_quotes.router, prefix="/api/v1")

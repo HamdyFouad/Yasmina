@@ -1538,3 +1538,36 @@ zeros persist; it is not the default pass criterion.
   the FKs, leaves tenders/users/customers/worker runs untouched, and appends a
   `SYSTEM_MIGRATION` event to the existing hash chain. The full runbook is
   `docs/SUPPLIER_RESET.md`.
+
+## Tender qualification assumptions (0023)
+
+- **The profile is single-tenant and versioned, not per-user.** `company_profiles`
+  stores one active row; every `PUT /company-profile` increments `version` and
+  writes `updated_by`. Qualifications key freshness on
+  `(profile_version, documents_hash)`, so a profile save marks all existing
+  scores stale without deleting their evidence.
+- **Hard versus soft is a product rule, not an LLM choice.** Extracted
+  `Ausschlusskriterien` that the profile cannot meet are stored in
+  `hard_blockers`, cap the score at 4 and force `SKIP`. Deadline pressure,
+  missing documents, absent categories and unverifiable turnover remain
+  `soft_risks`. `NEEDS_DOCUMENTS` is reserved for a gated/unreadable evidence
+  set; a hard blocker takes precedence.
+- **Turnover and contract capacity are only hard when the profile stores a
+  value.** A blank `annual_revenue_eur` or `max_contract_value_eur` produces a
+  soft verification risk, never a fabricated exclusion.
+- **Document text is bounded and cited.** PDF pages, Excel sheets and GAEB
+  positions are labelled in extracted text; ZIP expansion enforces 50 MB
+  download, 100 MB uncompressed, 100 files, a 200:1 compression-ratio limit and
+  two nested levels. Zip-slip, absolute paths and symlinks are rejected. Text is
+  capped at 200,000 characters and any truncation is recorded in
+  `extraction_metadata`; the raw file remains in MinIO.
+- **Portal authentication is never bypassed.** A gated portal is marked
+  `portal_login_required`; the UI tells the operator to download manually and
+  upload the file. `no_attachments`, `error` and `downloaded` are distinct
+  states. Scraped attachments are scanned by ClamAV before they are stored or
+  parsed; a scanner outage fails closed.
+- **DeepSeek is optional.** With `DEEPSEEK_API_KEY` unset, qualification uses
+  the deterministic heuristic only (`analysis_mode=heuristic_fallback`). When
+  enabled, its structured findings may add risks/strengths and narrative, but
+  deterministic guardrails always win and the mode is recorded as
+  `deepseek_llm`.

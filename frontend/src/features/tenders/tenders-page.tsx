@@ -2,20 +2,24 @@ import * as React from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   AlertTriangle,
+  ArrowDownWideNarrow,
   ChevronLeft,
   ChevronRight,
   FileText,
   Loader2,
   RefreshCw,
+  Search,
   Upload,
 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { EmptyState } from '@/components/empty-state'
 import { PageHeader } from '@/components/page-header'
+import { QualificationBadge } from '@/components/qualification-badge'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
 import {
   Select,
   SelectContent,
@@ -39,7 +43,11 @@ import { OfferCreationDialog } from '@/features/tenders/offer-creation-dialog'
 import { TenderDetailSheet } from '@/features/tenders/tender-detail-sheet'
 import { UploadTenderDialog } from '@/features/tenders/upload-tender-dialog'
 import { apiErrorMessage } from '@/lib/api-error'
-import { fetchTenders } from '@/lib/tenders-api'
+import {
+  fetchTenders,
+  type TenderRecommendation,
+  type TenderSort,
+} from '@/lib/tenders-api'
 import { formatDate } from '@/lib/utils'
 import type { Tender, TenderStatus } from '@/types/domain'
 
@@ -60,6 +68,15 @@ function isTenderStatus(value: string): value is TenderStatus {
   return STATUS_OPTIONS.some((option) => option.value === value && option.value !== 'ALL')
 }
 
+const RECOMMENDATION_OPTIONS: { value: TenderRecommendation | 'ALL'; label: string }[] = [
+  { value: 'ALL', label: 'All' },
+  { value: 'recommended', label: 'Recommended' },
+  { value: 'consider', label: 'Consider' },
+  { value: 'skip', label: 'Skip' },
+  { value: 'needs_documents', label: 'Needs docs' },
+  { value: 'unscored', label: 'Unscored' },
+]
+
 function isPastDeadline(value: string): boolean {
   const deadline = new Date(value)
   return !Number.isNaN(deadline.getTime()) && deadline.getTime() < Date.now()
@@ -68,6 +85,10 @@ function isPastDeadline(value: string): boolean {
 export function TendersPage() {
   const { hasRole } = useAuth()
   const [status, setStatus] = React.useState<TenderStatus | null>(null)
+  const [recommendation, setRecommendation] = React.useState<TenderRecommendation | null>(null)
+  const [sortBy, setSortBy] = React.useState<TenderSort>('newest')
+  const [search, setSearch] = React.useState('')
+  const [appliedSearch, setAppliedSearch] = React.useState('')
   const [page, setPage] = React.useState(0)
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
   const [uploadOpen, setUploadOpen] = React.useState(false)
@@ -78,12 +99,15 @@ export function TendersPage() {
 
   const offset = page * PAGE_SIZE
   const tenders = useQuery({
-    queryKey: ['tenders', { status, offset }],
+    queryKey: ['tenders', { status, recommendation, sortBy, search: appliedSearch, offset }],
     queryFn: () =>
       fetchTenders({
         limit: PAGE_SIZE,
         offset,
         ...(status !== null ? { status } : {}),
+        ...(appliedSearch !== '' ? { q: appliedSearch } : {}),
+        ...(recommendation !== null ? { recommendation } : {}),
+        ...(sortBy !== 'newest' ? { sortBy } : {}),
       }),
   })
 
@@ -95,6 +119,11 @@ export function TendersPage() {
 
   const handleStatusChange = (value: string): void => {
     setStatus(isTenderStatus(value) ? value : null)
+    setPage(0)
+  }
+
+  const handleRecommendationChange = (value: TenderRecommendation | 'ALL'): void => {
+    setRecommendation(value === 'ALL' ? null : value)
     setPage(0)
   }
 
@@ -139,30 +168,97 @@ export function TendersPage() {
         }
       />
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <label htmlFor="tender-status" className="text-sm text-muted-foreground">
-            Status
-          </label>
-          <Select
-            value={status ?? 'ALL'}
-            onValueChange={handleStatusChange}
-          >
-            <SelectTrigger id="tender-status" className="w-44">
-              <SelectValue placeholder="All statuses" />
-            </SelectTrigger>
-            <SelectContent>
-              {STATUS_OPTIONS.map((option) => (
-                <SelectItem key={option.value} value={option.value}>
-                  {option.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+      <div className="space-y-3">
+        <div
+          role="group"
+          aria-label="Filter tenders by bid fit"
+          className="flex gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {RECOMMENDATION_OPTIONS.map((option) => {
+            const selected =
+              option.value === 'ALL' ? recommendation === null : recommendation === option.value
+            return (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={selected}
+                className={
+                  selected
+                    ? 'shrink-0 rounded-full border border-primary bg-primary/10 px-3 py-1.5 text-xs font-semibold text-primary'
+                    : 'shrink-0 rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground'
+                }
+                onClick={() => handleRecommendationChange(option.value)}
+              >
+                {option.label}
+              </button>
+            )
+          })}
         </div>
-        <p className="text-xs text-muted-foreground">
-          {total.toLocaleString('de-DE')} tender(s) visible to your role
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <form
+              role="search"
+              className="flex items-center gap-2"
+              onSubmit={(event) => {
+                event.preventDefault()
+                setAppliedSearch(search.trim())
+                setPage(0)
+              }}
+            >
+              <label htmlFor="tender-search" className="sr-only">
+                Search tenders
+              </label>
+              <Input
+                id="tender-search"
+                value={search}
+                placeholder="Search number, title or client"
+                className="w-64"
+                onChange={(event) => setSearch(event.target.value)}
+              />
+              <Button type="submit" variant="outline" size="sm">
+                <Search />
+                Search
+              </Button>
+            </form>
+            <label htmlFor="tender-status" className="text-sm text-muted-foreground">
+              Status
+            </label>
+            <Select
+              value={status ?? 'ALL'}
+              onValueChange={handleStatusChange}
+            >
+              <SelectTrigger id="tender-status" className="w-44">
+                <SelectValue placeholder="All statuses" />
+              </SelectTrigger>
+              <SelectContent>
+                {STATUS_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button
+              type="button"
+              variant={sortBy === 'fit_score_desc' ? 'secondary' : 'outline'}
+              size="sm"
+              aria-pressed={sortBy === 'fit_score_desc'}
+              title="Sort by bid fit score, highest first"
+              onClick={() => {
+                setSortBy((current) =>
+                  current === 'fit_score_desc' ? 'newest' : 'fit_score_desc',
+                )
+                setPage(0)
+              }}
+            >
+              <ArrowDownWideNarrow />
+              Best fit first
+            </Button>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {total.toLocaleString('de-DE')} tender(s) visible to your role
+          </p>
+        </div>
       </div>
 
       {tenders.isLoading ? (
@@ -192,11 +288,11 @@ export function TendersPage() {
           icon={FileText}
           title="No tenders found"
           description={
-            status === null
+            status === null && recommendation === null
               ? 'No tenders have been ingested yet. Upload a GAEB or PDF tender to populate the board.'
-              : 'No tenders match the selected status filter.'
+              : 'No tenders match the selected status and bid-fit filters.'
           }
-          hint="POST /tenders/upload accepts .x83, .d83 and .pdf documents."
+          hint="Use the bid-fit pills to focus on Recommended tenders, or open a tender and run its qualification."
         />
       ) : (
         <Card>
@@ -206,6 +302,7 @@ export function TendersPage() {
                 <TableHead>Tender</TableHead>
                 <TableHead>Client</TableHead>
                 <TableHead>Status</TableHead>
+                <TableHead>Bid fit</TableHead>
                 <TableHead>Deadline</TableHead>
                 <TableHead className="text-right">Positions</TableHead>
                 <TableHead>Owner</TableHead>
@@ -228,6 +325,14 @@ export function TendersPage() {
                   <TableCell className="max-w-48 truncate">{tender.client_name}</TableCell>
                   <TableCell>
                     <StatusBadge status={tender.status} />
+                  </TableCell>
+                  <TableCell>
+                    <QualificationBadge qualification={tender.qualification} />
+                    {tender.document_count !== undefined && tender.document_count > 0 ? (
+                      <div className="mt-1 text-[11px] text-muted-foreground">
+                        {tender.document_count} document(s)
+                      </div>
+                    ) : null}
                   </TableCell>
                   <TableCell className="whitespace-nowrap">
                     <div>{formatDate(tender.submission_deadline)}</div>

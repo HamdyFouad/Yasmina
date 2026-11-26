@@ -8,14 +8,15 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from src.models.enums import TenderStatus
+from src.models.enums import DocumentAccessStatus, QualificationVerdict, TenderStatus
 from src.models.orm import Tender as TenderORM
 from src.models.orm import TenderItem as TenderItemORM
+from src.models.orm import TenderQualification
 from src.models.schemas import Tender, TenderItem
 from src.parsers.gaeb_parser import parse_gaeb
 from src.services.tender_dedup import tender_fingerprint
@@ -34,6 +35,9 @@ class StoredTender:
     source_filename: str | None = None
     source_path: Path | None = None
     source_object: str | None = None
+    document_access_status: str | None = None
+    qualification: Any = None
+    documents: tuple[Any, ...] = ()
 
 
 def _item_to_orm(item: TenderItem, tender_id: UUID) -> TenderItemORM:
@@ -201,17 +205,64 @@ class TenderRepository:
         *,
         owner: str | None = None,
         status: TenderStatus | None = None,
+        q: str | None = None,
+        recommendation: str | None = None,
+        min_score: int | None = None,
+        max_score: int | None = None,
+        hide_hard_blockers: bool = False,
+        sort_by: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[StoredTender]:
-        """List tenders newest-first without parsing their GAEB source."""
+        """List tenders with optional qualification filters."""
 
-        statement = select(TenderORM).options(selectinload(TenderORM.items))
+        statement = (
+            select(TenderORM)
+            .outerjoin(TenderQualification)
+            .options(
+                selectinload(TenderORM.items),
+                selectinload(TenderORM.documents),
+                selectinload(TenderORM.qualification),
+            )
+        )
         if owner is not None:
             statement = statement.where(TenderORM.owner == owner)
         if status is not None:
             statement = statement.where(TenderORM.status == status)
-        statement = statement.order_by(TenderORM.created_at.desc()).offset(offset).limit(limit)
+        if q is not None and q.strip():
+            pattern = f"%{q.strip()}%"
+            statement = statement.where(
+                or_(
+                    TenderORM.tender_number.ilike(pattern),
+                    TenderORM.title.ilike(pattern),
+                    TenderORM.client_name.ilike(pattern),
+                )
+            )
+        if recommendation == "unscored":
+            statement = statement.where(TenderQualification.id.is_(None))
+        elif recommendation is not None:
+            try:
+                verdict = QualificationVerdict(recommendation.upper())
+            except ValueError:
+                verdict = None
+            if verdict is not None:
+                statement = statement.where(TenderQualification.verdict == verdict)
+        if min_score is not None:
+            statement = statement.where(TenderQualification.fit_score >= min_score)
+        if max_score is not None:
+            statement = statement.where(TenderQualification.fit_score <= max_score)
+        if hide_hard_blockers:
+            statement = statement.where(
+                func.coalesce(func.jsonb_array_length(TenderQualification.hard_blockers), 0) == 0
+            )
+        if sort_by == "fit_score_desc":
+            statement = statement.order_by(
+                TenderQualification.fit_score.desc().nullslast(),
+                TenderORM.created_at.desc(),
+            )
+        else:
+            statement = statement.order_by(TenderORM.created_at.desc())
+        statement = statement.offset(offset).limit(limit)
         rows = (await self.session.execute(statement)).scalars().all()
         return [self._stored(row, load_document=False) for row in rows]
 
@@ -220,12 +271,43 @@ class TenderRepository:
         *,
         owner: str | None = None,
         status: TenderStatus | None = None,
+        q: str | None = None,
+        recommendation: str | None = None,
+        min_score: int | None = None,
+        max_score: int | None = None,
+        hide_hard_blockers: bool = False,
     ) -> int:
-        statement = select(func.count()).select_from(TenderORM)
+        statement = select(func.count()).select_from(TenderORM).outerjoin(TenderQualification)
         if owner is not None:
             statement = statement.where(TenderORM.owner == owner)
         if status is not None:
             statement = statement.where(TenderORM.status == status)
+        if q is not None and q.strip():
+            pattern = f"%{q.strip()}%"
+            statement = statement.where(
+                or_(
+                    TenderORM.tender_number.ilike(pattern),
+                    TenderORM.title.ilike(pattern),
+                    TenderORM.client_name.ilike(pattern),
+                )
+            )
+        if recommendation == "unscored":
+            statement = statement.where(TenderQualification.id.is_(None))
+        elif recommendation is not None:
+            try:
+                verdict = QualificationVerdict(recommendation.upper())
+            except ValueError:
+                verdict = None
+            if verdict is not None:
+                statement = statement.where(TenderQualification.verdict == verdict)
+        if min_score is not None:
+            statement = statement.where(TenderQualification.fit_score >= min_score)
+        if max_score is not None:
+            statement = statement.where(TenderQualification.fit_score <= max_score)
+        if hide_hard_blockers:
+            statement = statement.where(
+                func.coalesce(func.jsonb_array_length(TenderQualification.hard_blockers), 0) == 0
+            )
         return int((await self.session.execute(statement)).scalar_one())
 
     async def get_by_number(self, tender_number: str) -> StoredTender | None:
@@ -269,7 +351,21 @@ class TenderRepository:
             source_filename=source_filename,
             source_path=path,
             source_object=source_object,
+            document_access_status=(
+                orm.document_access_status.value
+                if getattr(orm, "document_access_status", None) is not None
+                else None
+            ),
+            qualification=getattr(orm, "qualification", None),
+            documents=tuple(getattr(orm, "documents", ()) or ()),
         )
+
+    async def set_document_access_status(self, tender_id: UUID, status: DocumentAccessStatus) -> None:
+        orm = await self.session.get(TenderORM, tender_id)
+        if orm is None:
+            return
+        orm.document_access_status = status
+        await self.session.commit()
 
     async def set_owner(
         self,

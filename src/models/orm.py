@@ -53,14 +53,21 @@ from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from src.models.enums import (
+    AnalysisMode,
     AuditEventType,
+    ClamAVStatus,
+    CompanyStage,
     Currency,
     CustomerOfferStatus,
+    DocumentAccessStatus,
+    DocumentExtractionStatus,
+    DocumentSource,
     GloveSize,
     InvoiceStatus,
     MaterialType,
     ProcurementProcedure,
     PurchaseOrderStatus,
+    QualificationVerdict,
     StandardizedColor,
     SupplierInvoiceStatus,
     SupplierQuoteStatus,
@@ -70,9 +77,19 @@ from src.models.enums import (
 )
 
 __all__ = [
+    "AnalysisMode",
     "AuditLog",
     "Base",
     "CatalogArticle",
+    "ClamAVStatus",
+    "CompanyProfile",
+    "CompanyStage",
+    "DocumentAccessStatus",
+    "DocumentExtractionStatus",
+    "DocumentSource",
+    "QualificationVerdict",
+    "TenderDocument",
+    "TenderQualification",
     "CreditNote",
     "CreditNoteNumberSequence",
     "CustomerOffer",
@@ -306,6 +323,27 @@ class Tender(Base, TimestampMixin):
     metadata_json: Mapped[dict[str, Any]] = mapped_column(
         "metadata", JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
     )
+    document_access_status: Mapped[DocumentAccessStatus] = mapped_column(
+        _enum(DocumentAccessStatus, "document_access_status"),
+        nullable=False,
+        default=DocumentAccessStatus.NOT_CHECKED,
+        server_default=text("'not_checked'"),
+    )
+
+    documents: Mapped[list[TenderDocument]] = relationship(
+        back_populates="tender",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="TenderDocument.created_at",
+        lazy="selectin",
+    )
+    qualification: Mapped[TenderQualification | None] = relationship(
+        back_populates="tender",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        uselist=False,
+        lazy="selectin",
+    )
 
     items: Mapped[list[TenderItem]] = relationship(
         back_populates="tender",
@@ -324,6 +362,7 @@ class Tender(Base, TimestampMixin):
         Index("ix_tenders_submission_deadline", "submission_deadline"),
         Index("ix_tenders_status", "status"),
         Index("ix_tenders_owner", "owner"),
+        Index("ix_tenders_document_access_status", "document_access_status"),
         UniqueConstraint("dedup_hash", name="uq_tenders_dedup_hash"),
     )
 
@@ -389,6 +428,181 @@ class TenderItem(Base, TimestampMixin):
         ),
         CheckConstraint("pack_size IS NULL OR pack_size > 0", name="pack_size_positive"),
         Index("ix_tender_items_position", "tender_id", "position_number"),
+    )
+
+
+class CompanyProfile(Base):
+    __tablename__ = "company_profiles"
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, default=uuid4, server_default=text("gen_random_uuid()")
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
+    company_stage: Mapped[CompanyStage] = mapped_column(
+        _enum(CompanyStage, "company_stage"),
+        nullable=False,
+        default=CompanyStage.STARTUP,
+        server_default=text("'startup'"),
+    )
+    years_in_operation: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    annual_revenue_eur: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    max_contract_value_eur: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    has_public_sector_references: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    reference_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    max_single_reference_eur: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    certifications: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, default=list, server_default=text("'{}'::text[]")
+    )
+    target_regions: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, default=list, server_default=text("'{}'::text[]")
+    )
+    core_product_categories: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, default=list, server_default=text("'{}'::text[]")
+    )
+    can_use_subcontractors_or_consortium: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    capability_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "company_stage IN ('startup', 'growing', 'established')",
+            name="company_stage_valid",
+        ),
+        CheckConstraint("years_in_operation >= 0", name="years_in_operation_non_negative"),
+        CheckConstraint("reference_count >= 0", name="reference_count_non_negative"),
+    )
+
+
+class TenderDocument(Base):
+    __tablename__ = "tender_documents"
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, default=uuid4, server_default=text("gen_random_uuid()")
+    )
+    tender_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("tenders.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    parent_document_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("tender_documents.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    filename: Mapped[str] = mapped_column(String(512), nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    minio_object_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    source: Mapped[DocumentSource] = mapped_column(
+        _enum(DocumentSource, "document_source"),
+        nullable=False,
+        default=DocumentSource.MANUAL_UPLOAD,
+        server_default=text("'manual_upload'"),
+    )
+    clamav_status: Mapped[ClamAVStatus] = mapped_column(
+        _enum(ClamAVStatus, "clamav_status"),
+        nullable=False,
+        default=ClamAVStatus.CLEAN,
+        server_default=text("'clean'"),
+    )
+    extraction_status: Mapped[DocumentExtractionStatus] = mapped_column(
+        _enum(DocumentExtractionStatus, "document_extraction_status"),
+        nullable=False,
+        default=DocumentExtractionStatus.PENDING,
+        server_default=text("'pending'"),
+    )
+    extracted_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    extraction_metadata: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    extraction_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    tender: Mapped[Tender] = relationship(back_populates="documents")
+
+    __table_args__ = (
+        CheckConstraint(
+            "source IN ('portal_auto', 'manual_upload', 'zip_extracted')",
+            name="source_valid",
+        ),
+        CheckConstraint(
+            "clamav_status IN ('clean', 'quarantined', 'skipped_dev')",
+            name="clamav_status_valid",
+        ),
+        CheckConstraint(
+            "extraction_status IN ('pending', 'extracted', 'unsupported', 'failed')",
+            name="extraction_status_valid",
+        ),
+        Index("ix_tender_documents_tender_created", "tender_id", "created_at"),
+    )
+
+
+class TenderQualification(Base):
+    __tablename__ = "tender_qualifications"
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, default=uuid4, server_default=text("gen_random_uuid()")
+    )
+    tender_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("tenders.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    profile_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    documents_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    fit_score: Mapped[int] = mapped_column(Integer, nullable=False)
+    verdict: Mapped[QualificationVerdict] = mapped_column(
+        _enum(QualificationVerdict, "qualification_verdict"), nullable=False
+    )
+    hard_blockers: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    soft_risks: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    strengths: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    extracted_requirements: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    matched_supplier_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    analysis_mode: Mapped[AnalysisMode] = mapped_column(
+        _enum(AnalysisMode, "qualification_analysis_mode"),
+        nullable=False,
+        default=AnalysisMode.HEURISTIC_FALLBACK,
+        server_default=text("'heuristic_fallback'"),
+    )
+    evaluated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    tender: Mapped[Tender] = relationship(back_populates="qualification")
+
+    __table_args__ = (
+        CheckConstraint("fit_score BETWEEN 1 AND 10", name="fit_score_range"),
+        CheckConstraint(
+            "verdict IN ('RECOMMENDED', 'CONSIDER', 'SKIP', 'NEEDS_DOCUMENTS')",
+            name="verdict_valid",
+        ),
+        CheckConstraint(
+            "analysis_mode IN ('deepseek_llm', 'heuristic_fallback')",
+            name="analysis_mode_valid",
+        ),
+        Index("ix_tender_qualifications_fit_score", "fit_score"),
+        Index("ix_tender_qualifications_verdict", "verdict"),
     )
 
 

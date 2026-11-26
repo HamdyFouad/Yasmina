@@ -145,6 +145,129 @@ export interface Tender {
   metadata: Record<string, unknown>
   created_at: string
   updated_at: string
+  document_access_status?: DocumentAccessStatus
+  document_count?: number
+  documents?: TenderDocumentRecord[]
+  qualification?: TenderQualification | null
+}
+
+export type CompanyStage = 'startup' | 'growing' | 'established'
+
+export type DocumentAccessStatus =
+  | 'not_checked'
+  | 'downloaded'
+  | 'portal_login_required'
+  | 'no_attachments'
+  | 'manual_uploaded'
+  | 'error'
+
+export type DocumentSource = 'portal_auto' | 'manual_upload' | 'zip_extracted'
+
+export type DocumentClamAVStatus = 'clean' | 'quarantined' | 'skipped_dev'
+
+export type DocumentExtractionStatus = 'pending' | 'extracted' | 'unsupported' | 'failed'
+
+export type QualificationVerdict = 'RECOMMENDED' | 'CONSIDER' | 'SKIP' | 'NEEDS_DOCUMENTS'
+
+export type QualificationAnalysisMode = 'deepseek_llm' | 'heuristic_fallback'
+
+export interface QualificationFinding {
+  code: string
+  label: string
+  detail: string
+  evidence: string | null
+  severity?: 'hard' | 'soft'
+}
+
+export interface TenderQualification {
+  id: string
+  tender_id: string
+  profile_version: number
+  documents_hash: string
+  fit_score: number
+  verdict: QualificationVerdict
+  hard_blockers: QualificationFinding[]
+  soft_risks: QualificationFinding[]
+  strengths: QualificationFinding[]
+  extracted_requirements: Record<string, unknown>
+  matched_supplier_count: number
+  summary: string
+  analysis_mode: QualificationAnalysisMode
+  evaluated_at: string
+}
+
+export interface TenderDocumentRecord {
+  id: string
+  tender_id: string
+  parent_document_id: string | null
+  filename: string
+  mime_type: string
+  byte_size: number
+  sha256: string
+  source: DocumentSource
+  clamav_status: DocumentClamAVStatus
+  extraction_status: DocumentExtractionStatus
+  extraction_metadata: Record<string, unknown>
+  extraction_error: string | null
+  has_extracted_text: boolean
+  created_at: string | null
+}
+
+export interface CompanyProfile {
+  id: string
+  version: number
+  company_stage: CompanyStage
+  years_in_operation: number
+  annual_revenue_eur: string | null
+  max_contract_value_eur: string | null
+  has_public_sector_references: boolean
+  reference_count: number
+  max_single_reference_eur: string | null
+  certifications: string[]
+  target_regions: string[]
+  core_product_categories: string[]
+  can_use_subcontractors_or_consortium: boolean
+  capability_notes: string | null
+  updated_at: string
+  updated_by: string | null
+}
+
+export interface CompanyProfileResponse {
+  profile: CompanyProfile
+  supplier_category_counts: Record<string, number>
+}
+
+export interface CompanyProfileUpdateResponse {
+  profile: CompanyProfile
+  invalidated_qualifications: boolean
+}
+
+export interface QualifyTenderResponse {
+  tender_id: string
+  created: boolean
+  qualification: TenderQualification
+}
+
+export interface QualifyBatchResponse {
+  evaluated: number
+  created: number
+  updated: number
+  skipped: number
+  errors: { tender_id: string; error: string }[]
+  results: {
+    tender_id: string
+    created: boolean
+    cached: boolean
+    qualification: TenderQualification
+  }[]
+}
+
+export interface UploadTenderDocumentsResponse {
+  tender_id: string
+  uploaded: TenderDocumentRecord[]
+  errors: { filename: string; error: string }[]
+  document_access_status: DocumentAccessStatus
+  documents: TenderDocumentRecord[]
 }
 
 export interface CustomerOfferLine {

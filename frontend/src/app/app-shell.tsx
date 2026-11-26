@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   ShoppingCart,
   Tags,
+  Target,
   Truck,
   Users,
   X,
@@ -62,6 +63,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: '/', label: 'Overview', icon: LayoutDashboard, end: true },
       { to: '/tenders', label: 'Tenders', icon: FileText, end: false },
+      { to: '/company-profile', label: 'Bid Fit Profile', icon: Target, end: false },
       { to: '/offers', label: 'Offers', icon: Tags, end: false },
       { to: '/procurement', label: 'Procurement', icon: ShoppingCart, end: false },
       { to: '/reporting', label: 'Reporting', icon: BarChart3, end: false },

@@ -165,15 +165,35 @@ the public health surface.
 - `/ops/notifications` is the live alert source for the header notification
   center: procurement exceptions, ClamAV quarantines, dead-letter/outbox failures
   and overdue invoices.
+- Tender bid qualification is profile-driven and deterministic at its core:
+  `GET/PUT /company-profile` read or version the single-tenant capability
+  profile, `POST /tenders/{id}/qualify` evaluates one tender,
+  `POST /tenders/qualify-batch` refreshes stale/unscored tenders, and
+  `POST /tenders/{id}/documents` accepts manual ZIP/PDF/XLSX/XLS/CSV/DOCX/GAEB
+  uploads. Every uploaded/downloaded file passes ClamAV before ZIP expansion or
+  parsing; archives reject traversal, symlinks, bombs and excessive nesting.
+  `GET /tenders` accepts `q` (tender number/title/client substring),
+  `recommendation` (recommended/consider/skip/needs_documents/unscored),
+  `min_score`, `max_score`, `hide_hard_blockers` and `sort_by=fit_score_desc`;
+  sales users remain owner-scoped. Gated portals are
+  marked `portal_login_required` and are never bypassed by the scraper.
+- Qualification emits a 1-10 fit score and one of RECOMMENDED/CONSIDER/SKIP/
+  NEEDS_DOCUMENTS. `Ausschlusskriterien` are hard blockers and cap the score at 4;
+  soft risks stay separate so the UI can filter for recommended bids without
+  hiding uncertainty. DeepSeek may add narrative/risks but cannot remove a hard
+  blocker or raise a capped score.
 
 **Authoritative code:** `src/api/security.py`, `src/api/deps.py`,
 `src/api/schemas.py`, `src/api/routes/*.py`, `src/repositories/procurement_repository.py`,
 `src/repositories/reporting_repository.py`, `src/repositories/audit_repository.py`,
 `src/services/procurement_service.py`, `src/services/audit_export.py`,
 `src/services/dunning.py`, `src/services/supplier_import.py`,
+`src/services/tender_qualification.py`, `src/services/tender_documents.py`,
+`src/repositories/tender_qualification_repository.py`,
 `frontend/src/lib/api-client.ts`,
 `frontend/src/lib/ops-api.ts`, `frontend/src/lib/procurement-api.ts`,
-`frontend/src/lib/reporting-api.ts`, `frontend/src/lib/audit-api.ts`.
+`frontend/src/lib/reporting-api.ts`, `frontend/src/lib/audit-api.ts`,
+`frontend/src/lib/tenders-api.ts`, `frontend/src/lib/company-profile-api.ts`.
 
 ---
 
@@ -206,6 +226,14 @@ quarantine state, retention jobs and object/artifact ownership.
   reset may delete master rows and dependent test quotes/POs, but never tenders,
   users, customers, worker runs or audit history; the cleanup is audited as
   `SYSTEM_MIGRATION`.
+- `company_profiles` is single-tenant and versioned; every save increments
+  `version` and updates `updated_by`. `tender_qualifications` is one row per tender
+  with a `documents_hash`/`profile_version` freshness key, 1-10 score check,
+  verdict/analysis-mode checks and JSONB findings. `tender_documents` stores the
+  ClamAV verdict, extraction status/text, SHA-256, MinIO key and ZIP parent link;
+  deleting a tender cascades its documents and qualification. `tenders.
+  document_access_status` distinguishes downloaded, manual, no-attachment,
+  login-gated and error states without ever bypassing portal authentication.
 
 **Authoritative code:** `src/models/orm.py`, `alembic/versions/*`,
 `src/services/audit_service.py`, `src/repositories/invoice_event_repository.py`,

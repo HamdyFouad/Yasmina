@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -39,6 +40,8 @@ from src.api.metrics import observe_workflow
 from src.api.schemas import (
     MatchPayload,
     PricePayload,
+    QualifyBatchPayload,
+    QualifyTenderPayload,
     TenderOwnerPayload,
     WorkflowPayload,
     parse_customer_offer,
@@ -54,10 +57,14 @@ from src.integrations.minio_client import (
 )
 from src.models.enums import (
     AuditEventType,
+    ClamAVStatus,
+    DocumentAccessStatus,
+    DocumentSource,
     ProcurementProcedure,
     TenderSourceFormat,
     TenderStatus,
 )
+from src.models.orm import TenderDocument
 from src.models.schemas import CustomerOffer, Tender
 from src.parsers.gaeb_parser import GaebParseError, parse_gaeb
 from src.parsers.pdf_parser import PdfParseError, PdfParserUnavailable, parse_pdf
@@ -70,6 +77,10 @@ from src.repositories.supplier_quote_repository import (
     SupplierQuoteRepository,
     SupplierQuoteRepositoryError,
 )
+from src.repositories.tender_qualification_repository import (
+    document_dict,
+    qualification_dict,
+)
 from src.repositories.tender_repository import (
     StoredTender,
     TenderRepository,
@@ -78,7 +89,19 @@ from src.repositories.tender_repository import (
 from src.repositories.user_repository import UserRepository
 from src.services.audit_service import AuditService, AuditServiceError
 from src.services.matching_service import HybridMatchingService, MatchingError, MatchResult
-from src.services.tender_documents import TenderDocumentError, load_tender_document
+from src.services.tender_documents import (
+    DocumentIngestionError,
+    DocumentIngestor,
+    DocumentRejectedError,
+    TenderDocumentError,
+    detect_mime_type,
+    extract_document_text,
+    load_tender_document,
+)
+from src.services.tender_qualification import (
+    QualificationError,
+    TenderQualificationService,
+)
 
 __all__ = ["router"]
 
@@ -95,6 +118,16 @@ def _match_payload(result: MatchResult) -> dict[str, Any]:
         "matched_attributes": list(result.matched_attributes),
         "reasons": list(result.reasons),
     }
+
+
+def _stored_payload(stored: StoredTender, *, include_documents: bool = False) -> dict[str, Any]:
+    payload = stored.tender.model_dump(mode="json")
+    payload["document_access_status"] = stored.document_access_status
+    payload["qualification"] = qualification_dict(stored.qualification)
+    payload["document_count"] = len(stored.documents)
+    if include_documents:
+        payload["documents"] = [document_dict(row) for row in stored.documents]
+    return payload
 
 
 def _tender_or_404(tender_id: UUID, stored: StoredTender | None) -> StoredTender:
@@ -169,6 +202,15 @@ async def list_tenders(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     tender_status: TenderStatus | None = Query(default=None, alias="status"),
+    q: str | None = Query(default=None, min_length=1, max_length=200),
+    recommendation: str | None = Query(
+        default=None,
+        pattern="^(recommended|consider|skip|needs_documents|unscored)$",
+    ),
+    min_score: int | None = Query(default=None, ge=1, le=10),
+    max_score: int | None = Query(default=None, ge=1, le=10),
+    hide_hard_blockers: bool = Query(default=False),
+    sort_by: str | None = Query(default=None, pattern="^(fit_score_desc|newest)$"),
     repository: TenderRepository = Depends(get_tender_repository),
     principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
 ) -> dict[str, Any]:
@@ -178,16 +220,59 @@ async def list_tenders(
     tenders = await repository.list_tenders(
         owner=owner,
         status=tender_status,
+        q=q,
+        recommendation=recommendation,
+        min_score=min_score,
+        max_score=max_score,
+        hide_hard_blockers=hide_hard_blockers,
+        sort_by=sort_by,
         limit=limit,
         offset=offset,
     )
-    total = await repository.count(owner=owner, status=tender_status)
+    total = await repository.count(
+        owner=owner,
+        status=tender_status,
+        q=q,
+        recommendation=recommendation,
+        min_score=min_score,
+        max_score=max_score,
+        hide_hard_blockers=hide_hard_blockers,
+    )
     return {
-        "tenders": [stored.tender.model_dump(mode="json") for stored in tenders],
+        "tenders": [_stored_payload(stored) for stored in tenders],
         "count": total,
         "limit": limit,
         "offset": offset,
     }
+
+
+@router.post("/qualify-batch")
+async def qualify_tenders_batch(
+    payload: QualifyBatchPayload,
+    settings: Settings = Depends(get_app_settings),
+    session: AsyncSession = Depends(get_session),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(Role.ADMIN)),
+) -> dict[str, Any]:
+    """Re-evaluate every stale/unscored tender (admin only).
+
+    Called after a company-profile version bump. Per-tender errors are returned
+    instead of aborting the whole batch.
+    """
+
+    service = TenderQualificationService(
+        session,
+        settings,
+        audit=audit,
+    )
+    result = await service.evaluate_batch(
+        actor=principal.sub,
+        tender_ids=payload.tender_ids,
+        force=payload.force,
+        use_llm=payload.use_llm,
+        limit=settings.qualification_batch_limit,
+    )
+    return result
 
 
 @router.get("/{tender_id}")
@@ -196,17 +281,134 @@ async def get_tender(
     repository: TenderRepository = Depends(get_tender_repository),
     principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
 ) -> dict[str, Any]:
-    """Return one tender with its normalized positions."""
+    """Return one tender with its positions, documents and qualification."""
 
     stored = _tender_or_404(tender_id, await repository.get(tender_id))
     _ensure_tender_access(stored.tender, principal)
     return {
-        "tender": stored.tender.model_dump(mode="json"),
+        "tender": _stored_payload(stored, include_documents=True),
         "document": {
             "filename": stored.source_filename,
             "available": bool(stored.source_object),
         },
     }
+
+
+@router.post("/{tender_id}/qualify")
+async def qualify_tender(
+    tender_id: UUID,
+    payload: QualifyTenderPayload,
+    settings: Settings = Depends(get_app_settings),
+    session: AsyncSession = Depends(get_session),
+    repository: TenderRepository = Depends(get_tender_repository),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.ADMIN)),
+) -> dict[str, Any]:
+    """Evaluate one tender against the current capability profile."""
+
+    stored = _tender_or_404(tender_id, await repository.get(tender_id))
+    _ensure_tender_access(stored.tender, principal)
+    service = TenderQualificationService(session, settings, audit=audit)
+    try:
+        result = await service.evaluate(
+            tender_id,
+            actor=principal.sub,
+            force=payload.force,
+            use_llm=payload.use_llm,
+        )
+    except QualificationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except AuditServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"audit log unavailable: {exc}",
+        ) from exc
+    return {
+        "tender_id": str(tender_id),
+        "created": result.created,
+        "qualification": qualification_dict(result.qualification),
+    }
+
+
+@router.post("/{tender_id}/documents", status_code=status.HTTP_201_CREATED)
+async def upload_tender_documents(
+    tender_id: UUID,
+    files: list[UploadFile] = File(...),
+    settings: Settings = Depends(get_app_settings),
+    session: AsyncSession = Depends(get_session),
+    repository: TenderRepository = Depends(get_tender_repository),
+    scanner: ClamAVScanner = Depends(get_clamav_scanner),
+    storage: MinioObjectStorage = Depends(get_object_storage),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.ADMIN)),
+) -> dict[str, Any]:
+    """Upload and parse manual tender documents (ZIP/PDF/Excel/Word/GAEB).
+
+    Every file is ClamAV-scanned before extraction. A ZIP is expanded with the
+    traversal/size/depth safety policy; partial failures are reported per file.
+    """
+
+    stored = _tender_or_404(tender_id, await repository.get(tender_id))
+    _ensure_tender_access(stored.tender, principal)
+    if not files:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="no files supplied")
+    if len(files) > 20:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="at most 20 files may be uploaded at once",
+        )
+    ingestor = DocumentIngestor(session, storage, scanner, settings)
+    uploaded: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
+    for upload in files:
+        filename = upload.filename or "document"
+        try:
+            data = await upload.read()
+        except Exception as exc:
+            errors.append({"filename": filename, "error": f"cannot read upload: {exc}"})
+            continue
+        if not data:
+            errors.append({"filename": filename, "error": "empty upload"})
+            continue
+        if len(data) > settings.document_max_download_mb * 1024 * 1024:
+            errors.append(
+                {
+                    "filename": filename,
+                    "error": f"file exceeds {settings.document_max_download_mb} MB",
+                }
+            )
+            continue
+        try:
+            rows = await ingestor.ingest(
+                tender_id=tender_id,
+                filename=filename,
+                data=data,
+                source=DocumentSource.MANUAL_UPLOAD,
+            )
+        except DocumentRejectedError as exc:
+            errors.append({"filename": filename, "error": str(exc)})
+            continue
+        except DocumentIngestionError as exc:
+            errors.append({"filename": filename, "error": str(exc)})
+            continue
+        uploaded.extend(document_dict(row) for row in rows)
+
+    refreshed = _tender_or_404(tender_id, await repository.get(tender_id))
+    response = {
+        "tender_id": str(tender_id),
+        "uploaded": uploaded,
+        "errors": errors,
+        "document_access_status": refreshed.document_access_status,
+        "documents": [document_dict(row) for row in refreshed.documents],
+    }
+    if not uploaded and errors:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=response,
+        )
+    return response
 
 
 @router.patch("/{tender_id}/owner")
@@ -311,6 +513,7 @@ async def download_tender_document(
 async def upload_tender(
     file: UploadFile = File(...),
     settings: Settings = Depends(get_app_settings),
+    session: AsyncSession = Depends(get_session),
     repository: TenderRepository = Depends(get_tender_repository),
     scanner: ClamAVScanner = Depends(get_clamav_scanner),
     storage: MinioObjectStorage = Depends(get_object_storage),
@@ -319,7 +522,7 @@ async def upload_tender(
 ) -> dict[str, Any]:
     """Scan, store in MinIO, parse and persist a GAEB/PDF tender."""
 
-    filename = file.filename or "upload"
+    filename = Path(file.filename or "upload").name or "upload"
     suffix = Path(filename).suffix.lower()
     if suffix not in {".x83", ".d83", ".pdf"}:
         raise HTTPException(
@@ -413,6 +616,38 @@ async def upload_tender(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
         ) from exc
+
+    # Keep the source upload in the P10 document registry too, so qualification
+    # can read eligibility text without re-downloading or re-scanning the file.
+    try:
+        extraction = await run_in_threadpool(
+            extract_document_text,
+            filename,
+            data,
+            text_limit=settings.document_text_limit,
+        )
+        session.add(
+            TenderDocument(
+                tender_id=stored.tender.id,
+                filename=filename,
+                mime_type=detect_mime_type(filename),
+                byte_size=len(data),
+                sha256=hashlib.sha256(data).hexdigest(),
+                minio_object_key=object_name,
+                source=DocumentSource.MANUAL_UPLOAD,
+                clamav_status=ClamAVStatus.CLEAN,
+                extraction_status=extraction.status,
+                extracted_text=extraction.text,
+                extraction_metadata=extraction.metadata,
+                extraction_error=extraction.error,
+            )
+        )
+        await session.commit()
+        await repository.set_document_access_status(stored.tender.id, DocumentAccessStatus.MANUAL_UPLOADED)
+    except Exception as exc:  # the tender itself is already persisted
+        await session.rollback()
+        warnings.append(f"source document registry failed: {exc}")
+
     return {
         "tender_id": str(stored.tender.id),
         "tender": stored.tender.model_dump(mode="json"),

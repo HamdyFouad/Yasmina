@@ -139,6 +139,15 @@ class Settings(BaseSettings):
     deepseek_chat_model: str = "deepseek-chat"
     deepseek_reasoner_model: str = "deepseek-reasoner"
     deepseek_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    qualification_auto_enabled: bool = True
+    qualification_auto_evaluate: bool = True
+    qualification_batch_limit: int = Field(default=100, ge=1, le=1000)
+    qualification_context_chars: int = Field(default=60000, ge=5000, le=500000)
+    document_max_download_mb: int = Field(default=50, ge=1, le=500)
+    document_max_uncompressed_mb: int = Field(default=100, ge=1, le=1000)
+    document_max_files: int = Field(default=100, ge=1, le=1000)
+    document_max_zip_depth: int = Field(default=2, ge=1, le=5)
+    document_text_limit: int = Field(default=200000, ge=1000, le=2_000_000)
     embedding_model: str = "BAAI/bge-m3"
     embedding_dimensions: int = Field(default=1024, ge=1, le=8192)
     embedding_base_url: str | None = None

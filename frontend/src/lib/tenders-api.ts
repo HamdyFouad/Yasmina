@@ -1,18 +1,31 @@
 import { api } from '@/lib/api-client'
 import { filenameFromDisposition, saveBlob } from '@/lib/download'
 import type {
+  QualifyBatchResponse,
+  QualifyTenderResponse,
+  QualificationVerdict,
   TenderDetailResponse,
   TenderListResponse,
   TenderOwnerResponse,
   TenderStatus,
+  UploadTenderDocumentsResponse,
   UploadTenderResponse,
 } from '@/types/domain'
+
+export type TenderRecommendation = Lowercase<QualificationVerdict> | 'unscored'
+export type TenderSort = 'newest' | 'fit_score_desc'
 
 export async function fetchTenders(
   params: {
     limit?: number
     offset?: number
     status?: TenderStatus
+    q?: string
+    recommendation?: TenderRecommendation
+    minScore?: number
+    maxScore?: number
+    hideHardBlockers?: boolean
+    sortBy?: TenderSort
   } = {},
 ): Promise<TenderListResponse> {
   const response = await api.get<TenderListResponse>('/tenders', {
@@ -20,6 +33,14 @@ export async function fetchTenders(
       ...(params.limit !== undefined ? { limit: params.limit } : {}),
       ...(params.offset !== undefined ? { offset: params.offset } : {}),
       ...(params.status !== undefined ? { status: params.status } : {}),
+      ...(params.q !== undefined ? { q: params.q } : {}),
+      ...(params.recommendation !== undefined ? { recommendation: params.recommendation } : {}),
+      ...(params.minScore !== undefined ? { min_score: params.minScore } : {}),
+      ...(params.maxScore !== undefined ? { max_score: params.maxScore } : {}),
+      ...(params.hideHardBlockers !== undefined
+        ? { hide_hard_blockers: params.hideHardBlockers }
+        : {}),
+      ...(params.sortBy !== undefined ? { sort_by: params.sortBy } : {}),
     },
   })
   return response.data
@@ -71,5 +92,43 @@ export async function assignTenderOwner(
   const response = await api.patch<TenderOwnerResponse>(`/tenders/${tenderId}/owner`, {
     owner,
   })
+  return response.data
+}
+
+export async function qualifyTender(
+  tenderId: string,
+  options: { force?: boolean; useLlm?: boolean | null } = {},
+): Promise<QualifyTenderResponse> {
+  const response = await api.post<QualifyTenderResponse>(`/tenders/${tenderId}/qualify`, {
+    force: options.force ?? false,
+    use_llm: options.useLlm ?? null,
+  })
+  return response.data
+}
+
+export async function qualifyTenderBatch(
+  options: { force?: boolean; useLlm?: boolean | null; tenderIds?: string[] } = {},
+): Promise<QualifyBatchResponse> {
+  const response = await api.post<QualifyBatchResponse>('/tenders/qualify-batch', {
+    force: options.force ?? false,
+    use_llm: options.useLlm ?? null,
+    ...(options.tenderIds !== undefined ? { tender_ids: options.tenderIds } : {}),
+  })
+  return response.data
+}
+
+export async function uploadTenderDocuments(
+  tenderId: string,
+  files: File[],
+): Promise<UploadTenderDocumentsResponse> {
+  const form = new FormData()
+  for (const file of files) {
+    form.append('files', file)
+  }
+  const response = await api.post<UploadTenderDocumentsResponse>(
+    `/tenders/${tenderId}/documents`,
+    form,
+    { headers: { 'Content-Type': 'multipart/form-data' } },
+  )
   return response.data
 }

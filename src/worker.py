@@ -49,6 +49,8 @@ from src.services.dunning import run_dunning_once
 from src.services.ingestion_processor import TenderIngestionProcessor
 from src.services.invoice_overdue import mark_overdue_once
 from src.services.quotation_sync import process_quotation_sync_jobs_once
+from src.services.tender_documents import DocumentIngestor
+from src.services.tender_qualification import TenderQualificationService
 from src.services.worker_lock import (
     DatabasePortalLock,
     DomainLocker,
@@ -738,6 +740,16 @@ async def process_jobs_once(
                     timeout=settings.clamav_timeout_seconds,
                 ),
                 audit=AuditService(session),
+                document_ingestor=DocumentIngestor(
+                    session,
+                    storage,
+                    ClamAVScanner(
+                        settings.clamav_host,
+                        settings.clamav_port,
+                        timeout=settings.clamav_timeout_seconds,
+                    ),
+                    settings,
+                ),
             )
             processed = 0
             errors = 0
@@ -788,6 +800,22 @@ async def process_jobs_once(
                     if status == "rejected":
                         errors += 1
                         hard_failures += 1
+                    elif status == "completed" and settings.qualification_auto_evaluate:
+                        try:
+                            await TenderQualificationService(
+                                session,
+                                settings,
+                                audit=AuditService(session),
+                            ).evaluate(
+                                job.tender_id,
+                                actor="ingestion_processor",
+                                force=True,
+                            )
+                        except Exception:  # qualification must not fail ingestion
+                            logger.exception(
+                                "automatic tender qualification failed tender=%s",
+                                job.tender_id,
+                            )
                     summaries.append(
                         {
                             "job_id": str(job.id),
