@@ -109,6 +109,7 @@ from src.services.tender_qualification import (
     QualificationError,
     TenderQualificationService,
 )
+from src.services.tender_timeline import MILESTONE_FIELDS, timeline_from_documents
 
 __all__ = ["router"]
 
@@ -129,7 +130,12 @@ def _match_payload(result: MatchResult) -> dict[str, Any]:
 
 def _stored_payload(stored: StoredTender, *, include_documents: bool = False) -> dict[str, Any]:
     payload = stored.tender.model_dump(mode="json")
-    payload["portal_url"] = stored.tender.source_reference
+    portal_url = stored.tender.source_reference
+    if not portal_url or not portal_url.startswith(("http://", "https://")):
+        candidate = (stored.tender.metadata or {}).get("detail_url")
+        if isinstance(candidate, str) and candidate.startswith(("http://", "https://")):
+            portal_url = candidate
+    payload["portal_url"] = portal_url
     payload["source_url"] = stored.tender.source_reference
     payload["document_access_status"] = stored.document_access_status
     payload["qualification"] = qualification_dict(stored.qualification)
@@ -405,6 +411,7 @@ async def upload_tender_documents(
         )
     ingestor = DocumentIngestor(session, storage, scanner, settings)
     uploaded: list[dict[str, Any]] = []
+    uploaded_rows: list[TenderDocument] = []
     errors: list[dict[str, str]] = []
     for upload in files:
         filename = upload.filename or "document"
@@ -438,8 +445,19 @@ async def upload_tender_documents(
             errors.append({"filename": filename, "error": str(exc)})
             continue
         uploaded.extend(document_dict(row) for row in rows)
+        uploaded_rows.extend(rows)
 
     refreshed = _tender_or_404(tender_id, await repository.get(tender_id))
+    if uploaded_rows:
+        existing_timeline = {field: getattr(refreshed.tender, field) for field in MILESTONE_FIELDS}
+        timeline = timeline_from_documents(
+            existing_timeline,
+            (row.extracted_text for row in uploaded_rows),
+            publication_date=refreshed.tender.publication_date,
+        )
+        if any(timeline[field] != existing_timeline[field] for field in MILESTONE_FIELDS):
+            await repository.update_tender_fields(tender_id, timeline)
+            refreshed = _tender_or_404(tender_id, await repository.get(tender_id))
     response = {
         "tender_id": str(tender_id),
         "uploaded": uploaded,

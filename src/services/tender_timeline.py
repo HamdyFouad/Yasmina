@@ -8,6 +8,7 @@ present.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from datetime import UTC, date, datetime, time
 from zoneinfo import ZoneInfo
 
@@ -15,6 +16,7 @@ __all__ = [
     "MILESTONE_FIELDS",
     "extract_milestones_from_text",
     "merge_missing_milestones",
+    "timeline_from_documents",
 ]
 
 MILESTONE_FIELDS = (
@@ -259,3 +261,28 @@ def merge_missing_milestones(
         if merged.get(field_name) is None and field_name in extracted:
             merged[field_name] = extracted[field_name].astimezone(UTC)
     return merged
+
+
+def timeline_from_documents(
+    existing: dict[str, datetime | None],
+    texts: Iterable[str | None],
+    *,
+    publication_date: date | None = None,
+) -> dict[str, datetime | None]:
+    """Fill missing milestones from extracted document text.
+
+    Existing portal values always win. When no publication timestamp was found,
+    fall back to the publication date at local midnight in ``Europe/Berlin``.
+    """
+
+    timeline = dict(existing)
+    for text in texts:
+        if text:
+            timeline = merge_missing_milestones(timeline, extract_milestones_from_text(text))
+    if timeline.get("published_at") is None and publication_date is not None:
+        timeline["published_at"] = datetime.combine(
+            publication_date,
+            time.min,
+            tzinfo=_local_zone(),
+        ).astimezone(UTC)
+    return timeline

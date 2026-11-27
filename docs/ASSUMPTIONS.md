@@ -1593,7 +1593,8 @@ zeros persist; it is not the default pass criterion.
   parsed in `Europe/Berlin`; ambiguous or relative phrases are ignored rather
   than fabricated. `published_at` is a timestamp derived from the publication
   date at local midnight; existing non-null milestones are never overwritten,
-  and an on-demand fetch only fills blanks (`merge_missing_milestones`).
+  and both portal fetch and manual document upload only fill blanks
+  (`merge_missing_milestones`/`timeline_from_documents`).
 - **The specified dates are distinct milestones.** `publication_date`/
   `published_at`, `submission_deadline`, `questions_deadline_at`,
   `bid_opening_at`, `contract_start_at` and `contract_end_at` are separate

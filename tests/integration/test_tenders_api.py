@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 from zipfile import ZipFile
@@ -12,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from src.api.deps import (
     get_audit_service,
+    get_clamav_scanner,
     get_object_storage,
     get_session,
     get_tender_repository,
@@ -47,6 +50,26 @@ class FakeSession:
     async def get(self, model: Any, key: Any) -> None:
         return None
 
+    async def execute(self, statement: Any, *args: Any, **kwargs: Any) -> Any:
+        return SimpleNamespace(scalars=lambda: SimpleNamespace(first=lambda: None))
+
+    def add(self, row: Any) -> None:
+        return None
+
+    async def flush(self) -> None:
+        return None
+
+    async def commit(self) -> None:
+        return None
+
+    async def refresh(self, row: Any) -> None:
+        return None
+
+
+class FakeScanner:
+    async def scan_bytes(self, data: bytes) -> Any:
+        return SimpleNamespace(clean=True, signature=None)
+
 
 class FakeTenderRepository:
     def __init__(self, stored: StoredTender) -> None:
@@ -63,6 +86,15 @@ class FakeTenderRepository:
     async def count(self, **kwargs: Any) -> int:
         return 1
 
+    async def update_tender_fields(self, tender_id: UUID, values: dict[str, Any]) -> StoredTender:
+        self.stored = replace(
+            self.stored,
+            tender=self.stored.tender.model_copy(
+                update={key: value for key, value in values.items() if hasattr(self.stored.tender, key)}
+            ),
+        )
+        return self.stored
+
 
 class FakeStorage:
     def __init__(self, *, present: bool = True, data: bytes = b"%PDF-1.7 fake") -> None:
@@ -76,6 +108,10 @@ class FakeStorage:
     async def get_bytes(self, object_name: str) -> bytes:
         self.requested.append(object_name)
         return self.data
+
+    async def put_bytes(self, object_name: str, data: bytes, content_type: str) -> str:
+        self.requested.append(object_name)
+        return object_name
 
 
 class FakeAudit:
@@ -151,6 +187,7 @@ def make_client(
     app.dependency_overrides[get_tender_repository] = lambda: repository
     app.dependency_overrides[get_object_storage] = lambda: storage
     app.dependency_overrides[get_audit_service] = lambda: FakeAudit()
+    app.dependency_overrides[get_clamav_scanner] = lambda: FakeScanner()
     return TestClient(app), repository, storage, settings
 
 
@@ -224,6 +261,91 @@ def test_tender_detail_exposes_portal_timeline_and_grouped_documents() -> None:
         "announcement",
         "further_documents",
     }
+
+
+def test_detail_falls_back_to_metadata_detail_url_for_portal_link() -> None:
+    tender_id = uuid4()
+    tender = make_tender().model_copy(
+        update={
+            "id": tender_id,
+            "source_reference": "jaggaer-42",
+            "metadata": {"detail_url": "https://portal.example/notice/42"},
+        }
+    )
+    client, _, _, settings = make_client()
+    client.app.dependency_overrides[get_tender_repository] = lambda: FakeTenderRepository(
+        StoredTender(tender=tender)
+    )
+    headers = auth(settings, "admin-user", [Role.ADMIN])
+    with client:
+        response = client.get(f"/api/v1/tenders/{tender_id}", headers=headers)
+    assert response.status_code == 200, response.text
+    payload = response.json()["tender"]
+    assert payload["portal_url"] == "https://portal.example/notice/42"
+    assert payload["source_url"] == "jaggaer-42"
+
+
+def test_manual_upload_fills_missing_timeline_from_extracted_text() -> None:
+    client, repository, _, settings = make_client()
+    headers = auth(settings, "admin-user", [Role.ADMIN])
+    with client:
+        response = client.post(
+            f"/api/v1/tenders/{repository.stored.tender.id}/documents",
+            headers=headers,
+            files=[
+                (
+                    "files",
+                    (
+                        "hinweise.csv",
+                        b"Frist fuer Bieterfragen: 18.03.2026 um 12:00 Uhr\n",
+                        "text/csv",
+                    ),
+                )
+            ],
+        )
+    assert response.status_code == 201, response.text
+    assert response.json()["uploaded"][0]["document_group"] == "further_documents"
+    assert repository.stored.tender.questions_deadline_at is not None
+
+
+def test_fetch_endpoint_returns_harvest_counts(monkeypatch: Any) -> None:
+    class FakeFetcher:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def fetch(self, tender_id: UUID, *, actor: str) -> Any:
+            return SimpleNamespace(
+                documents_url="https://portal.example/42/documents",
+                documents_fetched=2,
+                documents_skipped=1,
+                login_required=False,
+                milestones_filled=3,
+                errors=[],
+            )
+
+    class FakeQualificationService:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def evaluate(self, tender_id: UUID, *, actor: str, force: bool) -> Any:
+            return SimpleNamespace(qualification=None)
+
+    monkeypatch.setattr("src.api.routes.tenders.PortalDocumentFetcher", FakeFetcher)
+    monkeypatch.setattr("src.api.routes.tenders.TenderQualificationService", FakeQualificationService)
+    client, repository, _, settings = make_client()
+    headers = auth(settings, "admin-user", [Role.ADMIN])
+    with client:
+        response = client.post(
+            f"/api/v1/tenders/{repository.stored.tender.id}/documents/fetch",
+            headers=headers,
+        )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["documents_url"] == "https://portal.example/42/documents"
+    assert payload["documents_fetched"] == 2
+    assert payload["documents_skipped"] == 1
+    assert payload["milestones_filled"] == 3
+    assert payload["qualification"] is None
 
 
 def test_single_document_download_rejects_quarantined_files() -> None:

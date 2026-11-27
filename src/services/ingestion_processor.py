@@ -11,7 +11,7 @@ from src.agents.nodes import enrich_specs
 from src.agents.state import AgentContext
 from src.config import Settings
 from src.integrations.clamav_client import ClamAVError, ClamAVScanner
-from src.models.enums import AuditEventType, DocumentAccessStatus, DocumentSource
+from src.models.enums import AuditEventType, DocumentAccessStatus, DocumentGroup, DocumentSource
 from src.models.schemas import Tender, TenderItem
 from src.parsers.gaeb_parser import GaebParseResult, parse_gaeb
 from src.parsers.pdf_parser import parse_pdf
@@ -28,6 +28,7 @@ from src.services.tender_documents import (
     DocumentIngestor,
     DocumentRejectedError,
 )
+from src.services.tender_timeline import MILESTONE_FIELDS, timeline_from_documents
 from src.services.unit_converter import UnitConverter
 
 __all__ = ["IngestionProcessingError", "SecurityRejectedError", "TenderIngestionProcessor"]
@@ -51,6 +52,8 @@ class _AttachmentSpec:
     filename: str
     content_type: str
     kind: str
+    document_group: str = DocumentGroup.FURTHER_DOCUMENTS.value
+    relative_path: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,7 +118,23 @@ class TenderIngestionProcessor:
                 )
             if kind != "document" and Path(filename).suffix.casefold() not in SUPPORTED_SUFFIXES:
                 continue
-            specs.append(_AttachmentSpec(object_name, filename, content_type, kind))
+            document_group = str(item.get("document_group") or "further_documents")
+            if document_group not in {
+                DocumentGroup.ANNOUNCEMENT.value,
+                DocumentGroup.FURTHER_DOCUMENTS.value,
+            }:
+                document_group = DocumentGroup.FURTHER_DOCUMENTS.value
+            relative_path = str(item.get("relative_path") or "").strip() or None
+            specs.append(
+                _AttachmentSpec(
+                    object_name,
+                    filename,
+                    content_type,
+                    kind,
+                    document_group=document_group,
+                    relative_path=relative_path,
+                )
+            )
         return specs
 
     @staticmethod
@@ -308,6 +327,7 @@ class TenderIngestionProcessor:
                 await set_access(job.tender_id, DocumentAccessStatus.ERROR)
 
         document_count = 0
+        timeline_rows: list[Any] = []
         if self.document_ingestor is not None:
             for attachment in scanned:
                 try:
@@ -316,6 +336,8 @@ class TenderIngestionProcessor:
                         filename=attachment.spec.filename,
                         data=attachment.data,
                         source=DocumentSource.PORTAL_AUTO,
+                        document_group=DocumentGroup(attachment.spec.document_group),
+                        relative_path=attachment.spec.relative_path,
                         scan=attachment.scan,
                     )
                 except DocumentRejectedError:
@@ -324,6 +346,17 @@ class TenderIngestionProcessor:
                     warnings.append(f"{attachment.spec.filename}: document extraction failed: {exc}")
                     continue
                 document_count += len(rows)
+                timeline_rows.extend(rows)
+
+        if timeline_rows:
+            existing_timeline = {field: getattr(stored.tender, field) for field in MILESTONE_FIELDS}
+            timeline = timeline_from_documents(
+                existing_timeline,
+                (row.extracted_text for row in timeline_rows),
+                publication_date=stored.tender.publication_date,
+            )
+            if any(timeline[field] != existing_timeline[field] for field in MILESTONE_FIELDS):
+                await self.repository.update_tender_fields(job.tender_id, timeline)
 
         items, warnings = await self._parse_attachments(stored.tender, job, scanned, warnings)
         if not items and job.attachments and document_count == 0:

@@ -9,9 +9,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,8 +36,8 @@ from src.services.portal_documents import (
 )
 from src.services.tender_documents import DocumentIngestor
 from src.services.tender_timeline import (
-    extract_milestones_from_text,
     merge_missing_milestones,
+    timeline_from_documents,
 )
 
 __all__ = ["PortalDocumentFetcher", "PortalFetchResult"]
@@ -275,16 +274,11 @@ class PortalDocumentFetcher:
                 if row.extracted_text:
                     text_chunks.append(row.extracted_text)
 
-        for text in text_chunks:
-            extracted = extract_milestones_from_text(text)
-            timeline = merge_missing_milestones(timeline, extracted)
-
-        if timeline["published_at"] is None and stored.tender.publication_date is not None:
-            timeline["published_at"] = datetime.combine(
-                stored.tender.publication_date,
-                datetime.min.time(),
-                tzinfo=ZoneInfo("Europe/Berlin"),
-            ).astimezone(UTC)
+        timeline = timeline_from_documents(
+            timeline,
+            text_chunks,
+            publication_date=stored.tender.publication_date,
+        )
 
         if login_required:
             access_status = DocumentAccessStatus.PORTAL_LOGIN_REQUIRED

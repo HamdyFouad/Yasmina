@@ -251,7 +251,8 @@ quarantine state, retention jobs and object/artifact ownership.
   `bid_opening_at`, `contract_start_at` and `contract_end_at` back the Important
   Links card and the six-milestone timeline. The next milestone is the earliest
   timestamp after `now()` in `Europe/Berlin`; missing dates render as
-  `Not specified`. Timeline extraction is deterministic and never guesses.
+  `Not specified`. Timeline extraction is deterministic, runs after portal
+  fetches and manual document uploads, and never guesses.
 - Document discovery is a bounded two-hop HTTP fetch from the tender's public
   source URL (detail page → documents page → attachments). Robots rules, login
   walls, CAPTCHAs and non-HTTP references stop discovery; they never trigger

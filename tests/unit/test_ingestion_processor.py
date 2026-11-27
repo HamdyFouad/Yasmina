@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -152,6 +153,34 @@ def make_item() -> TenderItem:
         quantity=Decimal("10.0000"),
         unit=UnitOfMeasure.KARTON,
     )
+
+
+def test_attachment_specs_preserve_document_group_and_relative_path() -> None:
+    job = replace(
+        make_job(uuid4()),
+        attachments=(
+            {
+                "object_name": "scrapers/test/attachments/notice.pdf",
+                "filename": "Bekanntmachung.pdf",
+                "content_type": "application/pdf",
+                "kind": "pdf",
+                "document_group": "announcement",
+                "relative_path": "announcement/Bekanntmachung.pdf",
+            },
+            {
+                "object_name": "scrapers/test/attachments/spec.pdf",
+                "filename": "Leistungsverzeichnis.pdf",
+                "content_type": "application/pdf",
+                "kind": "pdf",
+                "document_group": "unknown",
+            },
+        ),
+    )
+    specs = TenderIngestionProcessor._attachment_specs(job)
+    assert specs[0].document_group == "announcement"
+    assert specs[0].relative_path == "announcement/Bekanntmachung.pdf"
+    assert specs[1].document_group == "further_documents"
+    assert specs[1].relative_path is None
 
 
 def make_processor(

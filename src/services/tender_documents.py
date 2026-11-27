@@ -165,6 +165,22 @@ def _clean_name(value: str) -> str:
     return Path(value.replace("\\", "/")).name.replace("\x00", "") or "document"
 
 
+def _bounded_filename(value: str) -> str:
+    """Keep a filename inside the DB/minio key limits without losing its suffix."""
+
+    name = _clean_name(value)
+    if len(name) <= 512:
+        return name
+    suffix = Path(name).suffix[:32]
+    return f"{name[: 512 - len(suffix)]}{suffix}"
+
+
+def _bounded_relative_path(value: str | None) -> str | None:
+    if not value:
+        return None
+    return value.replace("\\", "/")[:500]
+
+
 def _zip_member_name(info: zipfile.ZipInfo) -> str:
     raw = info.filename.replace("\\", "/")
     if not raw or "\x00" in raw:
@@ -525,6 +541,8 @@ class DocumentIngestor:
         _depth: int = 0,
         expand_zip: bool = True,
     ) -> list[TenderDocument]:
+        filename = _bounded_filename(filename)
+        relative_path = _bounded_relative_path(relative_path)
         if len(data) > self.settings.document_max_download_mb * 1024 * 1024:
             raise DocumentIngestionError(f"{filename} exceeds {self.settings.document_max_download_mb} MB")
         if Path(filename).suffix.casefold() not in SUPPORTED_SUFFIXES:

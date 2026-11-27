@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from src.services.tender_timeline import (
     extract_milestones_from_text,
     merge_missing_milestones,
     parse_german_datetime,
+    timeline_from_documents,
 )
 
 
@@ -59,3 +60,22 @@ def test_parses_iso_and_german_dates() -> None:
     assert parse_german_datetime("2026-05-15+02:00").date().isoformat() == "2026-05-15"
     assert parse_german_datetime("15. Mai 2026").month == 5
     assert parse_german_datetime("kein Datum") is None
+
+
+def test_timeline_from_uploaded_text_keeps_structured_values_and_berlin_fallback() -> None:
+    existing = {
+        "published_at": None,
+        "questions_deadline_at": None,
+        "submission_deadline": datetime(2026, 4, 2, 8, 0, tzinfo=UTC),
+        "bid_opening_at": None,
+        "contract_start_at": None,
+        "contract_end_at": None,
+    }
+    timeline = timeline_from_documents(
+        existing,
+        ["Frist für Bieterfragen: 18.03.2026 um 12:00 Uhr. Submissionstermin: 03.04.2026."],
+        publication_date=date(2026, 3, 4),
+    )
+    assert timeline["submission_deadline"] == existing["submission_deadline"]
+    assert timeline["questions_deadline_at"].isoformat() == "2026-03-18T11:00:00+00:00"
+    assert timeline["published_at"].isoformat() == "2026-03-03T23:00:00+00:00"
