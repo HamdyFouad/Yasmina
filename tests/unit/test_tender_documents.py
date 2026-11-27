@@ -67,6 +67,7 @@ def test_rejects_nested_depth_and_flattens_nested_entries() -> None:
     assert names == ["inner.zip", "nested.txt", "readme.pdf"]
     assert entries[1].parent_archive == "inner.zip"
     assert entries[1].depth == 2
+    assert entries[1].relative_path == "nested.txt"
     with pytest.raises(ZipSafetyError, match="nested ZIP depth"):
         safe_unpack_zip(outer, max_depth=1)
 

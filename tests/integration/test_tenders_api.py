@@ -3,16 +3,32 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from typing import Any
 from uuid import UUID, uuid4
+from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
 
-from src.api.deps import get_object_storage, get_session, get_tender_repository
+from src.api.deps import (
+    get_audit_service,
+    get_object_storage,
+    get_session,
+    get_tender_repository,
+)
 from src.api.security import Role, create_access_token
 from src.config import Settings
 from src.main import create_app
-from src.models.enums import ProcurementProcedure, TenderSourceFormat, TenderStatus
+from src.models.enums import (
+    ClamAVStatus,
+    DocumentExtractionStatus,
+    DocumentGroup,
+    DocumentSource,
+    ProcurementProcedure,
+    TenderSourceFormat,
+    TenderStatus,
+)
+from src.models.orm import TenderDocument
 from src.models.schemas import Tender
 from src.repositories.tender_repository import StoredTender
 
@@ -62,6 +78,40 @@ class FakeStorage:
         return self.data
 
 
+class FakeAudit:
+    def __init__(self) -> None:
+        self.entries: list[dict[str, Any]] = []
+
+    async def append(self, **kwargs: Any) -> None:
+        self.entries.append(kwargs)
+
+
+def make_document(
+    tender_id: UUID,
+    filename: str,
+    *,
+    group: DocumentGroup = DocumentGroup.FURTHER_DOCUMENTS,
+    clamav: ClamAVStatus = ClamAVStatus.CLEAN,
+    parent_id: UUID | None = None,
+) -> TenderDocument:
+    return TenderDocument(
+        id=uuid4(),
+        tender_id=tender_id,
+        parent_document_id=parent_id,
+        filename=filename,
+        mime_type="application/pdf" if filename.endswith(".pdf") else "application/octet-stream",
+        byte_size=12,
+        sha256="a" * 64,
+        minio_object_key=f"tender-documents/{tender_id}/{filename}",
+        source=DocumentSource.PORTAL_AUTO,
+        document_group=group,
+        relative_path=filename,
+        clamav_status=clamav,
+        extraction_status=DocumentExtractionStatus.EXTRACTED,
+        extraction_metadata={},
+    )
+
+
 def make_tender(
     *,
     owner: str | None = None,
@@ -85,12 +135,14 @@ def make_client(
     source_object: str | None = "tenders/T-2026-001/tender.pdf",
     source_filename: str | None = "tender.pdf",
     storage_present: bool = True,
+    documents: tuple[TenderDocument, ...] = (),
 ) -> tuple[TestClient, FakeTenderRepository, FakeStorage, Settings]:
     settings = make_settings()
     stored = StoredTender(
         tender=make_tender(owner=owner),
         source_filename=source_filename,
         source_object=source_object,
+        documents=documents,
     )
     repository = FakeTenderRepository(stored)
     storage = FakeStorage(present=storage_present)
@@ -98,6 +150,7 @@ def make_client(
     app.dependency_overrides[get_session] = lambda: FakeSession()
     app.dependency_overrides[get_tender_repository] = lambda: repository
     app.dependency_overrides[get_object_storage] = lambda: storage
+    app.dependency_overrides[get_audit_service] = lambda: FakeAudit()
     return TestClient(app), repository, storage, settings
 
 
@@ -131,6 +184,108 @@ def test_admin_can_list_and_open_tenders() -> None:
         assert document.headers["content-type"] == "application/pdf"
         assert 'filename="tender.pdf"' in document.headers["content-disposition"]
         assert document.content == b"%PDF-1.7 fake"
+
+
+def test_tender_detail_exposes_portal_timeline_and_grouped_documents() -> None:
+    tender_id = uuid4()
+    posted_at = datetime.now(UTC)
+    tender = make_tender().model_copy(
+        update={
+            "id": tender_id,
+            "documents_url": "https://portal.example/42/documents",
+            "published_at": posted_at,
+            "questions_deadline_at": posted_at + timedelta(days=3),
+            "bid_opening_at": posted_at + timedelta(days=12),
+            "contract_start_at": posted_at + timedelta(days=20),
+            "contract_end_at": posted_at + timedelta(days=400),
+        }
+    )
+    documents = (
+        make_document(tender_id, "Bekanntmachung.pdf", group=DocumentGroup.ANNOUNCEMENT),
+        make_document(tender_id, "Leistungsverzeichnis.xlsx"),
+    )
+    client, _, _, settings = make_client()
+    client.app.dependency_overrides[get_tender_repository] = lambda: FakeTenderRepository(
+        StoredTender(tender=tender, documents=documents)
+    )
+    headers = auth(settings, "admin-user", [Role.ADMIN])
+    with client:
+        response = client.get(f"/api/v1/tenders/{tender_id}", headers=headers)
+    assert response.status_code == 200, response.text
+    payload = response.json()["tender"]
+    assert payload["portal_url"] == tender.source_reference
+    assert payload["documents_url"] == "https://portal.example/42/documents"
+    assert payload["published_at"] is not None
+    assert payload["questions_deadline_at"] is not None
+    assert payload["bid_opening_at"] is not None
+    assert payload["contract_start_at"] is not None
+    assert payload["contract_end_at"] is not None
+    assert {row["document_group"] for row in payload["documents"]} == {
+        "announcement",
+        "further_documents",
+    }
+
+
+def test_single_document_download_rejects_quarantined_files() -> None:
+    tender_id = uuid4()
+    clean = make_document(tender_id, "Bekanntmachung.pdf", group=DocumentGroup.ANNOUNCEMENT)
+    bad = make_document(
+        tender_id,
+        "virus.pdf",
+        clamav=ClamAVStatus.QUARANTINED,
+    )
+    client, _, _, settings = make_client(
+        documents=(clean, bad),
+    )
+    client.app.dependency_overrides[get_tender_repository] = lambda: FakeTenderRepository(
+        StoredTender(tender=make_tender().model_copy(update={"id": tender_id}), documents=(clean, bad))
+    )
+    headers = auth(settings, "admin-user", [Role.ADMIN])
+    with client:
+        good = client.get(
+            f"/api/v1/tenders/{tender_id}/documents/{clean.id}/download",
+            headers=headers,
+        )
+        rejected = client.get(
+            f"/api/v1/tenders/{tender_id}/documents/{bad.id}/download",
+            headers=headers,
+        )
+    assert good.status_code == 200
+    assert good.headers["content-disposition"].startswith("attachment;")
+    assert rejected.status_code == 409
+
+
+def test_download_all_builds_grouped_zip_and_skips_quarantined_and_container_zip() -> None:
+    tender_id = uuid4()
+    outer = make_document(tender_id, "Gesamtpaket.zip")
+    child = make_document(
+        tender_id,
+        "Leistungsverzeichnis.xlsx",
+        parent_id=outer.id,
+    )
+    notice = make_document(tender_id, "Bekanntmachung.pdf", group=DocumentGroup.ANNOUNCEMENT)
+    bad = make_document(tender_id, "virus.pdf", clamav=ClamAVStatus.QUARANTINED)
+    client, _, _, settings = make_client()
+    client.app.dependency_overrides[get_tender_repository] = lambda: FakeTenderRepository(
+        StoredTender(
+            tender=make_tender().model_copy(update={"id": tender_id}),
+            documents=(outer, child, notice, bad),
+        )
+    )
+    headers = auth(settings, "admin-user", [Role.ADMIN])
+    with client:
+        response = client.get(
+            f"/api/v1/tenders/{tender_id}/documents/download-all",
+            headers=headers,
+        )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/zip"
+    with ZipFile(BytesIO(response.content)) as archive:
+        names = sorted(archive.namelist())
+    assert names == [
+        "Further documents/Leistungsverzeichnis.xlsx",
+        "announcement/Bekanntmachung.pdf",
+    ]
 
 
 def test_status_filter_and_pagination_are_forwarded() -> None:

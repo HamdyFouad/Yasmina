@@ -52,6 +52,8 @@ def document_dict(row: TenderDocument) -> dict[str, Any]:
         "byte_size": row.byte_size,
         "sha256": row.sha256,
         "source": row.source.value,
+        "document_group": row.document_group.value,
+        "relative_path": row.relative_path,
         "clamav_status": row.clamav_status.value,
         "extraction_status": row.extraction_status.value,
         "extraction_metadata": row.extraction_metadata or {},

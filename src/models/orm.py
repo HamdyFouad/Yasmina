@@ -61,6 +61,7 @@ from src.models.enums import (
     CustomerOfferStatus,
     DocumentAccessStatus,
     DocumentExtractionStatus,
+    DocumentGroup,
     DocumentSource,
     GloveSize,
     InvoiceStatus,
@@ -294,6 +295,7 @@ class Tender(Base, TimestampMixin):
         _enum(TenderSourceFormat, "tender_source_format"), nullable=False
     )
     source_reference: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    documents_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     owner: Mapped[str | None] = mapped_column(String(128), nullable=True)
     # Normalized title/client/deadline fingerprint for cross-portal dedupe.
     dedup_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -302,6 +304,11 @@ class Tender(Base, TimestampMixin):
     )
 
     publication_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    questions_deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    bid_opening_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    contract_start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    contract_end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     submission_deadline: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     currency: Mapped[Currency] = mapped_column(
@@ -508,6 +515,13 @@ class TenderDocument(Base):
         default=DocumentSource.MANUAL_UPLOAD,
         server_default=text("'manual_upload'"),
     )
+    document_group: Mapped[DocumentGroup] = mapped_column(
+        _enum(DocumentGroup, "document_group", length=64),
+        nullable=False,
+        default=DocumentGroup.FURTHER_DOCUMENTS,
+        server_default=text("'further_documents'"),
+    )
+    relative_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     clamav_status: Mapped[ClamAVStatus] = mapped_column(
         _enum(ClamAVStatus, "clamav_status"),
         nullable=False,
@@ -544,7 +558,12 @@ class TenderDocument(Base):
             "extraction_status IN ('pending', 'extracted', 'unsupported', 'failed')",
             name="extraction_status_valid",
         ),
+        CheckConstraint(
+            "document_group IN ('announcement', 'further_documents')",
+            name="document_group_valid",
+        ),
         Index("ix_tender_documents_tender_created", "tender_id", "created_at"),
+        Index("ix_tender_documents_document_group", "document_group"),
     )
 
 

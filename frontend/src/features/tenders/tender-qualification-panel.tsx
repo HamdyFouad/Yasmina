@@ -3,49 +3,18 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
   CheckCircle2,
-  FileUp,
   Loader2,
   RefreshCw,
   ShieldAlert,
   Sparkles,
-  UploadCloud,
 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { QualificationBadge, verdictLabel } from '@/components/qualification-badge'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { apiErrorMessage } from '@/lib/api-error'
-import { qualifyTender, uploadTenderDocuments } from '@/lib/tenders-api'
-import { titleCase } from '@/lib/utils'
-import type {
-  DocumentAccessStatus,
-  QualificationFinding,
-  Tender,
-  TenderDocumentRecord,
-} from '@/types/domain'
-
-const ACCESS_LABELS: Record<DocumentAccessStatus, string> = {
-  not_checked: 'Not checked',
-  downloaded: 'Downloaded from portal',
-  portal_login_required: 'Portal login required',
-  no_attachments: 'No attachments',
-  manual_uploaded: 'Manual upload',
-  error: 'Download error',
-}
-
-const ACCEPTED_DOCUMENTS =
-  '.zip,.pdf,.xlsx,.xls,.csv,.docx,.x83,.d83,.x84'
-
-function formatBytes(value: number): string {
-  if (value < 1024) {
-    return `${value} B`
-  }
-  if (value < 1024 * 1024) {
-    return `${(value / 1024).toFixed(1)} KB`
-  }
-  return `${(value / (1024 * 1024)).toFixed(1)} MB`
-}
+import { qualifyTender } from '@/lib/tenders-api'
+import type { QualificationFinding, Tender } from '@/types/domain'
 
 function requirementValue(value: unknown): string {
   if (value === null || value === undefined || value === '' || value === false) {
@@ -103,145 +72,6 @@ function Findings({
           </li>
         ))}
       </ul>
-    </div>
-  )
-}
-
-function Documents({
-  tender,
-  canEdit,
-}: {
-  tender: Tender
-  canEdit: boolean
-}) {
-  const queryClient = useQueryClient()
-  const [uploadErrors, setUploadErrors] = React.useState<string[]>([])
-  const fileInput = React.useRef<HTMLInputElement>(null)
-  const documents: TenderDocumentRecord[] = tender.documents ?? []
-  const upload = useMutation({
-    mutationFn: (files: File[]) => uploadTenderDocuments(tender.id, files),
-    onSuccess: (result) => {
-      setUploadErrors(result.errors.map((item) => `${item.filename}: ${item.error}`))
-      if (result.uploaded.length > 0) {
-        toast.success('Tender documents uploaded', {
-          description: `${result.uploaded.length} document(s) scanned, stored and parsed.`,
-        })
-      }
-      void queryClient.invalidateQueries({ queryKey: ['tender', tender.id] })
-      void queryClient.invalidateQueries({ queryKey: ['tenders'] })
-    },
-    onError: (error) => {
-      toast.error('Document upload failed', { description: apiErrorMessage(error) })
-    },
-  })
-
-  const access = tender.document_access_status ?? 'not_checked'
-  const needsManualUpload = access === 'portal_login_required'
-
-  return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <Badge variant={needsManualUpload ? 'warning' : 'outline'}>
-            {ACCESS_LABELS[access]}
-          </Badge>
-          <span className="text-muted-foreground">
-            {documents.length} parsed document(s)
-          </span>
-        </div>
-        {canEdit ? (
-          <>
-            <input
-              id={`tender-documents-${tender.id}`}
-              ref={fileInput}
-              type="file"
-              multiple
-              accept={ACCEPTED_DOCUMENTS}
-              className="sr-only"
-              aria-label="Upload tender documents"
-              disabled={upload.isPending}
-              onChange={(event) => {
-                const files = Array.from(event.target.files ?? [])
-                event.target.value = ''
-                if (files.length > 0) {
-                  setUploadErrors([])
-                  upload.mutate(files)
-                }
-              }}
-            />
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={upload.isPending}
-              onClick={() => fileInput.current?.click()}
-            >
-              {upload.isPending ? <Loader2 className="animate-spin" /> : <FileUp />}
-              {upload.isPending ? 'Scanning & parsing…' : 'Upload documents'}
-            </Button>
-          </>
-        ) : null}
-      </div>
-
-      {needsManualUpload ? (
-        <div className="flex gap-2 rounded-md border border-warning/30 bg-warning/5 p-3 text-xs text-warning">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          <p>
-            The portal requires an authenticated login, so automated download was not attempted.
-            Log in yourself and upload the ZIP/PDF/Excel/GAEB files here.
-          </p>
-        </div>
-      ) : null}
-
-      {documents.length === 0 ? (
-        <p className="rounded-md border border-dashed border-border p-3 text-sm text-muted-foreground">
-          No tender documents have been extracted yet. Upload a Leistungsverzeichnis,
-          Eignungskriterien or Bewerbungsbedingungen file to improve qualification confidence.
-        </p>
-      ) : (
-        <div className="overflow-hidden rounded-md border border-border">
-          <ul className="divide-y divide-border">
-            {documents.map((document) => (
-              <li key={document.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium">{document.filename}</p>
-                  <p className="text-[11px] text-muted-foreground">
-                    {titleCase(document.source)} · {formatBytes(document.byte_size)} ·{' '}
-                    {document.has_extracted_text ? 'text extracted' : 'no text'} ·{' '}
-                    {titleCase(document.extraction_status)}
-                  </p>
-                  {document.extraction_error !== null ? (
-                    <p className="text-[11px] text-warning">{document.extraction_error}</p>
-                  ) : null}
-                </div>
-                <div className="flex items-center gap-1">
-                  <Badge variant={document.clamav_status === 'clean' ? 'success' : 'destructive'}>
-                    ClamAV {document.clamav_status}
-                  </Badge>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {uploadErrors.length > 0 ? (
-        <div role="alert" className="rounded-md border border-warning/30 bg-warning/5 p-3 text-xs text-warning">
-          <p className="font-medium">Some files were not accepted</p>
-          <ul className="mt-1 list-inside list-disc">
-            {uploadErrors.map((error) => (
-              <li key={error}>{error}</li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-
-      {upload.isPending ? (
-        <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
-          <UploadCloud className="h-4 w-4" aria-hidden="true" />
-          ClamAV scan and parsing in progress. Large archives may take a moment.
-        </p>
-      ) : null}
     </div>
   )
 }
@@ -416,11 +246,6 @@ export function TenderQualificationPanel({
           ) : null}
         </>
       )}
-
-      <div className="border-t border-border pt-4">
-        <h4 className="mb-2 text-sm font-semibold">Tender documents</h4>
-        <Documents tender={tender} canEdit={canEdit} />
-      </div>
     </div>
   )
 }

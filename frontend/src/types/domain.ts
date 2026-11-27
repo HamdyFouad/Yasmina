@@ -134,9 +134,17 @@ export interface Tender {
   procedure: ProcurementProcedure
   source_format: TenderSourceFormat
   source_reference: string | null
+  documents_url?: string | null
+  portal_url?: string | null
+  source_url?: string | null
   owner: string | null
   cpv_codes: string[]
   publication_date: string | null
+  published_at?: string | null
+  questions_deadline_at?: string | null
+  bid_opening_at?: string | null
+  contract_start_at?: string | null
+  contract_end_at?: string | null
   submission_deadline: string
   currency: Currency
   status: TenderStatus
@@ -162,6 +170,8 @@ export type DocumentAccessStatus =
   | 'error'
 
 export type DocumentSource = 'portal_auto' | 'manual_upload' | 'zip_extracted'
+
+export type DocumentGroup = 'announcement' | 'further_documents'
 
 export type DocumentClamAVStatus = 'clean' | 'quarantined' | 'skipped_dev'
 
@@ -205,6 +215,8 @@ export interface TenderDocumentRecord {
   byte_size: number
   sha256: string
   source: DocumentSource
+  document_group: DocumentGroup
+  relative_path: string | null
   clamav_status: DocumentClamAVStatus
   extraction_status: DocumentExtractionStatus
   extraction_metadata: Record<string, unknown>
@@ -268,6 +280,17 @@ export interface UploadTenderDocumentsResponse {
   errors: { filename: string; error: string }[]
   document_access_status: DocumentAccessStatus
   documents: TenderDocumentRecord[]
+}
+
+export interface TenderDocumentFetchResponse {
+  tender_id: string
+  documents_url: string | null
+  documents_fetched: number
+  documents_skipped: number
+  login_required: boolean
+  milestones_filled: number
+  errors: string[]
+  qualification: TenderQualification | null
 }
 
 export interface CustomerOfferLine {

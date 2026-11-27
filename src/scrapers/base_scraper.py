@@ -365,8 +365,8 @@ class BaseScraper:
         content = response.content
         if not content:
             raise ScraperError(f"empty attachment response for {url}")
-        if len(content) > self.settings.scraper_max_attachment_mb * 1024 * 1024:
-            raise ScraperError(f"attachment {url} exceeds {self.settings.scraper_max_attachment_mb} MB")
+        if len(content) > self.settings.document_max_download_mb * 1024 * 1024:
+            raise ScraperError(f"attachment {url} exceeds {self.settings.document_max_download_mb} MB")
 
         requested_name = Path(filename or urlsplit(url).path).name or "attachment"
         safe_name = "".join(char if char.isalnum() or char in "._-" else "_" for char in requested_name)

@@ -69,6 +69,15 @@ def test_initial_migration_renders_offline(monkeypatch) -> None:  # type: ignore
     assert "ALTER TABLE tenders ADD COLUMN document_access_status" in sql
     assert "ck_tender_qualifications_fit_score_range" in sql
     assert "ck_company_profiles_company_stage_valid" in sql
+    assert "ALTER TABLE tenders ADD COLUMN documents_url" in sql
+    assert "ALTER TABLE tenders ADD COLUMN published_at" in sql
+    assert "ALTER TABLE tenders ADD COLUMN questions_deadline_at" in sql
+    assert "ALTER TABLE tenders ADD COLUMN bid_opening_at" in sql
+    assert "ALTER TABLE tenders ADD COLUMN contract_start_at" in sql
+    assert "ALTER TABLE tenders ADD COLUMN contract_end_at" in sql
+    assert "ALTER TABLE tender_documents ADD COLUMN document_group" in sql
+    assert "ALTER TABLE tender_documents ADD COLUMN relative_path" in sql
+    assert "ck_tender_documents_document_group_valid" in sql
     assert "ROUND(thickness_um / 1000.0, 3)" in sql
     assert "ALTER TABLE customer_offers ALTER COLUMN margin_rate TYPE NUMERIC(6, 4)" in sql
     assert "ck_tenders_source_format_valid" in sql

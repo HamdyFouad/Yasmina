@@ -13,7 +13,8 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
-from datetime import UTC, date, datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from typing import Any, ClassVar, cast
 from urllib.parse import urljoin
 
@@ -31,6 +32,7 @@ from src.scrapers.base_scraper import (
 from src.scrapers.domain_limits import DomainRateLimiter
 from src.scrapers.models import (
     DiscoveredTender,
+    PortalAttachment,
     extract_cpv_codes,
     filter_hygiene_cpv,
     match_target_keywords,
@@ -45,6 +47,7 @@ __all__ = [
     "TEDApiScraper",
     "XVergabeApiScraper",
     "build_api_scraper",
+    "parse_ted_notice_xml",
 ]
 
 _DEFAULT_MAPPING = {
@@ -56,6 +59,12 @@ _DEFAULT_MAPPING = {
     "cpv": "cpv_codes",
     "url": "url",
     "publication_date": "publication_date",
+    "documents_url": "documents_url",
+    "published_at": "published_at",
+    "questions_deadline_at": "questions_deadline_at",
+    "bid_opening_at": "bid_opening_at",
+    "contract_start_at": "contract_start_at",
+    "contract_end_at": "contract_end_at",
 }
 
 _TED_MAPPING = {
@@ -192,6 +201,19 @@ class ApiFeedScraper(BaseScraper):
         raw = _text(_lookup(payload, self.mapping.get("publication_date")))
         return parse_portal_date(raw) if raw else None
 
+    def _parse_datetime_field(self, payload: Mapping[str, Any], key: str) -> datetime | None:
+        raw = _text(_lookup(payload, self.mapping.get(key)) or _lookup(payload, key))
+        return parse_portal_datetime(raw) if raw else None
+
+    def _documents_url(self, payload: Mapping[str, Any]) -> str | None:
+        raw = _text(
+            _lookup(payload, self.mapping.get("documents_url"))
+            or _lookup(payload, "documents_url")
+            or _lookup(payload, "documents-url")
+            or _lookup(payload, "document_url")
+        )
+        return urljoin(self.start_url, raw) if raw else None
+
     def _cpv_codes(self, payload: Mapping[str, Any]) -> tuple[str, ...]:
         raw = _lookup(payload, self.mapping.get("cpv"))
         values: list[str] = []
@@ -295,6 +317,12 @@ class ApiFeedScraper(BaseScraper):
             deadline = self._parse_deadline(item)
             cpv_codes = self._cpv_codes(item)
             publication_date = self._parse_publication(item)
+            documents_url = self._documents_url(item)
+            published_at = self._parse_datetime_field(item, "published_at")
+            questions_deadline_at = self._parse_datetime_field(item, "questions_deadline_at")
+            bid_opening_at = self._parse_datetime_field(item, "bid_opening_at")
+            contract_start_at = self._parse_datetime_field(item, "contract_start_at")
+            contract_end_at = self._parse_datetime_field(item, "contract_end_at")
             if since_date is not None and publication_date is not None and publication_date < since_date:
                 continue
             if not cpv_codes and not match_target_keywords(title, description):
@@ -324,10 +352,17 @@ class ApiFeedScraper(BaseScraper):
                         description=description[:8000] or None,
                         procedure=ProcurementProcedure.OPEN_PROCEDURE,
                         raw_object=raw_object,
+                        documents_url=documents_url,
+                        published_at=published_at,
+                        questions_deadline_at=questions_deadline_at,
+                        bid_opening_at=bid_opening_at,
+                        contract_start_at=contract_start_at,
+                        contract_end_at=contract_end_at,
                         metadata={
                             "listing": self.api_config.type,
                             "api_url": self.api_config.url,
                             "api_query": bool(self.api_config.query),
+                            "documents_url": documents_url,
                         },
                     )
                 )
@@ -377,11 +412,203 @@ class ApiFeedScraper(BaseScraper):
         )
 
 
+@dataclass(frozen=True, slots=True)
+class TEDNoticeData:
+    documents_url: str | None
+    published_at: datetime | None
+    questions_deadline_at: datetime | None
+    submission_deadline: datetime | None
+    bid_opening_at: datetime | None
+    contract_start_at: datetime | None
+    contract_end_at: datetime | None
+
+
+def _local_name(element: ET.Element) -> str:
+    return element.tag.rsplit("}", 1)[-1]
+
+
+def _first_element(root: ET.Element, name: str) -> ET.Element | None:
+    return next((element for element in root.iter() if _local_name(element) == name), None)
+
+
+def _first_text(root: ET.Element, name: str) -> str:
+    element = _first_element(root, name)
+    return (element.text or "").strip() if element is not None else ""
+
+
+def _ted_datetime(date_value: str, time_value: str | None = None) -> datetime | None:
+    if not date_value:
+        return None
+    try:
+        raw_date = date_value[:10]
+        base = date.fromisoformat(raw_date)
+    except ValueError:
+        return None
+    hour = minute = second = 0
+    tzinfo: timezone | None = None
+    if time_value:
+        match = re.match(
+            r"(?P<hour>\d{2}):(?P<minute>\d{2})(?::(?P<second>\d{2}))?(?P<offset>[+-]\d{2}:\d{2})?",
+            time_value.strip(),
+        )
+        if match is not None:
+            hour = int(match.group("hour"))
+            minute = int(match.group("minute"))
+            second = int(match.group("second") or 0)
+            offset = match.group("offset")
+            if offset:
+                sign = 1 if offset[0] == "+" else -1
+                tzinfo = timezone(sign * timedelta(hours=int(offset[1:3]), minutes=int(offset[4:6])))
+    if tzinfo is None:
+        match = re.search(r"([+-])(\d{2}):(\d{2})$", date_value)
+        if match is not None:
+            sign = 1 if match.group(1) == "+" else -1
+            tzinfo = timezone(sign * timedelta(hours=int(match.group(2)), minutes=int(match.group(3))))
+    if tzinfo is None:
+        tzinfo = UTC
+    return datetime.combine(base, time(hour, minute, second), tzinfo=tzinfo).astimezone(UTC)
+
+
+def _period(root: ET.Element, period_name: str) -> tuple[datetime | None, datetime | None]:
+    section = _first_element(root, period_name)
+    if section is None:
+        return None, None
+    return (
+        _ted_datetime(_first_text(section, "StartDate"), _first_text(section, "StartTime") or None),
+        _ted_datetime(_first_text(section, "EndDate"), _first_text(section, "EndTime") or None),
+    )
+
+
+def parse_ted_notice_xml(xml: str | bytes) -> TEDNoticeData:
+    """Parse TED/eForms UBL XML for the documents URL and milestone dates."""
+
+    root = SafeET.fromstring(xml)
+    documents_url: str | None = None
+    for element in root.iter():
+        if _local_name(element) != "CallForTendersDocumentReference":
+            continue
+        for child in element.iter():
+            if _local_name(child) == "URI" and (child.text or "").strip():
+                documents_url = child.text.strip()
+                break
+        if documents_url:
+            break
+    if documents_url is None:
+        access_tools = _first_text(root, "AccessToolsURI")
+        documents_url = access_tools or None
+
+    questions_start, questions_end = _period(root, "AdditionalInformationRequestPeriod")
+    submission_start, submission_end = _period(root, "TenderSubmissionDeadlinePeriod")
+    contract_start, contract_end = _period(root, "PlannedPeriod")
+    opening_start, opening_end = _period(root, "TenderOpeningPeriod")
+    published_at = _ted_datetime(_first_text(root, "IssueDate"), _first_text(root, "IssueTime") or None)
+    return TEDNoticeData(
+        documents_url=documents_url,
+        published_at=published_at,
+        questions_deadline_at=questions_end or questions_start,
+        submission_deadline=submission_end or submission_start,
+        bid_opening_at=opening_end or opening_start,
+        contract_start_at=contract_start,
+        contract_end_at=contract_end,
+    )
+
+
 class TEDApiScraper(ApiFeedScraper):
     """TED/open notice feed adapter (JSON feed or API export URL)."""
 
     default_mapping: ClassVar[Mapping[str, str]] = _TED_MAPPING
     default_detail_template = "https://ted.europa.eu/en/notice/-/detail/{id}"
+
+    async def _enrich_with_notice_xml(
+        self,
+        discovered: list[DiscoveredTender],
+        items: list[Mapping[str, Any]],
+    ) -> list[DiscoveredTender]:
+        if not self.settings.scraper_harvest_attachments:
+            return discovered
+        by_id = {
+            _text(_lookup(item, self.mapping.get("id"))): item
+            for item in items
+            if _text(_lookup(item, self.mapping.get("id")))
+        }
+        enriched: list[DiscoveredTender] = []
+        errors = list(self.last_report.errors) if self.last_report is not None else []
+        for tender in discovered:
+            item = by_id.get(tender.portal_id)
+            if item is None:
+                enriched.append(tender)
+                continue
+            xml_url = _text(
+                _lookup(item, "links.xml.MUL")
+                or _lookup(item, "links.xml.ENG")
+                or _lookup(item, "links.xml.DEU")
+            )
+            if not xml_url:
+                enriched.append(tender)
+                continue
+            raw_objects = list(tender.raw_objects)
+            attachments = list(tender.attachments)
+            metadata = dict(tender.metadata)
+            data: TEDNoticeData | None = None
+            try:
+                page = await self.fetch(xml_url)
+                if page.archived_object:
+                    raw_objects.append(page.archived_object)
+                data = parse_ted_notice_xml(page.content)
+            except Exception as exc:
+                errors.append(f"{xml_url}: TED notice XML failed: {exc}")
+            if data is not None:
+                metadata.update(
+                    {
+                        "documents_url": data.documents_url,
+                        "ted_notice_xml_url": xml_url,
+                        "documents_login_required": False,
+                    }
+                )
+            pdf_url = _text(_lookup(item, "links.pdf.DEU") or _lookup(item, "links.pdf.ENG"))
+            if pdf_url:
+                metadata["ted_pdf_url"] = pdf_url
+                try:
+                    artifact = await self.download_attachment(pdf_url, filename="Bekanntmachung.pdf")
+                    attachments.append(
+                        PortalAttachment(
+                            url=artifact.url,
+                            filename=artifact.filename,
+                            object_name=artifact.object_name,
+                            content_type=artifact.content_type,
+                            kind="pdf",
+                            document_group="announcement",
+                        )
+                    )
+                except Exception as exc:
+                    errors.append(f"{pdf_url}: TED notice PDF failed: {exc}")
+            enriched.append(
+                replace(
+                    tender,
+                    documents_url=(data.documents_url if data is not None else None) or tender.documents_url,
+                    published_at=(data.published_at if data is not None else None) or tender.published_at,
+                    questions_deadline_at=(data.questions_deadline_at if data is not None else None)
+                    or tender.questions_deadline_at,
+                    submission_deadline=(data.submission_deadline if data is not None else None)
+                    or tender.submission_deadline,
+                    bid_opening_at=(data.bid_opening_at if data is not None else None)
+                    or tender.bid_opening_at,
+                    contract_start_at=(data.contract_start_at if data is not None else None)
+                    or tender.contract_start_at,
+                    contract_end_at=(data.contract_end_at if data is not None else None)
+                    or tender.contract_end_at,
+                    attachments=tuple(attachments),
+                    raw_objects=tuple(raw_objects),
+                    metadata=metadata,
+                )
+            )
+        if self.last_report is not None:
+            self.last_report = replace(
+                self.last_report,
+                discovered=tuple(enriched),
+                errors=tuple(errors),
+            )
+        return enriched
 
     async def discover(
         self,
@@ -392,7 +619,8 @@ class TEDApiScraper(ApiFeedScraper):
         """Page through TED's POST search using its ``page`` cursor."""
 
         if not self.api_config.query:
-            return await super().discover(max_pages=max_pages, since=since)
+            discovered = await super().discover(max_pages=max_pages, since=since)
+            return discovered
 
         base = copy.deepcopy(dict(self.api_config.query))
         page = int(base.get("page", 1))
@@ -409,12 +637,13 @@ class TEDApiScraper(ApiFeedScraper):
             items.extend(batch)
             if limit <= 0 or len(batch) < limit:
                 break
-        return self._build_discovered(
+        discovered = self._build_discovered(
             items,
             since=since,
             pages_fetched=pages_fetched,
             raw_object=None,
         )
+        return await self._enrich_with_notice_xml(discovered, items)
 
 
 class HamburgApiScraper(ApiFeedScraper):

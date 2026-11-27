@@ -19,6 +19,7 @@ __all__ = [
     "CustomerOfferStatus",
     "DocumentAccessStatus",
     "DocumentExtractionStatus",
+    "DocumentGroup",
     "DocumentSource",
     "GloveSize",
     "InvoiceStatus",
@@ -235,6 +236,11 @@ class DocumentExtractionStatus(StrEnum):
     FAILED = "failed"
 
 
+class DocumentGroup(StrEnum):
+    ANNOUNCEMENT = "announcement"
+    FURTHER_DOCUMENTS = "further_documents"
+
+
 class QualificationVerdict(StrEnum):
     RECOMMENDED = "RECOMMENDED"
     CONSIDER = "CONSIDER"
@@ -308,6 +314,9 @@ class AuditEventType(StrEnum):
     SYSTEM_MIGRATION = "SYSTEM_MIGRATION"
     SYSTEM_COMPANY_PROFILE_UPDATED = "SYSTEM_COMPANY_PROFILE_UPDATED"
     TENDER_QUALIFICATION_EVALUATED = "TENDER_QUALIFICATION_EVALUATED"
+    TENDER_DOCUMENT_DOWNLOADED = "TENDER_DOCUMENT_DOWNLOADED"
+    TENDER_DOCUMENTS_ZIPPED = "TENDER_DOCUMENTS_ZIPPED"
+    TENDER_DOCUMENTS_FETCHED = "TENDER_DOCUMENTS_FETCHED"
 
 
 class InvoiceStatus(StrEnum):

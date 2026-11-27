@@ -391,6 +391,8 @@ class PortalAttachment:
     object_name: str
     content_type: str
     kind: str
+    document_group: str = "further_documents"
+    relative_path: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -399,6 +401,8 @@ class PortalAttachment:
             "object_name": self.object_name,
             "content_type": self.content_type,
             "kind": self.kind,
+            "document_group": self.document_group,
+            "relative_path": self.relative_path,
         }
 
 
@@ -421,6 +425,12 @@ class DiscoveredTender:
     raw_objects: tuple[str, ...] = ()
     attachments: tuple[PortalAttachment, ...] = ()
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    documents_url: str | None = None
+    published_at: datetime | None = None
+    questions_deadline_at: datetime | None = None
+    bid_opening_at: datetime | None = None
+    contract_start_at: datetime | None = None
+    contract_end_at: datetime | None = None
 
     def __post_init__(self) -> None:
         if self.submission_deadline.tzinfo is None:
@@ -439,18 +449,26 @@ class DiscoveredTender:
 
         now = datetime.now(UTC)
         keywords = match_target_keywords(self.title, self.description)
+        published_at = self.published_at
+        if published_at is None and self.publication_date is not None:
+            published_at = datetime.combine(
+                self.publication_date,
+                datetime.min.time(),
+                tzinfo=ZoneInfo("Europe/Berlin"),
+            ).astimezone(UTC)
         metadata = {
             **_jsonable(dict(self.metadata)),
             "portal": self.portal,
             "portal_code": self.portal_code,
             "portal_id": self.portal_id,
             "detail_url": self.detail_url,
+            "documents_url": self.documents_url,
             "raw_object": self.raw_object,
             "raw_objects": list(self.raw_objects),
-            "attachments": [attachment.as_dict() for attachment in self.attachments],
-            "attachment_objects": [attachment.object_name for attachment in self.attachments],
-            "matched_keywords": list(keywords),
         }
+        metadata["attachments"] = [attachment.as_dict() for attachment in self.attachments]
+        metadata["attachment_objects"] = [attachment.object_name for attachment in self.attachments]
+        metadata["matched_keywords"] = list(keywords)
         return Tender(
             tender_number=_safe_number(self.portal_code, self.portal_id, self.detail_url),
             title=self.title.strip()[:512],
@@ -459,8 +477,14 @@ class DiscoveredTender:
             procedure=self.procedure,
             source_format=TenderSourceFormat.PORTAL,
             source_reference=self.detail_url[:512],
+            documents_url=self.documents_url[:1000] if self.documents_url else None,
             cpv_codes=list(filter_hygiene_cpv(self.cpv_codes)),
             publication_date=self.publication_date,
+            published_at=published_at,
+            questions_deadline_at=self.questions_deadline_at,
+            bid_opening_at=self.bid_opening_at,
+            contract_start_at=self.contract_start_at,
+            contract_end_at=self.contract_end_at,
             submission_deadline=self.submission_deadline.astimezone(UTC),
             status=TenderStatus.PUBLISHED,
             metadata=metadata,

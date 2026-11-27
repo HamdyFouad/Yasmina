@@ -294,7 +294,9 @@ class TenderIngestionProcessor:
         if not specs:
             set_access = getattr(self.repository, "set_document_access_status", None)
             if callable(set_access):
-                await set_access(job.tender_id, DocumentAccessStatus.NO_ATTACHMENTS)
+                current = await self.repository.get(job.tender_id)
+                if (current.document_access_status if current else None) != "portal_login_required":
+                    await set_access(job.tender_id, DocumentAccessStatus.NO_ATTACHMENTS)
 
         try:
             scanned, warnings = await self._download_and_scan(job, specs)

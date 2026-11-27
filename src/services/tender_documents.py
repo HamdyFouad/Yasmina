@@ -18,6 +18,7 @@ import xlrd
 from defusedxml import ElementTree
 from openpyxl import load_workbook
 from pypdf import PdfReader
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
@@ -28,6 +29,7 @@ from src.models.enums import (
     ClamAVStatus,
     DocumentAccessStatus,
     DocumentExtractionStatus,
+    DocumentGroup,
     DocumentSource,
 )
 from src.models.orm import Tender as TenderORM
@@ -43,6 +45,7 @@ __all__ = [
     "ExtractionResult",
     "ZipEntry",
     "ZipSafetyError",
+    "classify_document_group",
     "detect_mime_type",
     "documents_hash",
     "extract_document_text",
@@ -123,6 +126,33 @@ class ZipEntry:
     data: bytes
     parent_archive: str | None
     depth: int
+    relative_path: str | None = None
+
+
+_ANNOUNCEMENT_HINTS = (
+    "bekanntmachung",
+    "bekanntmachungstext",
+    "notice",
+    "veroeffentlichung",
+    "veröffentlichung",
+    "announcement",
+)
+
+
+def classify_document_group(
+    filename: str,
+    *,
+    relative_path: str | None = None,
+    explicit: DocumentGroup | None = None,
+) -> DocumentGroup:
+    """Classify a tender file as the official notice or further documents."""
+
+    if explicit is not None:
+        return explicit
+    haystack = f"{relative_path or ''}/{filename}".casefold()
+    if any(hint in haystack for hint in _ANNOUNCEMENT_HINTS):
+        return DocumentGroup.ANNOUNCEMENT
+    return DocumentGroup.FURTHER_DOCUMENTS
 
 
 def _bounded(text: str, limit: int) -> tuple[str, bool]:
@@ -202,6 +232,7 @@ def safe_unpack_zip(
                         data=member,
                         parent_archive=parent,
                         depth=depth,
+                        relative_path=name,
                     )
                 )
                 if Path(name).suffix.casefold() == ".zip":
@@ -487,6 +518,8 @@ class DocumentIngestor:
         filename: str,
         data: bytes,
         source: DocumentSource = DocumentSource.MANUAL_UPLOAD,
+        document_group: DocumentGroup | None = None,
+        relative_path: str | None = None,
         parent_id: UUID | None = None,
         scan: Any | None = None,
         _depth: int = 0,
@@ -496,12 +529,27 @@ class DocumentIngestor:
             raise DocumentIngestionError(f"{filename} exceeds {self.settings.document_max_download_mb} MB")
         if Path(filename).suffix.casefold() not in SUPPORTED_SUFFIXES:
             raise DocumentIngestionError(f"unsupported document type: {filename}")
+        digest = hashlib.sha256(data).hexdigest()
+        existing = (
+            (
+                await self.session.execute(
+                    select(TenderDocument).where(
+                        TenderDocument.tender_id == tender_id,
+                        TenderDocument.sha256 == digest,
+                        TenderDocument.clamav_status == ClamAVStatus.CLEAN,
+                    )
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if existing is not None:
+            return [existing]
         if scan is None:
             try:
                 scan = await self.scanner.scan_bytes(data)
             except ClamAVError as exc:
                 raise DocumentIngestionError(f"malware scanner unavailable: {exc}") from exc
-        digest = hashlib.sha256(data).hexdigest()
         if not scan.clean:
             await self._quarantine(
                 tender_id=tender_id,
@@ -530,6 +578,12 @@ class DocumentIngestor:
             sha256=digest,
             minio_object_key=object_name,
             source=source,
+            document_group=classify_document_group(
+                filename,
+                relative_path=relative_path,
+                explicit=document_group,
+            ),
+            relative_path=relative_path,
             clamav_status=ClamAVStatus.CLEAN,
             extraction_status=result.status,
             extracted_text=result.text,
@@ -574,6 +628,7 @@ class DocumentIngestor:
                     data=entry.data,
                     source=DocumentSource.ZIP_EXTRACTED,
                     parent_id=parent,
+                    relative_path=entry.relative_path,
                     _depth=_depth + 1,
                     expand_zip=False,
                 )

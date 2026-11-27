@@ -1572,6 +1572,64 @@ zeros persist; it is not the default pass criterion.
   deterministic guardrails always win and the mode is recorded as
   `deepseek_llm`.
 
+## Tender links, documents & timeline assumptions (0024)
+
+- **The source URL is the only discovery seed.** `portal_url` is derived from
+  `source_reference`; only absolute `http(s)` URLs are followed. The public
+  detail page may link once to a documents page, and that page may link to
+  attachments (two hops total). Non-HTTP references and portals whose notice
+  returns 404 are reported per tender instead of being guessed. TED is the one
+  adapter that reads the public eForms XML notice
+  (`/notice/{id}/xml`) instead of its JavaScript-only detail HTML; this yields
+  the structured deadlines, the official PDF and, when present, the
+  `CallForTendersDocumentReference` documents URL.
+- **Robots and login walls are terminal, not retryable.** `robots.txt`
+  disallow rules, redirects to a login page, authentication forms, CAPTCHAs and
+  password/paywall markers stop the hop, set `portal_login_required` and leave
+  the manual upload path available. The fetcher never submits credentials,
+  bypasses a wall or scrapes an authenticated area.
+- **Timeline extraction is deterministic and additive.** German/ISO absolute
+  dates, explicit times (including `24:00`), ranges and `Laufzeit` text are
+  parsed in `Europe/Berlin`; ambiguous or relative phrases are ignored rather
+  than fabricated. `published_at` is a timestamp derived from the publication
+  date at local midnight; existing non-null milestones are never overwritten,
+  and an on-demand fetch only fills blanks (`merge_missing_milestones`).
+- **The specified dates are distinct milestones.** `publication_date`/
+  `published_at`, `submission_deadline`, `questions_deadline_at`,
+  `bid_opening_at`, `contract_start_at` and `contract_end_at` are separate
+  fields. A portal label such as `Submissionstermin` maps to
+  `submission_deadline`, not bid opening. A date without a time becomes
+  `00:00` except a contract end, which becomes `23:59` so the final day remains
+  inclusive.
+- **The next milestone is "next after now".** The UI highlights the earliest
+  populated timestamp strictly after the current time; past milestones are
+  de-emphasised. Once at least one date is known, all six milestones render so
+  gaps are visible; unknown dates show `Not specified`. With no known dates the
+  card shows an empty-state prompt rather than an invented schedule.
+- **Grouping is stored, not inferred at render time.** New rows default to
+  `further_documents`; announcement/notice PDFs detected from their names or
+  paths become `announcement`. ZIP entries are named
+  `announcement/...` and `Further documents/...`, deduplicate collisions with a
+  numeric suffix, and omit quarantined/unscanned rows and outer ZIP containers
+  whose extracted children are present.
+- **Every file crosses ClamAV before use.** Individual download and ZIP routes
+  are authenticated and tender-scoped; a non-clean row returns `409` instead of
+  streaming. The on-demand fetch uses the same fail-closed scanner, 50 MB
+  download cap and traversal/bomb-safe ZIP expansion as manual uploads, writes
+  `TENDER_DOCUMENT_DOWNLOADED`, `TENDER_DOCUMENTS_ZIPPED` and
+  `TENDER_DOCUMENTS_FETCHED` audit events, and deduplicates clean content by
+  `(tender_id, sha256)`.
+- **The 0024 migration is reversible and non-destructive.** Upgrade adds the
+  tender document-URL/timeline columns and `tender_documents.document_group`/
+  `relative_path` with a validated check constraint; downgrade drops exactly
+  those additions. Backfilling uses
+  `scripts/backfill_tender_documents.py` (idempotent, `--dry-run`, `--limit`,
+  `--json`, `--no-qualify`) and never deletes tenders, suppliers or documents.
+- **Existing document upload/qualification stays available.** The tender
+  workspace's manual upload, qualification panel and source download are
+  unchanged; the new Important Links, grouped documents and timeline cards
+  surface the same persisted `tender_documents` rows.
+
 ## RFQ transport assumptions (SMTP fallback)
 
 - `RFQ_DISPATCH_TRANSPORT` defaults to `n8n`, preserving the signed webhook,

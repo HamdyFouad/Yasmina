@@ -109,10 +109,16 @@ def tender_to_orm(tender: Tender, *, dedup_hash: str | None = None) -> TenderORM
         procedure=tender.procedure,
         source_format=tender.source_format,
         source_reference=tender.source_reference,
+        documents_url=tender.documents_url,
         owner=tender.owner,
         dedup_hash=dedup_hash,
         cpv_codes=list(tender.cpv_codes),
         publication_date=tender.publication_date,
+        published_at=tender.published_at,
+        questions_deadline_at=tender.questions_deadline_at,
+        bid_opening_at=tender.bid_opening_at,
+        contract_start_at=tender.contract_start_at,
+        contract_end_at=tender.contract_end_at,
         submission_deadline=tender.submission_deadline,
         currency=tender.currency,
         status=tender.status,
@@ -138,9 +144,15 @@ def orm_to_tender(orm: TenderORM) -> Tender:
         procedure=orm.procedure,
         source_format=orm.source_format,
         source_reference=orm.source_reference,
+        documents_url=orm.documents_url,
         owner=orm.owner,
         cpv_codes=list(orm.cpv_codes or []),
         publication_date=orm.publication_date,
+        published_at=orm.published_at,
+        questions_deadline_at=orm.questions_deadline_at,
+        bid_opening_at=orm.bid_opening_at,
+        contract_start_at=orm.contract_start_at,
+        contract_end_at=orm.contract_end_at,
         submission_deadline=orm.submission_deadline,
         currency=orm.currency,
         status=orm.status,
@@ -366,6 +378,29 @@ class TenderRepository:
             return
         orm.document_access_status = status
         await self.session.commit()
+
+    async def update_tender_fields(self, tender_id: UUID, values: dict[str, Any]) -> StoredTender | None:
+        """Update whitelisted portal metadata/timeline fields and return the row."""
+
+        allowed = {
+            "documents_url",
+            "published_at",
+            "questions_deadline_at",
+            "bid_opening_at",
+            "contract_start_at",
+            "contract_end_at",
+            "document_access_status",
+        }
+        orm = await self.session.get(TenderORM, tender_id)
+        if orm is None:
+            return None
+        for key, value in values.items():
+            if key in allowed:
+                setattr(orm, key, value)
+        orm.updated_at = datetime.now(UTC)
+        await self.session.commit()
+        await self.session.refresh(orm)
+        return self._stored(orm, load_document=False)
 
     async def set_owner(
         self,

@@ -25,6 +25,12 @@ from src.scrapers.models import (
     parse_portal_date,
     parse_portal_datetime,
 )
+from src.services.portal_documents import (
+    extract_document_candidates,
+    extract_documents_url,
+    is_login_wall,
+)
+from src.services.tender_timeline import extract_milestones_from_text
 
 __all__ = ["HTMLPortalScraper"]
 
@@ -86,7 +92,18 @@ _DETAIL_HINTS = (
     "/vergabe",
 )
 _DETAIL_REJECTS = ("publisher", "apply", "mailto:", "javascript:", "#")
-_ATTACHMENT_SUFFIXES = (".pdf", ".x83", ".d83", ".x84", ".zip", ".xml")
+_ATTACHMENT_SUFFIXES = (
+    ".pdf",
+    ".x83",
+    ".d83",
+    ".x84",
+    ".zip",
+    ".xml",
+    ".xlsx",
+    ".xls",
+    ".docx",
+    ".csv",
+)
 _ATTACHMENT_REJECTS = ("mailto:", "javascript:", "#", "apply")
 _MAX_DIAGNOSTIC_ISSUES = 50
 
@@ -317,6 +334,8 @@ class _ParsedCard:
     portal_id: str
     text: str
     raw_object: str | None
+    documents_url: str | None = None
+    milestones: tuple[tuple[str, datetime], ...] = ()
 
 
 class HTMLPortalScraper(BaseScraper):
@@ -476,11 +495,64 @@ class HTMLPortalScraper(BaseScraper):
         page: ScrapedPage,
         *,
         limit: int,
-    ) -> tuple[list[PortalAttachment], list[str], list[str]]:
+        documents_url: str | None = None,
+    ) -> tuple[
+        list[PortalAttachment],
+        list[str],
+        list[str],
+        str | None,
+        bool,
+        str | None,
+    ]:
+        """Download direct files plus public files behind one documents hop."""
+
         attachments: list[PortalAttachment] = []
         errors: list[str] = []
         object_names: list[str] = []
-        for link in self.parse_attachment_links(page.text, page.final_url)[:limit]:
+        raw_document_object: str | None = None
+        login_required = False
+        resolved_documents_url = documents_url or extract_documents_url(page.text, page.final_url)
+
+        links: dict[str, _AttachmentLink] = {
+            link.url: link for link in self.parse_attachment_links(page.text, page.final_url)
+        }
+        for candidate in extract_document_candidates(page.text, page.final_url):
+            links.setdefault(
+                candidate.url,
+                _AttachmentLink(url=candidate.url, filename=candidate.filename),
+            )
+
+        if resolved_documents_url and resolved_documents_url not in {page.url, page.final_url}:
+            try:
+                documents_page = await self.fetch(resolved_documents_url)
+                raw_document_object = documents_page.archived_object
+                if is_login_wall(
+                    documents_page.text,
+                    status_code=documents_page.status_code,
+                    final_url=documents_page.final_url,
+                ):
+                    login_required = True
+                    errors.append(f"{resolved_documents_url}: documents page requires login")
+                else:
+                    for link in self.parse_attachment_links(documents_page.text, documents_page.final_url):
+                        links.setdefault(
+                            link.url,
+                            _AttachmentLink(url=link.url, filename=link.filename),
+                        )
+                    for candidate in extract_document_candidates(
+                        documents_page.text, documents_page.final_url
+                    ):
+                        links.setdefault(
+                            candidate.url,
+                            _AttachmentLink(url=candidate.url, filename=candidate.filename),
+                        )
+            except Exception as exc:
+                status_code = getattr(exc, "status_code", None)
+                if status_code in {401, 403}:
+                    login_required = True
+                errors.append(f"{resolved_documents_url}: documents fetch failed: {exc}")
+
+        for link in list(links.values())[:limit]:
             try:
                 artifact = await self.download_attachment(link.url, filename=link.filename)
             except Exception as exc:
@@ -493,15 +565,31 @@ class HTMLPortalScraper(BaseScraper):
                     object_name=artifact.object_name,
                     content_type=artifact.content_type,
                     kind=self._attachment_kind(artifact),
+                    document_group=(
+                        "announcement"
+                        if any(
+                            hint in artifact.filename.casefold()
+                            for hint in ("bekanntmachung", "notice", "veroeffentlichung", "veröffentlichung")
+                        )
+                        else "further_documents"
+                    ),
                 )
             )
             object_names.append(artifact.object_name)
-        return attachments, errors, object_names
+        return (
+            attachments,
+            errors,
+            object_names,
+            resolved_documents_url,
+            login_required,
+            raw_document_object,
+        )
 
     def parse_detail(self, html: str, url: str, *, raw_object: str | None = None) -> _ParsedCard:
         url = str(url)
         soup = BeautifulSoup(html, "html.parser")
         text = _text(soup.body or soup)
+        milestones = extract_milestones_from_text(text)
         heading = next(
             (
                 _clean(node.get_text(" ", strip=True))
@@ -521,6 +609,8 @@ class HTMLPortalScraper(BaseScraper):
             portal_id=hashlib.sha256(url.encode("utf-8")).hexdigest()[:16],
             text=text,
             raw_object=raw_object,
+            documents_url=extract_documents_url(html, url),
+            milestones=tuple(milestones.items()),
         )
 
     def _merge_detail(self, card: _ParsedCard, detail: _ParsedCard) -> _ParsedCard:
@@ -536,6 +626,8 @@ class HTMLPortalScraper(BaseScraper):
             else detail.procedure,
             raw_object=detail.raw_object or card.raw_object,
             text=card.text if len(card.text) >= len(detail.text) else detail.text,
+            documents_url=card.documents_url or detail.documents_url,
+            milestones={**dict(detail.milestones), **dict(card.milestones)},
         )
 
     def _needs_detail(self, card: _ParsedCard) -> bool:
@@ -552,12 +644,15 @@ class HTMLPortalScraper(BaseScraper):
         *,
         attachments: tuple[PortalAttachment, ...] = (),
         raw_objects: tuple[str, ...] = (),
+        documents_url: str | None = None,
+        documents_login_required: bool = False,
     ) -> DiscoveredTender | None:
         if card.deadline is None:
             return None
         matched = filter_hygiene_cpv(card.cpv_codes)
         if not matches_target(card.cpv_codes, card.title, card.text):
             return None
+        milestones = dict(card.milestones)
         return DiscoveredTender(
             portal=self.portal_name,
             portal_code=self.portal_code,
@@ -573,9 +668,17 @@ class HTMLPortalScraper(BaseScraper):
             raw_object=card.raw_object,
             raw_objects=raw_objects,
             attachments=attachments,
+            documents_url=documents_url or card.documents_url,
+            published_at=milestones.get("published_at"),
+            questions_deadline_at=milestones.get("questions_deadline_at"),
+            bid_opening_at=milestones.get("bid_opening_at"),
+            contract_start_at=milestones.get("contract_start_at"),
+            contract_end_at=milestones.get("contract_end_at"),
             metadata={
                 "listing": "portal-html",
                 "portal_id": card.portal_id,
+                "documents_url": documents_url or card.documents_url,
+                "documents_login_required": documents_login_required,
             },
         )
 
@@ -634,6 +737,9 @@ class HTMLPortalScraper(BaseScraper):
                 detail_page: ScrapedPage | None = None
                 attachments: tuple[PortalAttachment, ...] = ()
                 attachment_objects: list[str] = []
+                documents_url: str | None = None
+                documents_login_required = False
+                raw_document_object: str | None = None
                 needs_detail = self.fetch_details and self._needs_detail(card)
                 should_fetch_detail = needs_detail or (
                     self.harvest_attachments and self.settings.scraper_harvest_attachments
@@ -649,14 +755,19 @@ class HTMLPortalScraper(BaseScraper):
                         )
                         if needs_detail:
                             card = self._merge_detail(card, detail)
+                        documents_url = detail.documents_url
                         if self.harvest_attachments and self.settings.scraper_harvest_attachments:
                             (
                                 harvested,
                                 attachment_errors,
                                 attachment_objects,
+                                documents_url,
+                                documents_login_required,
+                                raw_document_object,
                             ) = await self._harvest_attachments(
                                 detail_page,
                                 limit=self.settings.scraper_max_attachments,
+                                documents_url=documents_url,
                             )
                             attachments = tuple(harvested)
                             errors.extend(attachment_errors)
@@ -702,6 +813,7 @@ class HTMLPortalScraper(BaseScraper):
                     for name in (
                         page.archived_object,
                         detail_page.archived_object if detail_page is not None else None,
+                        raw_document_object,
                         *attachment_objects,
                     )
                     if name
@@ -711,6 +823,8 @@ class HTMLPortalScraper(BaseScraper):
                         card,
                         attachments=attachments,
                         raw_objects=raw_objects,
+                        documents_url=documents_url,
+                        documents_login_required=documents_login_required,
                     )
                 except Exception as exc:
                     errors.append(f"{card.url}: invalid metadata: {exc}")

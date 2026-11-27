@@ -5,8 +5,10 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import tempfile
+import zipfile
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from time import perf_counter
 from typing import Any
 from urllib.parse import quote
@@ -16,7 +18,9 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, Up
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
+from starlette.responses import StreamingResponse
 
 from src.agents.checkpoint import SqlAlchemyCheckpointSaver
 from src.agents.graph import run_agent_async
@@ -59,6 +63,7 @@ from src.models.enums import (
     AuditEventType,
     ClamAVStatus,
     DocumentAccessStatus,
+    DocumentGroup,
     DocumentSource,
     ProcurementProcedure,
     TenderSourceFormat,
@@ -89,11 +94,13 @@ from src.repositories.tender_repository import (
 from src.repositories.user_repository import UserRepository
 from src.services.audit_service import AuditService, AuditServiceError
 from src.services.matching_service import HybridMatchingService, MatchingError, MatchResult
+from src.services.portal_fetcher import PortalDocumentFetcher
 from src.services.tender_documents import (
     DocumentIngestionError,
     DocumentIngestor,
     DocumentRejectedError,
     TenderDocumentError,
+    classify_document_group,
     detect_mime_type,
     extract_document_text,
     load_tender_document,
@@ -122,6 +129,8 @@ def _match_payload(result: MatchResult) -> dict[str, Any]:
 
 def _stored_payload(stored: StoredTender, *, include_documents: bool = False) -> dict[str, Any]:
     payload = stored.tender.model_dump(mode="json")
+    payload["portal_url"] = stored.tender.source_reference
+    payload["source_url"] = stored.tender.source_reference
     payload["document_access_status"] = stored.document_access_status
     payload["qualification"] = qualification_dict(stored.qualification)
     payload["document_count"] = len(stored.documents)
@@ -134,6 +143,41 @@ def _tender_or_404(tender_id: UUID, stored: StoredTender | None) -> StoredTender
     if stored is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="tender not found")
     return stored
+
+
+def _zip_component(value: str) -> str:
+    cleaned = Path(value.replace("\\", "/")).name.replace("\x00", "")
+    return cleaned or "document"
+
+
+def _zip_relative_path(row: TenderDocument) -> str:
+    group_folder = "announcement" if row.document_group is DocumentGroup.ANNOUNCEMENT else "Further documents"
+    relative = (row.relative_path or row.filename).replace("\\", "/")
+    parts = [
+        _zip_component(part) for part in PurePosixPath(relative).parts if part not in {"", ".", "..", "/"}
+    ]
+    return "/".join([group_folder, *(parts or [_zip_component(row.filename)])])
+
+
+def _downloadable_documents(documents: tuple[TenderDocument, ...]) -> list[TenderDocument]:
+    parent_ids = {row.parent_document_id for row in documents if row.parent_document_id}
+    downloadable: list[TenderDocument] = []
+    for row in documents:
+        if row.clamav_status is not ClamAVStatus.CLEAN:
+            continue
+        suffix = Path(row.filename).suffix.casefold()
+        if suffix == ".zip" and row.id in parent_ids:
+            continue
+        downloadable.append(row)
+    return downloadable
+
+
+def _iter_spool(spool: Any, chunk_size: int = 1024 * 1024) -> Iterator[bytes]:
+    while True:
+        chunk = spool.read(chunk_size)
+        if not chunk:
+            break
+        yield chunk
 
 
 async def _stored_with_document(
@@ -411,6 +455,200 @@ async def upload_tender_documents(
     return response
 
 
+@router.get("/{tender_id}/documents/{doc_id}/download")
+async def download_tender_document_file(
+    tender_id: UUID,
+    doc_id: UUID,
+    repository: TenderRepository = Depends(get_tender_repository),
+    storage: MinioObjectStorage = Depends(get_object_storage),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+) -> Response:
+    """Stream one clean tender document from object storage."""
+
+    stored = _tender_or_404(tender_id, await repository.get(tender_id))
+    _ensure_tender_access(stored.tender, principal)
+    row = next((item for item in stored.documents if item.id == doc_id), None)
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="document not found")
+    if row.clamav_status is not ClamAVStatus.CLEAN:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="quarantined or unscanned documents cannot be downloaded",
+        )
+    try:
+        data = await storage.get_bytes(row.minio_object_key)
+    except ObjectStorageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"object storage unavailable: {exc}",
+        ) from exc
+    filename = _zip_component(row.filename)
+    ascii_name = filename.encode("ascii", "replace").decode("ascii")
+    try:
+        await audit.append(
+            event_type=AuditEventType.TENDER_DOCUMENT_DOWNLOADED,
+            actor=principal.sub,
+            entity_type="tender_document",
+            entity_id=str(row.id),
+            payload={
+                "tender_id": str(tender_id),
+                "filename": filename,
+                "document_group": row.document_group.value,
+                "byte_size": row.byte_size,
+            },
+        )
+    except AuditServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"audit log unavailable: {exc}",
+        ) from exc
+    return Response(
+        content=data,
+        media_type=row.mime_type or "application/octet-stream",
+        headers={
+            "Content-Disposition": (
+                f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
+            ),
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/{tender_id}/documents/download-all")
+async def download_all_tender_documents(
+    tender_id: UUID,
+    repository: TenderRepository = Depends(get_tender_repository),
+    storage: MinioObjectStorage = Depends(get_object_storage),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+) -> StreamingResponse:
+    """Stream all clean documents as one grouped ZIP archive."""
+
+    stored = _tender_or_404(tender_id, await repository.get(tender_id))
+    _ensure_tender_access(stored.tender, principal)
+    documents = _downloadable_documents(stored.documents)
+    if not documents:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="no clean downloadable documents",
+        )
+
+    spool = tempfile.SpooledTemporaryFile(  # noqa: SIM115 - streamed after return
+        max_size=32 * 1024 * 1024, mode="w+b"
+    )
+    included: list[TenderDocument] = []
+    used_names: set[str] = set()
+    try:
+        with zipfile.ZipFile(spool, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
+            for row in documents:
+                try:
+                    data = await storage.get_bytes(row.minio_object_key)
+                except ObjectStorageError:
+                    continue
+                name = _zip_relative_path(row)
+                if name in used_names:
+                    stem = Path(name).stem
+                    suffix = Path(name).suffix
+                    counter = 2
+                    while f"{stem}-{counter}{suffix}" in used_names:
+                        counter += 1
+                    name = f"{stem}-{counter}{suffix}"
+                used_names.add(name)
+                archive.writestr(name, data)
+                included.append(row)
+        if not included:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="no clean downloadable documents",
+            )
+        size = spool.tell()
+        spool.seek(0)
+        filename = f"{_zip_component(stored.tender.tender_number)}-documents.zip"
+        ascii_name = filename.encode("ascii", "replace").decode("ascii")
+        await audit.append(
+            event_type=AuditEventType.TENDER_DOCUMENTS_ZIPPED,
+            actor=principal.sub,
+            entity_type="tender",
+            entity_id=str(tender_id),
+            payload={
+                "filename": filename,
+                "document_count": len(included),
+                "announcement_count": sum(
+                    1 for row in included if row.document_group is DocumentGroup.ANNOUNCEMENT
+                ),
+                "byte_size": size,
+            },
+        )
+        return StreamingResponse(
+            _iter_spool(spool),
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": (
+                    f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
+                ),
+                "Content-Length": str(size),
+                "X-Content-Type-Options": "nosniff",
+            },
+            background=BackgroundTask(spool.close),
+        )
+    except Exception:
+        spool.close()
+        raise
+
+
+@router.post("/{tender_id}/documents/fetch")
+async def fetch_tender_documents(
+    tender_id: UUID,
+    settings: Settings = Depends(get_app_settings),
+    session: AsyncSession = Depends(get_session),
+    repository: TenderRepository = Depends(get_tender_repository),
+    scanner: ClamAVScanner = Depends(get_clamav_scanner),
+    storage: MinioObjectStorage = Depends(get_object_storage),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.ADMIN)),
+) -> dict[str, Any]:
+    """Fetch public portal documents and fill missing milestones on demand."""
+
+    stored = _tender_or_404(tender_id, await repository.get(tender_id))
+    _ensure_tender_access(stored.tender, principal)
+    fetcher = PortalDocumentFetcher(
+        session,
+        settings,
+        storage,
+        scanner,
+        audit=audit,
+    )
+    try:
+        result = await fetcher.fetch(tender_id, actor=principal.sub)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    qualification = None
+    try:
+        qualification = await TenderQualificationService(
+            session,
+            settings,
+            audit=audit,
+        ).evaluate(tender_id, actor=principal.sub, force=True)
+    except Exception as exc:
+        result.errors.append(f"qualification refresh failed: {exc}")
+    return {
+        "tender_id": str(tender_id),
+        "documents_url": result.documents_url,
+        "documents_fetched": result.documents_fetched,
+        "documents_skipped": result.documents_skipped,
+        "login_required": result.login_required,
+        "milestones_filled": result.milestones_filled,
+        "errors": result.errors,
+        "qualification": (
+            qualification_dict(qualification.qualification) if qualification is not None else None
+        ),
+    }
+
+
 @router.patch("/{tender_id}/owner")
 async def assign_tender_owner(
     tender_id: UUID,
@@ -635,6 +873,7 @@ async def upload_tender(
                 sha256=hashlib.sha256(data).hexdigest(),
                 minio_object_key=object_name,
                 source=DocumentSource.MANUAL_UPLOAD,
+                document_group=classify_document_group(filename),
                 clamav_status=ClamAVStatus.CLEAN,
                 extraction_status=extraction.status,
                 extracted_text=extraction.text,

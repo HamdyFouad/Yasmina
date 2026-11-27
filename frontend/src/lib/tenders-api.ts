@@ -8,6 +8,7 @@ import type {
   TenderListResponse,
   TenderOwnerResponse,
   TenderStatus,
+  TenderDocumentFetchResponse,
   UploadTenderDocumentsResponse,
   UploadTenderResponse,
 } from '@/types/domain'
@@ -63,6 +64,45 @@ export async function downloadTenderDocument(
     fallbackFilename || 'tender-document',
   )
   saveBlob(response.data, filename)
+}
+
+export async function downloadTenderDocumentFile(
+  tenderId: string,
+  documentId: string,
+  fallbackFilename: string,
+): Promise<void> {
+  const response = await api.get<Blob>(
+    `/tenders/${tenderId}/documents/${documentId}/download`,
+    { responseType: 'blob' },
+  )
+  const filename = filenameFromDisposition(
+    response.headers['content-disposition'],
+    fallbackFilename || 'tender-document',
+  )
+  saveBlob(response.data, filename)
+}
+
+export async function downloadAllTenderDocuments(
+  tenderId: string,
+  fallbackFilename: string,
+): Promise<void> {
+  const response = await api.get<Blob>(`/tenders/${tenderId}/documents/download-all`, {
+    responseType: 'blob',
+  })
+  const filename = filenameFromDisposition(
+    response.headers['content-disposition'],
+    fallbackFilename || 'tender-documents.zip',
+  )
+  saveBlob(response.data, filename)
+}
+
+export async function fetchTenderDocuments(
+  tenderId: string,
+): Promise<TenderDocumentFetchResponse> {
+  const response = await api.post<TenderDocumentFetchResponse>(
+    `/tenders/${tenderId}/documents/fetch`,
+  )
+  return response.data
 }
 
 export async function uploadTender(

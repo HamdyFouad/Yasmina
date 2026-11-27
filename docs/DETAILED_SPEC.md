@@ -243,6 +243,26 @@ quarantine state, retention jobs and object/artifact ownership.
   deleting a tender cascades its documents and qualification. `tenders.
   document_access_status` distinguishes downloaded, manual, no-attachment,
   login-gated and error states without ever bypassing portal authentication.
+- `tender_documents.document_group` is exactly `announcement` or
+  `further_documents`; ZIP downloads preserve that grouping and exclude
+  quarantined rows. `relative_path` keeps the portal folder structure for
+  individual downloads and ZIP entries.
+- `tenders.documents_url`, `published_at`, `questions_deadline_at`,
+  `bid_opening_at`, `contract_start_at` and `contract_end_at` back the Important
+  Links card and the six-milestone timeline. The next milestone is the earliest
+  timestamp after `now()` in `Europe/Berlin`; missing dates render as
+  `Not specified`. Timeline extraction is deterministic and never guesses.
+- Document discovery is a bounded two-hop HTTP fetch from the tender's public
+  source URL (detail page → documents page → attachments). Robots rules, login
+  walls, CAPTCHAs and non-HTTP references stop discovery; they never trigger
+  authentication bypass. Every downloaded file passes ClamAV before storage,
+  unpacking or parsing.
+- `GET /tenders/{id}/documents/{doc_id}/download` streams one clean document,
+  `GET /tenders/{id}/documents/download-all` streams a grouped ZIP and
+  `POST /tenders/{id}/documents/fetch` performs an on-demand public portal
+  harvest, fills missing timeline fields and refreshes qualification. All three
+  are authenticated, tender-scoped and audited; downloads refuse quarantined or
+  unscanned rows.
 
 **Authoritative code:** `src/models/orm.py`, `alembic/versions/*`,
 `src/services/audit_service.py`, `src/repositories/invoice_event_repository.py`,

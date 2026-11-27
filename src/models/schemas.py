@@ -189,11 +189,17 @@ class Tender(YasminaSchema):
     procedure: ProcurementProcedure
     source_format: TenderSourceFormat
     source_reference: Annotated[str, Field(max_length=512)] | None = None
+    documents_url: Annotated[str, Field(max_length=1000)] | None = None
     owner: Annotated[str, Field(max_length=128)] | None = None
     cpv_codes: list[CpvCode] = Field(default_factory=list)
 
     publication_date: date | None = None
+    published_at: AwareDatetime | None = None
+    questions_deadline_at: AwareDatetime | None = None
     submission_deadline: AwareDatetime
+    bid_opening_at: AwareDatetime | None = None
+    contract_start_at: AwareDatetime | None = None
+    contract_end_at: AwareDatetime | None = None
 
     currency: Currency = Currency.EUR
     status: TenderStatus = TenderStatus.DRAFT

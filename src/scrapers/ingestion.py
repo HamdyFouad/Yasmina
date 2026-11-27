@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any, Protocol
 from uuid import UUID
 
-from src.models.enums import AuditEventType
+from src.models.enums import AuditEventType, DocumentAccessStatus
 from src.models.schemas import Tender
 from src.repositories.ingestion_repository import TenderIngestionJobRepository
 from src.repositories.tender_repository import StoredTender, TenderRepository, TenderRepositoryError
@@ -136,6 +136,10 @@ class PortalIngestionBridge:
                 await self.repository.session.rollback()
             raise PortalIngestionError(f"cannot enqueue portal tender: {exc}") from exc
 
+        if discovered.metadata.get("documents_login_required"):
+            await self.repository.set_document_access_status(
+                stored.tender.id, DocumentAccessStatus.PORTAL_LOGIN_REQUIRED
+            )
         if self.audit is not None:
             try:
                 await self.audit.append(

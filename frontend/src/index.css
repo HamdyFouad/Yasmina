@@ -83,6 +83,31 @@
     container-type: inline-size;
   }
 
+  /* Tender document cards live in a split sheet; measure the card itself. */
+  .tender-document-shell,
+  .tender-timeline-shell {
+    container-type: inline-size;
+  }
+
+  .tender-document-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  @container (width < 30rem) {
+    .tender-document-toolbar {
+      width: 100%;
+      flex-direction: column;
+      align-items: stretch;
+    }
+
+    .tender-document-toolbar > * {
+      width: 100%;
+    }
+  }
+
   /*
    * Procurement workspace metrics and exception cards. The grid measures its
    * own inline size so the same components work in the main pane, a split

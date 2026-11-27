@@ -359,6 +359,7 @@ portals:
           - deadline
           - classification-cpv
           - publication-date
+          - links
         limit: 100
         scope: ACTIVE
         paginationMode: ITERATION

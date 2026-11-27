@@ -89,7 +89,7 @@ Reports and traces land in `playwright-report/` and `test-results/`.
 | `/forgot-password` | Public username form calling `POST /auth/password/reset/request`; always shows the same confirmation. |
 | `/reset-password` | Public token + new-password form calling `POST /auth/password/reset`, with inline validation and success state. |
 | `/` | Overview: owner-scoped KPI cards, gross invoiced/paid/outstanding, recent audit events (admin/viewer), ERPNext outbox counts (admin/viewer) and session details. |
-| `/tenders` | Paginated tender board with status filter. The header uploads GAEB `.x83`/`.d83` or PDF tenders, shows ClamAV/parse errors and structural warnings, reviews normalized positions and lets an admin reassign the owner. Rows open a detail sheet with metadata, source download, supplier-quote comparison (price, validity, delivery, n8n/dashboard source), manual quote entry, RFQ dispatch, hybrid catalogue matching, linked offers and an offer-creation dialog: choose a persisted quote or manual costs, margin, freight flat, pallet unit/count, live `/price` VAT/totals preview, then `/workflow` draft creation. |
+| `/tenders` | Paginated tender board with status filter. The header uploads GAEB `.x83`/`.d83` or PDF tenders, shows ClamAV/parse errors and structural warnings, reviews normalized positions and lets an admin reassign the owner. Rows open a detail sheet with **Important Links** (`View tender`, `Procurement documents`), a collapsible **Tender documents** folder tree (`announcement` / `Further documents` with sizes, individual downloads, `Download all as ZIP`, upload and on-demand portal fetch), a six-milestone vertical **Timeline** with the next deadline highlighted, metadata, source download, supplier-quote comparison (price, validity, delivery, n8n/dashboard source), manual quote entry, RFQ dispatch, hybrid catalogue matching, linked offers and an offer-creation dialog: choose a persisted quote or manual costs, margin, freight flat, pallet unit/count, live `/price` VAT/totals preview, then `/workflow` draft creation. |
 | `/offers` | Paginated offer workspace with status and owner filters, a responsive table, a detail side panel (server VAT breakdown, signature state, line items, approved `.x84` bid download) and the approver/admin four-eyes approval dialog with an optional “Generate e-invoice” section (buyer, Leitweg-ID, due date, IBAN, payment terms). `?offer=<id>` deep-links the side panel (used by the Outbox and offer-creation handoff). |
 | `/invoices` | Responsive invoice table with status filter, PDF (ZUGFeRD) and XML (XRechnung) downloads, the admin-only "Mark as paid" dialog and an invoice detail sheet (authoritative totals, line items including freight/pallet surcharges, VAT breakdown, credit-note history with credit-note PDF/XML downloads, document downloads, verified GoBD event timeline, admin-only credit-note/cancel/email dialogs with inline validation). |
 | `/procurement` | Sales/admin procurement workspace: container-query KPI grid, accepted-quote → draft PO dialog, PO lifecycle actions (send/confirm/deliver/cancel), delivery progress, supplier-invoice recording with PO-prefilled line quantities/prices, deterministic matching and re-match, an exception queue for total/delivery/quantity/price deviations, and quoted vs actual invoice margin with variance and coverage. Read-only for approvers/viewers. |
@@ -134,7 +134,10 @@ Reports and traces land in `playwright-report/` and `test-results/`.
   `POST /auth/users/{username}/lock|unlock`,
   `POST /auth/users/{username}/password/reset`
 - `POST /tenders/upload`, `PATCH /tenders/{id}/owner`,
-  `GET /tenders`, `GET /tenders/{id}`, `GET /tenders/{id}/document`
+  `GET /tenders`, `GET /tenders/{id}`, `GET /tenders/{id}/document`,
+  `GET /tenders/{id}/documents/{doc_id}/download`,
+  `GET /tenders/{id}/documents/download-all`,
+  `POST /tenders/{id}/documents/fetch`
 - `POST /tenders/{id}/match`, `POST /tenders/{id}/price`,
   `POST /tenders/{id}/workflow`
 - `GET /supplier-quotes?tender_id={id}`, `GET /supplier-quotes/{id}`,
