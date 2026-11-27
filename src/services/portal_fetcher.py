@@ -538,6 +538,7 @@ def _extract_cosinex_links(html: str, page_url: str) -> list[_CosinexLink]:
             "/documents/address/" in path_folded
             or "/documents/archive/" in path_folded
             or "/documents/download" in path_folded
+            or "iresourcelistener" in query
             or (is_wicket_download and bool(label or filename_hint))
             or label_hit
         )

@@ -50,6 +50,7 @@ def test_extracts_direct_and_wicket_downloads_without_extension_filtering() -> N
          title="Die Datei herunterladen"></a>
       <a href="?wicket:interface=:1:documents:2:ILinkListener::">Alle Dokumente als ZIP-Datei herunterladen</a>
       <a href="?wicket:interface=:2:documents:3:IResourceListener::">Anlage 3</a>
+      <a href="?wicket:interface=:3:documents:4:IResourceListener::"></a>
     </body></html>
     """
     links = _extract_cosinex_links(html, f"{BASE}/documents?1")
@@ -64,10 +65,11 @@ def test_extracts_direct_and_wicket_downloads_without_extension_filtering() -> N
     assert direct.document_group is DocumentGroup.FURTHER_DOCUMENTS
     assert not direct.is_archive
     wicket = [link for link in links if link.relative_path is None]
-    assert len(wicket) == 2
+    assert len(wicket) == 3
     archive = next(link for link in wicket if link.is_archive)
     assert archive.label == "Alle Dokumente als ZIP-Datei herunterladen"
     assert any(not link.is_archive and link.label == "Anlage 3" for link in wicket)
+    assert any(not link.is_archive and not link.label for link in wicket)
 
 
 def test_reads_filename_from_content_disposition_and_content_type() -> None:
