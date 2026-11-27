@@ -734,8 +734,9 @@ class CosinexVmpSatelliteAdapter:
                     for row in rows:
                         if row.extracted_text:
                             text_chunks.append(row.extracted_text)
-                    archive_ok = True
-                    break
+                    archive_ok = len(rows) > 1
+                    if archive_ok:
+                        break
                 if not archive_ok and not login_required:
                     for link in files[: self.owner.settings.scraper_max_attachments]:
                         try:
@@ -777,13 +778,11 @@ class CosinexVmpSatelliteAdapter:
         """Reuse a clean previously expanded ZIP instead of adding a duplicate parent."""
 
         expected = (link.filename_hint or "").casefold()
-        if not expected:
-            return None
         children = {row.parent_document_id for row in self.stored.documents if row.parent_document_id}
         for row in self.stored.documents:
             if (
-                row.filename.casefold() == expected
-                and row.filename.casefold().endswith(".zip")
+                row.filename.casefold().endswith(".zip")
+                and (not expected or row.filename.casefold() == expected)
                 and row.clamav_status is ClamAVStatus.CLEAN
                 and row.id in children
             ):
