@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from email.message import EmailMessage
 from email.utils import formataddr
 from typing import Any
@@ -16,6 +17,8 @@ from typing import Any
 import aiosmtplib
 
 from src.config import Settings
+from src.models.schemas import Tender
+from src.services.rfq_mailer import build_rfq_email
 
 __all__ = ["SmtpError", "SmtpNotifier"]
 
@@ -43,7 +46,7 @@ class SmtpNotifier:
     def configured(self) -> bool:
         return bool(self.settings.smtp_host and self.sender_email)
 
-    async def _send(self, message: EmailMessage, *, context: str) -> bool:
+    async def _deliver(self, message: EmailMessage, *, context: str) -> str | None:
         password = self.settings.smtp_password
         try:
             await self._sender(
@@ -58,9 +61,12 @@ class SmtpNotifier:
             )
         except (aiosmtplib.SMTPException, OSError, TimeoutError) as exc:
             logger.warning("SMTP %s delivery failed: %s", context, exc)
-            return False
+            return str(exc)
         logger.info("SMTP %s message sent", context)
-        return True
+        return None
+
+    async def _send(self, message: EmailMessage, *, context: str) -> bool:
+        return await self._deliver(message, context=context) is None
 
     async def send_password_reset(
         self,
@@ -130,6 +136,39 @@ class SmtpNotifier:
             filename=f"{invoice_number}.xml",
         )
         return await self._send(message, context="invoice")
+
+    async def send_rfq(
+        self,
+        recipient: str,
+        *,
+        tender: Tender,
+        supplier_name: str,
+        contact_name: str | None,
+        response_deadline: datetime | None,
+        notes: str | None,
+    ) -> None:
+        """Send one supplier-facing RFQ and raise a clear SMTP error on failure."""
+
+        if not self.configured:
+            raise SmtpError("SMTP is not configured")
+        if not recipient.strip():
+            raise SmtpError("recipient e-mail address is missing")
+        try:
+            message = build_rfq_email(
+                settings=self.settings,
+                tender=tender,
+                recipient=recipient,
+                supplier_name=supplier_name,
+                contact_name=contact_name,
+                sender_email=self.sender_email,
+                response_deadline=response_deadline,
+                notes=notes,
+            )
+        except Exception as exc:
+            raise SmtpError(f"could not build RFQ e-mail: {exc}") from exc
+        error = await self._deliver(message, context="rfq")
+        if error is not None:
+            raise SmtpError(f"SMTP delivery failed: {error}")
 
     async def send_dunning(
         self,

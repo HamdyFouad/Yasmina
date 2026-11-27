@@ -182,6 +182,15 @@ the public health surface.
   soft risks stay separate so the UI can filter for recommended bids without
   hiding uncertainty. DeepSeek may add narrative/risks but cannot remove a hard
   blocker or raise a capped score.
+- `RFQ_DISPATCH_TRANSPORT=n8n` (default) keeps the signed webhook envelope and
+  idempotency ledger unchanged. `RFQ_DISPATCH_TRANSPORT=smtp` sends one
+  bilingual German/English RFQ e-mail per supplier through the existing
+  `SMTP_*` relay, including tender number/title/client, positions and
+  quantities, submission/response deadlines, notes, reply instructions and
+  sender company details. SMTP success records `status=sent`/`dispatch_status=SENT`;
+  per-recipient SMTP failures persist a clear error, return 502 and keep the
+  failed reservation retryable. The dashboard derives its success/error copy
+  from the response transport rather than assuming n8n.
 
 **Authoritative code:** `src/api/security.py`, `src/api/deps.py`,
 `src/api/schemas.py`, `src/api/routes/*.py`, `src/repositories/procurement_repository.py`,

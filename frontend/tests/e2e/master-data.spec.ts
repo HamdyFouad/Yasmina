@@ -71,6 +71,8 @@ test('admin manages suppliers and customers and uses the RFQ address book', asyn
 
   // The RFQ dialog reads the saved supplier address book and prefills the envelope.
   await page.getByRole('link', { name: 'Tenders', exact: true }).click()
+  await page.getByLabel('Search tenders').fill(fixtures.tender_number)
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
   const tenderRow = page.getByRole('row', {
     name: new RegExp(escapeRegExp(fixtures.tender_number)),
   })

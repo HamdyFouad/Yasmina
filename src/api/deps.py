@@ -16,6 +16,7 @@ from src.integrations.clamav_client import ClamAVScanner
 from src.integrations.erpnext_client import ERPNextClient
 from src.integrations.minio_client import MinioObjectStorage
 from src.integrations.n8n_client import N8nClient
+from src.integrations.smtp_notifier import SmtpNotifier
 from src.repositories.audit_repository import AuditLogRepository
 from src.repositories.catalog_repository import CatalogRepository
 from src.repositories.credit_note_repository import CreditNoteRepository
@@ -71,6 +72,7 @@ __all__ = [
     "get_reporting_repository",
     "get_refresh_token_repository",
     "get_session",
+    "get_smtp_notifier",
     "get_supplier_quote_repository",
     "get_supplier_repository",
     "get_tender_repository",
@@ -205,6 +207,12 @@ def get_n8n_client(
     settings: Settings = Depends(get_app_settings),
 ) -> N8nClient:
     return N8nClient(settings)
+
+
+def get_smtp_notifier(
+    settings: Settings = Depends(get_app_settings),
+) -> SmtpNotifier:
+    return SmtpNotifier(settings)
 
 
 def get_integration_repository(

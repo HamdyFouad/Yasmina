@@ -804,10 +804,14 @@ export interface RfqDispatchRequest {
 
 export interface RfqDispatchResponse {
   status: string
+  dispatch_status?: 'SENT'
+  transport?: 'n8n' | 'smtp'
   event_id: string
   idempotency_key: string
-  webhook_status: number
-  n8n_response: Record<string, unknown> | string | null
+  webhook_status?: number
+  n8n_response?: Record<string, unknown> | string | null
+  recipient_count?: number
+  recipients?: string[]
   replayed: boolean
   audit_recorded?: boolean
 }

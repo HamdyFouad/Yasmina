@@ -20,6 +20,7 @@ from src.api.deps import (
     get_integration_repository,
     get_n8n_client,
     get_session,
+    get_smtp_notifier,
     get_supplier_quote_repository,
     get_tender_repository,
     require_roles,
@@ -38,6 +39,7 @@ from src.integrations.n8n_client import (
     N8nSignatureError,
     build_rfq_payload,
 )
+from src.integrations.smtp_notifier import SmtpError, SmtpNotifier
 from src.models.enums import AuditEventType
 from src.repositories.integration_repository import IntegrationRepository
 from src.repositories.supplier_quote_repository import (
@@ -53,6 +55,7 @@ logger = logging.getLogger("yasmina.integrations")
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 
 _DISPATCH_OPERATION = "n8n.rfq.dispatch"
+_SMTP_DISPATCH_OPERATION = "smtp.rfq.dispatch"
 _QUOTE_INGEST_OPERATION = "n8n.supplier_quote.ingest"
 _KEY_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
@@ -110,18 +113,29 @@ async def dispatch_rfq(
     tender_repository: TenderRepository = Depends(get_tender_repository),
     repository: IntegrationRepository = Depends(get_integration_repository),
     n8n: N8nClient = Depends(get_n8n_client),
+    smtp: SmtpNotifier = Depends(get_smtp_notifier),
     settings: Settings = Depends(get_app_settings),
     audit: AuditService = Depends(get_audit_service),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
-    """Send a signed RFQ envelope to n8n, replaying completed idempotent calls."""
+    """Dispatch an RFQ through n8n or direct SMTP, replaying completed calls."""
 
     key = _require_idempotency_key(idempotency_key)
-    if not n8n.configured:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="n8n webhook URL or HMAC secret is not configured",
-        )
+    transport = settings.rfq_dispatch_transport
+    if transport == "n8n":
+        if not n8n.configured:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="n8n webhook URL or HMAC secret is not configured",
+            )
+        operation = _DISPATCH_OPERATION
+    else:
+        if not smtp.configured:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="SMTP is not configured; set SMTP_HOST and SMTP_FROM_EMAIL",
+            )
+        operation = _SMTP_DISPATCH_OPERATION
 
     stored = await tender_repository.get(payload.tender_id)
     if stored is None:
@@ -130,13 +144,13 @@ async def dispatch_rfq(
     request_hash = _request_hash(payload.model_dump(mode="json"))
     record, created = await repository.reserve(
         key=key,
-        operation=_DISPATCH_OPERATION,
+        operation=operation,
         request_hash=request_hash,
         stale_after_seconds=settings.n8n_dispatch_pending_ttl_seconds,
     )
     if not created:
         _reject_key_reuse(
-            operation=_DISPATCH_OPERATION,
+            operation=operation,
             request_hash=request_hash,
             record_operation=record.operation,
             record_hash=record.request_hash,
@@ -159,33 +173,83 @@ async def dispatch_rfq(
         await session.commit()
 
     event_id = str(uuid4())
-    body = build_rfq_payload(
-        event_id=event_id,
-        tender=stored.tender,
-        suppliers=[supplier.model_dump(mode="json") for supplier in payload.suppliers],
-        callback_url=n8n.callback_url,
-        idempotency_key=key,
-        response_deadline=payload.response_deadline,
-        notes=payload.notes,
-    )
-    try:
-        result = await n8n.dispatch_rfq(body, idempotency_key=key)
-    except N8nError as exc:
-        await repository.mark_failed(key, str(exc))
-        await session.commit()
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"n8n RFQ dispatch failed: {exc}",
-        ) from exc
-
-    response: dict[str, Any] = {
-        "status": "dispatched",
-        "event_id": event_id,
+    response: dict[str, Any]
+    audit_payload: dict[str, Any] = {
         "idempotency_key": key,
-        "webhook_status": result.status_code,
-        "n8n_response": result.response,
-        "replayed": False,
+        "event_id": event_id,
+        "supplier_count": len(payload.suppliers),
+        "tender_item_count": len(stored.tender.items),
     }
+
+    if transport == "n8n":
+        body = build_rfq_payload(
+            event_id=event_id,
+            tender=stored.tender,
+            suppliers=[supplier.model_dump(mode="json") for supplier in payload.suppliers],
+            callback_url=n8n.callback_url,
+            idempotency_key=key,
+            response_deadline=payload.response_deadline,
+            notes=payload.notes,
+        )
+        try:
+            result = await n8n.dispatch_rfq(body, idempotency_key=key)
+        except N8nError as exc:
+            await repository.mark_failed(key, str(exc))
+            await session.commit()
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"n8n RFQ dispatch failed: {exc}",
+            ) from exc
+        response = {
+            "status": "dispatched",
+            "event_id": event_id,
+            "idempotency_key": key,
+            "webhook_status": result.status_code,
+            "n8n_response": result.response,
+            "replayed": False,
+        }
+    else:
+        failures: list[str] = []
+        for supplier in payload.suppliers:
+            try:
+                await smtp.send_rfq(
+                    str(supplier.email),
+                    tender=stored.tender,
+                    supplier_name=supplier.name,
+                    contact_name=supplier.contact_name,
+                    response_deadline=payload.response_deadline,
+                    notes=payload.notes,
+                )
+            except SmtpError as exc:
+                failures.append(f"{supplier.email}: {exc}")
+        if failures:
+            detail = "SMTP RFQ dispatch failed for " + "; ".join(failures[:10])
+            if len(failures) > 10:
+                detail += f"; and {len(failures) - 10} more recipient(s)"
+            await repository.mark_failed(key, detail)
+            await session.commit()
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=detail,
+            )
+        response = {
+            "status": "sent",
+            "dispatch_status": "SENT",
+            "transport": "smtp",
+            "event_id": event_id,
+            "idempotency_key": key,
+            "recipient_count": len(payload.suppliers),
+            "recipients": [str(supplier.email) for supplier in payload.suppliers],
+            "replayed": False,
+        }
+        audit_payload.update(
+            {
+                "transport": "smtp",
+                "status": "SENT",
+                "recipients": response["recipients"],
+            }
+        )
+
     await repository.mark_succeeded(key, response)
     await session.commit()
 
@@ -195,14 +259,9 @@ async def dispatch_rfq(
             actor=principal.sub,
             entity_type="tender",
             entity_id=str(stored.tender.id),
-            payload={
-                "idempotency_key": key,
-                "event_id": event_id,
-                "supplier_count": len(payload.suppliers),
-                "tender_item_count": len(stored.tender.items),
-            },
+            payload=audit_payload,
         )
-    except AuditServiceError as exc:  # the webhook is already gone; do not retry it here
+    except AuditServiceError as exc:  # the dispatch is already gone; do not retry it here
         logger.warning("RFQ %s dispatched but audit append failed: %s", event_id, exc)
         response["audit_recorded"] = False
     else:

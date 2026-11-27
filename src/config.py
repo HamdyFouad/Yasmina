@@ -161,6 +161,9 @@ class Settings(BaseSettings):
     n8n_webhook_base_url: str = "http://localhost:5678"
     n8n_webhook_hmac_secret: SecretStr | None = None
     n8n_rfq_webhook_path: str = "/webhook/yasmina/rfq"
+    # ``n8n`` keeps the signed webhook envelope; ``smtp`` sends the RFQ directly
+    # through the same SMTP relay used for invoices and dunning.
+    rfq_dispatch_transport: Literal["n8n", "smtp"] = "n8n"
     n8n_callback_url: str = "http://localhost:8000/api/v1/integrations/n8n/supplier-quotes"
     n8n_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
     n8n_max_retries: int = Field(default=2, ge=0, le=5)

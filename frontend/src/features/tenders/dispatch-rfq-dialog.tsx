@@ -67,7 +67,7 @@ function errorCopy(error: unknown): { title: string; detail: string } {
       return {
         title: 'An identical RFQ is already pending',
         detail:
-          'The reservation is still inside the dispatch TTL. Retry with the same dispatch after it expires, or wait for n8n to finish the current request.',
+          'The reservation is still inside the dispatch TTL. Retry after it expires, or wait for the current dispatch to finish.',
       }
     }
     if (error.status === 503) {
@@ -77,9 +77,14 @@ function errorCopy(error: unknown): { title: string; detail: string } {
       }
     }
     if (error.status === 502) {
+      const detail = error.detail
       return {
-        title: 'n8n rejected the RFQ',
-        detail: error.detail,
+        title: /smtp/i.test(detail)
+          ? 'SMTP RFQ delivery failed'
+          : /n8n/i.test(detail)
+            ? 'n8n rejected the RFQ'
+            : 'RFQ dispatch failed',
+        detail,
       }
     }
   }
@@ -87,31 +92,44 @@ function errorCopy(error: unknown): { title: string; detail: string } {
 }
 
 function DispatchResult({ result }: { result: RfqDispatchResponse }) {
+  const smtp = result.transport === 'smtp'
   return (
     <div
       role="status"
       className="space-y-2 rounded-md border border-success/30 bg-success/5 p-3 text-sm"
     >
       <p className="font-medium">
-        {result.replayed ? 'Existing RFQ dispatch replayed' : 'RFQ dispatched'}
+        {result.replayed
+          ? 'Existing RFQ dispatch replayed'
+          : smtp
+            ? 'RFQ e-mails sent'
+            : 'RFQ dispatched'}
       </p>
       <dl className="grid gap-1 text-xs text-muted-foreground sm:grid-cols-2">
         <div>
           <dt className="inline font-medium">Event: </dt>
           <dd className="inline break-all font-mono">{result.event_id}</dd>
         </div>
-        <div>
-          <dt className="inline font-medium">Webhook status: </dt>
-          <dd className="inline">{result.webhook_status}</dd>
-        </div>
+        {smtp ? (
+          <div>
+            <dt className="inline font-medium">Recipients: </dt>
+            <dd className="inline">{result.recipient_count ?? 0}</dd>
+          </div>
+        ) : (
+          <div>
+            <dt className="inline font-medium">Webhook status: </dt>
+            <dd className="inline">{result.webhook_status ?? '—'}</dd>
+          </div>
+        )}
         <div className="sm:col-span-2">
           <dt className="inline font-medium">Dispatch key: </dt>
           <dd className="inline break-all font-mono">{result.idempotency_key}</dd>
         </div>
       </dl>
       <p className="text-xs text-muted-foreground">
-        Incoming supplier quote references will appear in the Supplier quotes panel after the n8n
-        callback.
+        {smtp
+          ? 'Supplier replies arrive at the configured company mailbox. Add their quote through the manual supplier quote entry when it arrives.'
+          : 'Incoming supplier quote references will appear in the Supplier quotes panel after the n8n callback.'}
       </p>
     </div>
   )
@@ -174,7 +192,13 @@ export function DispatchRfqDialog({
     mutationFn: (payload: RfqDispatchRequest) => dispatchRfq(payload, idempotencyKey),
     onSuccess: async (data) => {
       setResult(data)
-      toast.success(data.replayed ? 'Existing RFQ dispatch replayed' : 'RFQ dispatched')
+      toast.success(
+        data.replayed
+          ? 'Existing RFQ dispatch replayed'
+          : data.transport === 'smtp'
+            ? 'RFQ e-mails sent'
+            : 'RFQ dispatched',
+      )
       await queryClient.invalidateQueries({ queryKey: ['supplier-quotes', tender.id] })
     },
   })
@@ -253,8 +277,9 @@ export function DispatchRfqDialog({
         <DialogHeader>
           <DialogTitle>Dispatch RFQ for {tender.tender_number}</DialogTitle>
           <DialogDescription>
-            Send a signed RFQ envelope through n8n. The same dispatch key is reused if you retry
-            after a failure; pending reservations expire after the configured TTL.
+            Send the RFQ by direct e-mail or through the signed n8n envelope, depending on the
+            server&apos;s RFQ_DISPATCH_TRANSPORT setting. The same dispatch key is reused if you
+            retry after a failure; pending reservations expire after the configured TTL.
           </DialogDescription>
         </DialogHeader>
 
@@ -281,7 +306,7 @@ export function DispatchRfqDialog({
             <fieldset className="space-y-3">
               <legend className="text-sm font-semibold">Suppliers</legend>
               <p className="text-xs text-muted-foreground">
-                Each recipient receives the tender positions and a signed callback URL.
+                Each recipient receives the tender positions, quantities and reply instructions.
               </p>
               <div className="grid gap-3 rounded-md border border-border bg-muted/30 p-3 sm:grid-cols-2">
                 <div className="space-y-1">
@@ -531,7 +556,7 @@ export function DispatchRfqDialog({
               <div className="space-y-1 sm:col-span-2">
                 <Label htmlFor="rfq-notes">Notes</Label>
                 <p id="rfq-notes-hint" className="text-xs text-muted-foreground">
-                  Optional instructions included in the signed envelope.
+                  Optional instructions included in the RFQ e-mail or signed envelope.
                 </p>
                 <Textarea
                   id="rfq-notes"
@@ -545,11 +570,12 @@ export function DispatchRfqDialog({
               </div>
             </div>
 
+            <div aria-live="assertive" aria-atomic="true" className="sr-only">
+              {failure !== null ? `${failure.title}. ${failure.detail}` : ''}
+            </div>
+
             {failure !== null ? (
-              <div
-                role="alert"
-                className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-3"
-              >
+              <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-3">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
                 <div>
                   <p className="text-sm font-medium text-destructive">{failure.title}</p>

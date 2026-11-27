@@ -1571,3 +1571,24 @@ zeros persist; it is not the default pass criterion.
   enabled, its structured findings may add risks/strengths and narrative, but
   deterministic guardrails always win and the mode is recorded as
   `deepseek_llm`.
+
+## RFQ transport assumptions (SMTP fallback)
+
+- `RFQ_DISPATCH_TRANSPORT` defaults to `n8n`, preserving the signed webhook,
+  idempotency key, callback URL and existing response shape. `smtp` is an
+  explicit opt-in and reuses `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`,
+  `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `SMTP_FROM_NAME`, `SMTP_STARTTLS`,
+  `SMTP_SSL` and `SMTP_TIMEOUT_SECONDS`.
+- SMTP RFQs are plain-text bilingual German/English messages. They include the
+  tender number/title/client, requested positions and quantities, submission
+  and response deadlines, notes, reply instructions and the configured company
+  sender block. No tender files are attached by default, so attachment size and
+  scanner policy remain unchanged.
+- Each supplier receives an individual message. If any recipient fails, the
+  dispatch idempotency record is marked `failed` with the recipient-specific
+  SMTP error and the API returns 502; retrying with the same key reopens the
+  reservation. Recipients whose message already left the relay may receive a
+  duplicate on retry, which is preferable to silently claiming full success.
+- SMTP success stores the RFQ dispatch response with `status=sent` and
+  `dispatch_status=SENT`; the integration ledger keeps its existing
+  `succeeded` replay status so n8n and SMTP share one idempotency contract.

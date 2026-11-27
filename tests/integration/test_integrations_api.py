@@ -23,6 +23,7 @@ from src.api.deps import (
     get_offer_repository,
     get_quotation_sync_repository,
     get_session,
+    get_smtp_notifier,
     get_supplier_quote_repository,
     get_tender_repository,
     get_workflow_checkpointer,
@@ -35,6 +36,7 @@ from src.integrations.n8n_client import (
     sign_body,
     verify_callback_signature,
 )
+from src.integrations.smtp_notifier import SmtpError
 from src.main import create_app
 from src.models.enums import (
     CustomerOfferStatus,
@@ -264,6 +266,19 @@ class FakeN8n:
         )
 
 
+class FakeSmtp:
+    configured = True
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.calls: list[dict[str, Any]] = []
+
+    async def send_rfq(self, recipient: str, **kwargs: Any) -> None:
+        self.calls.append({"recipient": recipient, **kwargs})
+        if self.fail:
+            raise SmtpError("SMTP delivery failed: connection refused")
+
+
 class FakeERPNext:
     configured = True
 
@@ -463,6 +478,71 @@ def test_rfq_dispatch_rejects_key_reuse_and_missing_key(api: Any) -> None:
     )
     assert missing.status_code == 400
     assert "Idempotency-Key" in missing.text
+
+
+def test_smtp_rfq_dispatch_sends_each_recipient_and_records_success(
+    api: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(SETTINGS, "rfq_dispatch_transport", "smtp")
+    smtp = FakeSmtp()
+    api.app.dependency_overrides[get_smtp_notifier] = lambda: smtp
+    payload = {
+        "tender_id": str(api.tender.id),
+        "suppliers": [
+            {"name": "Hygiene Gross GmbH", "email": "sales@example.com", "contact_name": "Anna"},
+            {"name": "Paper Trade AG", "email": "rfq@example.org"},
+        ],
+        "notes": "Please quote by Friday",
+    }
+
+    first = api.client.post(
+        "/api/v1/integrations/rfq/dispatch",
+        json=payload,
+        headers=_dispatch_headers("rfq-smtp-0001"),
+    )
+    second = api.client.post(
+        "/api/v1/integrations/rfq/dispatch",
+        json=payload,
+        headers=_dispatch_headers("rfq-smtp-0001"),
+    )
+
+    assert first.status_code == 200, first.text
+    body = first.json()
+    assert body["status"] == "sent"
+    assert body["dispatch_status"] == "SENT"
+    assert body["transport"] == "smtp"
+    assert body["recipient_count"] == 2
+    assert [call["recipient"] for call in smtp.calls] == [
+        "sales@example.com",
+        "rfq@example.org",
+    ]
+    assert second.status_code == 200
+    assert second.json()["replayed"] is True
+    assert len(smtp.calls) == 2
+    assert api.integrations.records["rfq-smtp-0001"].status == "succeeded"
+    assert api.audit.entries[-1]["payload"]["transport"] == "smtp"
+    assert api.audit.entries[-1]["payload"]["status"] == "SENT"
+
+
+def test_smtp_rfq_dispatch_marks_failure_with_clear_error(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(SETTINGS, "rfq_dispatch_transport", "smtp")
+    smtp = FakeSmtp(fail=True)
+    api.app.dependency_overrides[get_smtp_notifier] = lambda: smtp
+    payload = {
+        "tender_id": str(api.tender.id),
+        "suppliers": [{"name": "Hygiene Gross GmbH", "email": "sales@example.com"}],
+    }
+
+    response = api.client.post(
+        "/api/v1/integrations/rfq/dispatch",
+        json=payload,
+        headers=_dispatch_headers("rfq-smtp-fail"),
+    )
+
+    assert response.status_code == 502
+    assert "SMTP RFQ dispatch failed" in response.text
+    assert "connection refused" in response.text
+    assert api.integrations.records["rfq-smtp-fail"].status == "failed"
 
 
 def _signed_callback(body: bytes, *, timestamp: int | None = None) -> dict[str, str]:
