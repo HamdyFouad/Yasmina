@@ -302,8 +302,8 @@ class BaseScraper:
         except Exception as exc:
             raise ScraperArchiveError(f"cannot archive {page.url}: {exc}") from exc
 
-    async def fetch(self, url: str, *, archive: bool | None = None) -> ScrapedPage:
-        """Fetch one URL after robots/rate checks and archive the raw bytes."""
+    async def fetch_response(self, url: str) -> httpx.Response:
+        """Perform one robots-checked, throttled request with the shared session."""
 
         user_agent = self.next_user_agent()
         robots = await self._robots_for(url, user_agent)
@@ -321,8 +321,15 @@ class BaseScraper:
             final_robots = await self._robots_for(final_url, user_agent)
             if not final_robots.parser.can_fetch(user_agent, final_url):
                 raise RobotsDeniedError(f"robots.txt disallows redirect target {final_url}")
+        return response
 
+    async def fetch(self, url: str, *, archive: bool | None = None) -> ScrapedPage:
+        """Fetch one URL after robots/rate checks and archive the raw bytes."""
+
+        response = await self.fetch_response(url)
         content_type = response.headers.get("Content-Type", "text/html").split(";", 1)[0].strip()
+        request = getattr(response, "request", None)
+        user_agent = request.headers.get("User-Agent") if request is not None else None
         page = ScrapedPage(
             url=url,
             final_url=str(response.url),
@@ -330,7 +337,7 @@ class BaseScraper:
             text=response.text,
             content=response.content,
             content_type=content_type or "text/html",
-            user_agent=user_agent,
+            user_agent=user_agent or self._user_agents[0],
         )
         should_archive = self.settings.scraper_archive_raw if archive is None else archive
         if should_archive:
@@ -351,17 +358,7 @@ class BaseScraper:
     async def download_attachment(self, url: str, *, filename: str | None = None) -> ScrapedArtifact:
         """Download and archive a PDF/GAEB attachment with the same safeguards."""
 
-        user_agent = self.next_user_agent()
-        robots = await self._robots_for(url, user_agent)
-        if not robots.parser.can_fetch(user_agent, url):
-            raise RobotsDeniedError(f"robots.txt disallows {url}")
-
-        response = await self._get_response(url, user_agent, robots.crawl_delay)
-        if not 200 <= response.status_code < 300:
-            raise ScraperHTTPError(
-                f"portal returned {response.status_code} for attachment {url}",
-                status_code=response.status_code,
-            )
+        response = await self.fetch_response(url)
         content = response.content
         if not content:
             raise ScraperError(f"empty attachment response for {url}")

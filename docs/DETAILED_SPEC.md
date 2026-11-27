@@ -257,7 +257,11 @@ quarantine state, retention jobs and object/artifact ownership.
   source URL (detail page → documents page → attachments). Robots rules, login
   walls, CAPTCHAs and non-HTTP references stop discovery; they never trigger
   authentication bypass. Every downloaded file passes ClamAV before storage,
-  unpacking or parsing.
+  unpacking or parsing. Cosinex `/VMPSatellite/public/company/project/` notices
+  use a dedicated cookie-backed adapter that follows the
+  `Vergabeunterlagen` tab, accepts Wicket `ILinkListener`/`IResourceListener`
+  links, reads the real filename/MIME from response headers, and prefers the
+  portal `Alle Dokumente` ZIP with safe expansion and deduplication.
 - `GET /tenders/{id}/documents/{doc_id}/download` streams one clean document,
   `GET /tenders/{id}/documents/download-all` streams a grouped ZIP and
   `POST /tenders/{id}/documents/fetch` performs an on-demand public portal

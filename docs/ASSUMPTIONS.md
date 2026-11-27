@@ -1583,6 +1583,16 @@ zeros persist; it is not the default pass criterion.
   (`/notice/{id}/xml`) instead of its JavaScript-only detail HTML; this yields
   the structured deadlines, the official PDF and, when present, the
   `CallForTendersDocumentReference` documents URL.
+- **Cosinex VMPSatellite needs a real session.** Its `Vergabeunterlagen` links
+  are often `/documents/address/...` or Wicket `ILinkListener`/
+  `IResourceListener` URLs with `;jsessionid` path parameters and no usable file
+  extension. The dedicated adapter keeps one cookie jar (`JSESSIONID`) across
+  overview → documents → downloads, follows the tab in the same session,
+  accepts those links without suffix filtering, and takes the actual filename
+  and MIME type from `Content-Disposition`/`Content-Type`. A portal
+  "Alle Dokumente" ZIP is preferred and expanded through the normal
+  ClamAV + safe-unpack pipeline; repeated refreshes reuse an already expanded
+  clean ZIP instead of adding duplicate parent rows.
 - **Robots and login walls are terminal, not retryable.** `robots.txt`
   disallow rules, redirects to a login page, authentication forms, CAPTCHAs and
   password/paywall markers stop the hop, set `portal_login_required` and leave

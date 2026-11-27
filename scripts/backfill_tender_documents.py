@@ -3,6 +3,7 @@
 Run against a migrated database:
 
     python scripts/backfill_tender_documents.py --limit 52
+    python scripts/backfill_tender_documents.py --url-contains /VMPSatellite/public/company/project/
 
 The command never deletes tenders or suppliers. It only adds document rows,
 updates the six timeline fields, and (unless ``--no-qualify``) refreshes the
@@ -41,6 +42,7 @@ async def backfill(
     limit: int | None,
     dry_run: bool,
     qualify: bool,
+    url_contains: list[str] | None = None,
 ) -> dict[str, Any]:
     settings = get_settings()
     factory = get_session_factory(settings)
@@ -58,6 +60,18 @@ async def backfill(
     async with factory() as session:
         repository = TenderRepository(session)
         tenders = await repository.list_tenders(limit=limit or 10_000)
+        if url_contains:
+            needles = [needle.casefold() for needle in url_contains if needle]
+            tenders = [
+                stored
+                for stored in tenders
+                if any(
+                    needle
+                    in f"{stored.tender.source_reference or ''} "
+                    f"{stored.tender.documents_url or ''}".casefold()
+                    for needle in needles
+                )
+            ]
         summary["tenders"] = len(tenders)
         if dry_run:
             summary["targets"] = [
@@ -125,6 +139,7 @@ async def backfill(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--url-contains", action="append", default=None)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--no-qualify", action="store_true")
     parser.add_argument("--json", action="store_true")
@@ -134,6 +149,7 @@ def main() -> int:
             limit=args.limit,
             dry_run=args.dry_run,
             qualify=not args.no_qualify,
+            url_contains=args.url_contains,
         )
     )
     if args.json:

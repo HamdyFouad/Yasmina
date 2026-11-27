@@ -7,11 +7,16 @@ ClamAV/ZIP pipeline and fills missing timeline milestones from notice text.
 
 from __future__ import annotations
 
+import mimetypes
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
+from urllib.parse import unquote, urljoin, urlsplit
 from uuid import UUID
 
+import httpx
+from bs4 import BeautifulSoup
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import Settings
@@ -19,6 +24,7 @@ from src.integrations.clamav_client import ClamAVScanner
 from src.integrations.minio_client import MinioObjectStorage
 from src.models.enums import (
     AuditEventType,
+    ClamAVStatus,
     DocumentAccessStatus,
     DocumentGroup,
     DocumentSource,
@@ -33,14 +39,19 @@ from src.services.portal_documents import (
     extract_document_candidates,
     extract_documents_url,
     is_login_wall,
+    strip_session_id,
 )
-from src.services.tender_documents import DocumentIngestor
+from src.services.tender_documents import (
+    SUPPORTED_SUFFIXES,
+    DocumentIngestor,
+    classify_document_group,
+)
 from src.services.tender_timeline import (
     merge_missing_milestones,
     timeline_from_documents,
 )
 
-__all__ = ["PortalDocumentFetcher", "PortalFetchResult"]
+__all__ = ["CosinexVmpSatelliteAdapter", "PortalDocumentFetcher", "PortalFetchResult"]
 
 
 @dataclass(slots=True)
@@ -167,6 +178,75 @@ class PortalDocumentFetcher:
             "contract_end_at": stored.tender.contract_end_at,
         }
 
+    async def _persist_result(
+        self,
+        tender_id: UUID,
+        stored: StoredTender,
+        *,
+        documents_url: str | None,
+        timeline: dict[str, datetime | None],
+        fetched_rows: list[TenderDocument],
+        skipped: int,
+        login_required: bool,
+        errors: list[str],
+        actor: str,
+    ) -> PortalFetchResult:
+        if login_required:
+            access_status = DocumentAccessStatus.PORTAL_LOGIN_REQUIRED
+        elif fetched_rows:
+            access_status = DocumentAccessStatus.DOWNLOADED
+        elif documents_url is None:
+            access_status = DocumentAccessStatus.NO_ATTACHMENTS
+        else:
+            access_status = DocumentAccessStatus.ERROR
+
+        await self.tender_repository.update_tender_fields(
+            tender_id,
+            {
+                "documents_url": documents_url,
+                **timeline,
+                "document_access_status": access_status,
+            },
+        )
+        filled = sum(
+            1
+            for key in (
+                "published_at",
+                "questions_deadline_at",
+                "bid_opening_at",
+                "contract_start_at",
+                "contract_end_at",
+            )
+            if self._timeline_values(stored)[key] is None and timeline[key] is not None
+        )
+        try:
+            await self.audit.append(
+                event_type=AuditEventType.TENDER_DOCUMENTS_FETCHED,
+                actor=actor,
+                entity_type="tender",
+                entity_id=str(tender_id),
+                payload={
+                    "documents_url": documents_url,
+                    "documents_fetched": len(fetched_rows),
+                    "documents_skipped": skipped,
+                    "login_required": login_required,
+                    "milestones_filled": filled,
+                    "errors": errors[:20],
+                },
+            )
+        except AuditServiceError as exc:
+            errors.append(f"audit log unavailable: {exc}")
+        return PortalFetchResult(
+            tender_id=tender_id,
+            documents_url=documents_url,
+            documents_fetched=len(fetched_rows),
+            documents_skipped=skipped,
+            login_required=login_required,
+            milestones_filled=filled,
+            errors=errors,
+            document_rows=fetched_rows,
+        )
+
     async def fetch(self, tender_id: UUID, *, actor: str) -> PortalFetchResult:
         stored = await self.tender_repository.get(tender_id)
         if stored is None:
@@ -174,6 +254,12 @@ class PortalDocumentFetcher:
         portal_url = self._portal_url(stored)
         if portal_url is None:
             raise ValueError("tender has no portal URL to fetch documents from")
+        if _is_cosinex_url(portal_url):
+            return await CosinexVmpSatelliteAdapter(self, stored, portal_url, actor=actor).fetch()
+        if stored.tender.documents_url and _is_cosinex_url(stored.tender.documents_url):
+            return await CosinexVmpSatelliteAdapter(
+                self, stored, stored.tender.documents_url, actor=actor
+            ).fetch()
 
         errors: list[str] = []
         scraper = self._portal_fetcher(stored)
@@ -279,59 +365,465 @@ class PortalDocumentFetcher:
             text_chunks,
             publication_date=stored.tender.publication_date,
         )
-
-        if login_required:
-            access_status = DocumentAccessStatus.PORTAL_LOGIN_REQUIRED
-        elif fetched_rows:
-            access_status = DocumentAccessStatus.DOWNLOADED
-        elif documents_url is None:
-            access_status = DocumentAccessStatus.NO_ATTACHMENTS
-        else:
-            access_status = DocumentAccessStatus.ERROR
-
-        await self.tender_repository.update_tender_fields(
+        return await self._persist_result(
             tender_id,
+            stored,
+            documents_url=documents_url,
+            timeline=timeline,
+            fetched_rows=fetched_rows,
+            skipped=skipped,
+            login_required=login_required,
+            errors=errors,
+            actor=actor,
+        )
+
+
+_COSINEX_PROJECT_RE = re.compile(r"/VMPSatellite/public/company/project/", re.IGNORECASE)
+_COSINEX_DOC_HINTS = (
+    "dokument",
+    "unterlage",
+    "anlage",
+    "download",
+    "herunterladen",
+    "attachment",
+    "datei",
+    "zip",
+    ".pdf",
+    ".docx",
+    ".xlsx",
+    ".xls",
+    ".csv",
+    ".x83",
+    ".d83",
+    ".x84",
+)
+_COSINEX_TAB_LABELS = ("vergabeunterlagen", "unterlagen", "dokumente", "documents")
+_MIME_SUFFIXES = {
+    "application/pdf": ".pdf",
+    "application/zip": ".zip",
+    "application/x-zip-compressed": ".zip",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.ms-excel": ".xls",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "text/csv": ".csv",
+    "text/comma-separated-values": ".csv",
+    "application/xml": ".xml",
+    "text/xml": ".xml",
+}
+_CONTENT_DISPOSITION_STAR_RE = re.compile(
+    r"filename\*\s*=\s*(?:UTF-8|utf-8)?''?([^;]+)",
+    re.IGNORECASE,
+)
+_CONTENT_DISPOSITION_RE = re.compile(r'filename\s*=\s*"?([^";]+)"?', re.IGNORECASE)
+
+
+class _CosinexLoginRequired(RuntimeError):
+    """Raised when a Cosinex document endpoint redirects to a login wall."""
+
+
+def _is_cosinex_url(url: str) -> bool:
+    return _COSINEX_PROJECT_RE.search(url) is not None
+
+
+def _clean_url(url: str) -> str:
+    return strip_session_id(url)
+
+
+def _decode_url_text(value: str) -> str:
+    decoded = unquote(value)
+    if "%" in decoded:
+        decoded = unquote(decoded)
+    return decoded.replace("+", " ")
+
+
+def _cosinex_url_filename(url: str) -> str | None:
+    path = urlsplit(_clean_url(url)).path
+    name = _decode_url_text(Path(path).name)
+    return name or None
+
+
+def _cosinex_relative_path(url: str) -> str | None:
+    path = _decode_url_text(urlsplit(_clean_url(url)).path)
+    marker = "/documents/"
+    index = path.casefold().find(marker)
+    if index < 0:
+        return None
+    relative = path[index + len(marker) :].strip("/")
+    return relative or None
+
+
+def _cosinex_filename_from_label(label: str) -> str | None:
+    text = _decode_url_text(label).strip()
+    if not text:
+        return None
+    name = Path(text).name
+    return name if Path(name).suffix.casefold() in SUPPORTED_SUFFIXES else None
+
+
+def _cosinex_tab_url(html: str, page_url: str) -> str | None:
+    soup = BeautifulSoup(html, "html.parser")
+    current = urlsplit(_clean_url(page_url)).path.rstrip("/")
+    for anchor in soup.select("a[href], [data-href], [data-url]"):
+        raw = str(anchor.get("href") or anchor.get("data-href") or anchor.get("data-url") or "").strip()
+        if not raw or raw.startswith(("#", "javascript:", "mailto:")):
+            continue
+        absolute = _clean_url(urljoin(page_url, raw))
+        path = urlsplit(absolute).path.rstrip("/")
+        if path == current:
+            continue
+        label = " ".join(anchor.get_text(" ", strip=True).split()).casefold()
+        if path.casefold().endswith("/documents") and any(hint in label for hint in _COSINEX_TAB_LABELS):
+            return absolute
+    fallback = extract_documents_url(html, page_url)
+    return _clean_url(fallback) if fallback else None
+
+
+def _is_documents_page(url: str) -> bool:
+    return urlsplit(_clean_url(url)).path.rstrip("/").casefold().endswith("/documents")
+
+
+@dataclass(frozen=True, slots=True)
+class _CosinexLink:
+    url: str
+    label: str
+    filename_hint: str | None
+    relative_path: str | None
+    document_group: DocumentGroup
+    is_archive: bool
+
+
+def _extract_cosinex_links(html: str, page_url: str) -> list[_CosinexLink]:
+    """Extract direct and Wicket document links without requiring a suffix."""
+
+    soup = BeautifulSoup(html, "html.parser")
+    found: dict[str, _CosinexLink] = {}
+    current = urlsplit(_clean_url(page_url)).path.rstrip("/")
+    for anchor in soup.select("a[href], [data-href], [data-url]"):
+        raw = str(anchor.get("href") or anchor.get("data-href") or anchor.get("data-url") or "").strip()
+        if not raw or raw.startswith(("#", "javascript:", "mailto:")):
+            continue
+        absolute = _clean_url(urljoin(page_url, raw))
+        if not absolute.startswith(("http://", "https://")):
+            continue
+        path = urlsplit(absolute).path
+        query = urlsplit(absolute).query.casefold()
+        label = " ".join(
+            filter(
+                None,
+                (
+                    " ".join(anchor.get_text(" ", strip=True).split()),
+                    str(anchor.get("title") or "").strip(),
+                    str(anchor.get("aria-label") or "").strip(),
+                ),
+            )
+        )
+        label_folded = label.casefold()
+        path_folded = path.casefold()
+        filename_hint = _cosinex_url_filename(absolute) or _cosinex_filename_from_label(label)
+        relative_path = _cosinex_relative_path(absolute)
+        has_wicket = "wicket:interface" in query
+        is_wicket_download = has_wicket and ("iresourcelistener" in query or "ilinklistener" in query)
+        is_archive = (
+            "archive" in path_folded
+            or path_folded.endswith(".zip")
+            or "alle dokumente" in label_folded
+            or "download all" in label_folded
+            or "als zip" in label_folded
+        )
+        is_nav_tab = path_folded.rstrip("/") == current.casefold() or path_folded.rstrip("/").endswith(
+            ("/overview", "/processdata", "/communication/anonym")
+        )
+        label_hit = any(hint in f"{absolute} {label_folded}".casefold() for hint in _COSINEX_DOC_HINTS)
+        is_document_link = (
+            "/documents/address/" in path_folded
+            or "/documents/archive/" in path_folded
+            or "/documents/download" in path_folded
+            or (is_wicket_download and bool(label or filename_hint))
+            or label_hit
+        )
+        if not (is_archive or is_document_link):
+            continue
+        if is_nav_tab and not is_wicket_download and not is_archive:
+            continue
+        group = classify_document_group(
+            filename_hint or label or "document",
+            relative_path=relative_path,
+        )
+        found.setdefault(
+            absolute,
+            _CosinexLink(
+                url=absolute,
+                label=label,
+                filename_hint=filename_hint,
+                relative_path=relative_path,
+                document_group=group,
+                is_archive=is_archive,
+            ),
+        )
+    return list(found.values())
+
+
+def _cosinex_header_filename(headers: httpx.Headers, fallback: str) -> str:
+    disposition = headers.get("content-disposition", "")
+    for pattern in (_CONTENT_DISPOSITION_STAR_RE, _CONTENT_DISPOSITION_RE):
+        match = pattern.search(disposition)
+        if match is None:
+            continue
+        value = unquote(match.group(1).strip().strip('"'))
+        name = Path(value.replace("\\", "/")).name
+        if name:
+            return name
+    return fallback
+
+
+def _cosinex_content_suffix(content_type: str) -> str:
+    base = content_type.split(";", 1)[0].strip().casefold()
+    if base in _MIME_SUFFIXES:
+        return _MIME_SUFFIXES[base]
+    return (mimetypes.guess_extension(base) or "").casefold()
+
+
+def _cosinex_filename_for_response(
+    response: httpx.Response,
+    link: _CosinexLink,
+) -> str:
+    content_type = response.headers.get("Content-Type", "application/octet-stream")
+    fallback = (
+        link.filename_hint
+        or _cosinex_filename_from_label(link.label)
+        or _cosinex_url_filename(link.url)
+        or "document"
+    )
+    name = _cosinex_header_filename(response.headers, fallback)
+    suffix = Path(name).suffix.casefold()
+    if suffix not in SUPPORTED_SUFFIXES:
+        mapped = _cosinex_content_suffix(content_type)
+        if mapped:
+            name = f"{Path(name).stem if suffix else name}{mapped}"
+    if link.is_archive and Path(name).suffix.casefold() not in SUPPORTED_SUFFIXES:
+        name = f"{name}.zip"
+    return name[:512] or "document"
+
+
+def _is_zip_download(filename: str, content_type: str, link: _CosinexLink) -> bool:
+    return link.is_archive or filename.casefold().endswith(".zip") or "zip" in content_type.casefold()
+
+
+class CosinexVmpSatelliteAdapter:
+    """Cosinex VMPSatellite adapter using one cookie-backed session per tender.
+
+    The adapter follows the public ``Vergabeunterlagen`` tab, accepts Wicket
+    ``ILinkListener``/``IResourceListener`` download URLs without extension
+    filtering, reads the real filename/MIME from response headers, and prefers
+    the portal's "all documents" ZIP (ClamAV-scanned and safely expanded by the
+    shared document ingestor).
+    """
+
+    def __init__(
+        self,
+        owner: PortalDocumentFetcher,
+        stored: StoredTender,
+        portal_url: str,
+        *,
+        client: httpx.AsyncClient | None = None,
+        actor: str = "system:cosinex",
+    ) -> None:
+        self.owner = owner
+        self.stored = stored
+        self.portal_url = portal_url
+        self.actor = actor
+        self._owns_client = client is None
+        self._client = client or httpx.AsyncClient(
+            timeout=owner.settings.scraper_timeout_seconds,
+            follow_redirects=True,
+            cookies=httpx.Cookies(),
+        )
+        metadata = stored.tender.metadata or {}
+        scraper_cls = type(
+            "CosinexVmpSatelliteScraper",
+            (BaseScraper,),
             {
-                "documents_url": documents_url,
-                **timeline,
-                "document_access_status": access_status,
+                "portal_name": str(metadata.get("portal") or "cosinex"),
+                "portal_code": str(metadata.get("portal_code") or "COSINEX"),
             },
         )
-        filled = sum(
-            1
-            for key in (
-                "published_at",
-                "questions_deadline_at",
-                "bid_opening_at",
-                "contract_start_at",
-                "contract_end_at",
-            )
-            if self._timeline_values(stored)[key] is None and timeline[key] is not None
-        )
+        self.scraper = scraper_cls(owner.settings, owner.storage, client=self._client)
+        self.documents_url = _clean_url(stored.tender.documents_url) if stored.tender.documents_url else None
+
+    async def fetch(self) -> PortalFetchResult:
         try:
-            await self.audit.append(
-                event_type=AuditEventType.TENDER_DOCUMENTS_FETCHED,
-                actor=actor,
-                entity_type="tender",
-                entity_id=str(tender_id),
-                payload={
-                    "documents_url": documents_url,
-                    "documents_fetched": len(fetched_rows),
-                    "documents_skipped": skipped,
-                    "login_required": login_required,
-                    "milestones_filled": filled,
-                    "errors": errors[:20],
-                },
-            )
-        except AuditServiceError as exc:
-            errors.append(f"audit log unavailable: {exc}")
-        return PortalFetchResult(
-            tender_id=tender_id,
-            documents_url=documents_url,
-            documents_fetched=len(fetched_rows),
-            documents_skipped=skipped,
-            login_required=login_required,
-            milestones_filled=filled,
-            errors=errors,
-            document_rows=fetched_rows,
+            return await self._fetch()
+        finally:
+            if self._owns_client:
+                await self._client.aclose()
+
+    async def _fetch(self) -> PortalFetchResult:
+        errors: list[str] = []
+        text_chunks: list[str] = [row.extracted_text for row in self.stored.documents if row.extracted_text]
+        fetched_rows: list[TenderDocument] = []
+        skipped = 0
+        login_required = False
+        timeline = self.owner._timeline_values(self.stored)
+
+        try:
+            overview = await self.scraper.fetch(self.portal_url, archive=False)
+        except Exception as exc:
+            raise ValueError(f"portal notice could not be fetched: {exc}") from exc
+        text_chunks.append(overview.text)
+        if is_login_wall(
+            overview.text,
+            status_code=overview.status_code,
+            final_url=overview.final_url,
+        ):
+            login_required = True
+            errors.append("portal notice requires login")
+        else:
+            tab_url = _cosinex_tab_url(overview.text, overview.final_url)
+            if tab_url:
+                self.documents_url = tab_url
+
+        documents_page = None
+        if not login_required and _is_documents_page(overview.final_url):
+            documents_page = overview
+        elif not login_required and self.documents_url:
+            try:
+                documents_page = await self.scraper.fetch(self.documents_url, archive=False)
+            except ScraperHTTPError as exc:
+                if exc.status_code in {401, 403}:
+                    login_required = True
+                    errors.append("procurement documents page requires login")
+                else:
+                    errors.append(f"procurement documents page failed: {exc}")
+            except Exception as exc:
+                errors.append(f"procurement documents page failed: {exc}")
+
+        if documents_page is not None:
+            text_chunks.append(documents_page.text)
+            if is_login_wall(
+                documents_page.text,
+                status_code=documents_page.status_code,
+                final_url=documents_page.final_url,
+            ):
+                login_required = True
+                errors.append("procurement documents page requires login")
+            elif not login_required:
+                links = _extract_cosinex_links(documents_page.text, documents_page.final_url)
+                archive_ok = False
+                archives = [link for link in links if link.is_archive]
+                files = [link for link in links if not link.is_archive]
+                for link in archives[:1]:
+                    existing_archive = self._existing_archive(link)
+                    if existing_archive is not None:
+                        fetched_rows.append(existing_archive)
+                        for child in self.stored.documents:
+                            if child.parent_document_id == existing_archive.id and child.extracted_text:
+                                text_chunks.append(child.extracted_text)
+                        archive_ok = True
+                        break
+                    try:
+                        rows = await self._download_and_ingest(link)
+                    except _CosinexLoginRequired:
+                        login_required = True
+                        errors.append("Cosinex download requires login")
+                        break
+                    except Exception as exc:
+                        errors.append(f"{link.label or link.url}: ZIP download failed: {exc}")
+                        skipped += 1
+                        continue
+                    fetched_rows.extend(rows)
+                    for row in rows:
+                        if row.extracted_text:
+                            text_chunks.append(row.extracted_text)
+                    archive_ok = True
+                    break
+                if not archive_ok and not login_required:
+                    for link in files[: self.owner.settings.scraper_max_attachments]:
+                        try:
+                            rows = await self._download_and_ingest(link)
+                        except _CosinexLoginRequired:
+                            login_required = True
+                            errors.append("Cosinex download requires login")
+                            break
+                        except Exception as exc:
+                            errors.append(
+                                f"{link.filename_hint or link.label or link.url}: "
+                                f"document download failed: {exc}"
+                            )
+                            skipped += 1
+                            continue
+                        fetched_rows.extend(rows)
+                        for row in rows:
+                            if row.extracted_text:
+                                text_chunks.append(row.extracted_text)
+
+        timeline = timeline_from_documents(
+            timeline,
+            text_chunks,
+            publication_date=self.stored.tender.publication_date,
         )
+        return await self.owner._persist_result(
+            self.stored.tender.id,
+            self.stored,
+            documents_url=self.documents_url,
+            timeline=timeline,
+            fetched_rows=fetched_rows,
+            skipped=skipped,
+            login_required=login_required,
+            errors=errors,
+            actor=self.actor,
+        )
+
+    def _existing_archive(self, link: _CosinexLink) -> TenderDocument | None:
+        """Reuse a clean previously expanded ZIP instead of adding a duplicate parent."""
+
+        expected = (link.filename_hint or "").casefold()
+        if not expected:
+            return None
+        children = {row.parent_document_id for row in self.stored.documents if row.parent_document_id}
+        for row in self.stored.documents:
+            if (
+                row.filename.casefold() == expected
+                and row.filename.casefold().endswith(".zip")
+                and row.clamav_status is ClamAVStatus.CLEAN
+                and row.id in children
+            ):
+                return row
+        return None
+
+    async def _download(
+        self,
+        link: _CosinexLink,
+    ) -> tuple[bytes, str, str]:
+        response = await self.scraper.fetch_response(link.url)
+        content_type = (
+            response.headers.get("Content-Type", "application/octet-stream").split(";", 1)[0].strip()
+        )
+        if "text/html" in content_type or "application/xhtml" in content_type:
+            if is_login_wall(
+                response.text,
+                status_code=response.status_code,
+                final_url=str(response.url),
+            ):
+                raise _CosinexLoginRequired("Cosinex download redirected to login")
+            raise ValueError("Cosinex document URL returned HTML instead of a file")
+        content = response.content
+        if not content:
+            raise ValueError("Cosinex document URL returned an empty response")
+        if len(content) > self.owner.settings.document_max_download_mb * 1024 * 1024:
+            raise ValueError(f"Cosinex document exceeds {self.owner.settings.document_max_download_mb} MB")
+        filename = _cosinex_filename_for_response(response, link)
+        return content, filename, content_type or "application/octet-stream"
+
+    async def _download_and_ingest(self, link: _CosinexLink) -> list[TenderDocument]:
+        data, filename, content_type = await self._download(link)
+        is_zip = _is_zip_download(filename, content_type, link)
+        rows = await self.owner.ingestor.ingest(
+            tender_id=self.stored.tender.id,
+            filename=filename,
+            data=data,
+            source=DocumentSource.PORTAL_AUTO,
+            document_group=(DocumentGroup.FURTHER_DOCUMENTS if is_zip else link.document_group),
+            relative_path=None if is_zip else link.relative_path,
+            mime_type=content_type,
+        )
+        return rows

@@ -20,7 +20,21 @@ __all__ = [
     "extract_document_candidates",
     "extract_documents_url",
     "is_login_wall",
+    "strip_session_id",
 ]
+
+_SESSION_ID_RE = re.compile(r";jsessionid=[^/?#]*", re.IGNORECASE)
+
+
+def strip_session_id(value: str) -> str:
+    """Remove servlet path parameters from URLs and filenames."""
+
+    return _SESSION_ID_RE.sub("", value)
+
+
+def _sessionless_path(url: str) -> str:
+    return strip_session_id(urlsplit(url).path)
+
 
 _DOCUMENT_CONTAINER_HINTS = (
     "vergabeunterlagen",
@@ -69,7 +83,7 @@ def _clean(value: str | None) -> str:
 
 
 def _filename(url: str, label: str | None = None) -> str:
-    path_name = unquote(Path(urlsplit(url).path).name)
+    path_name = unquote(Path(_sessionless_path(url)).name)
     if Path(path_name).suffix.casefold() in SUPPORTED_SUFFIXES:
         return path_name
     label_name = unquote(Path(_clean(label)).name)
@@ -80,7 +94,7 @@ def _filename(url: str, label: str | None = None) -> str:
 
 
 def _is_attachment(url: str, label: str | None = None) -> bool:
-    path_suffix = Path(urlsplit(url).path).suffix.casefold()
+    path_suffix = Path(_sessionless_path(url)).suffix.casefold()
     if path_suffix in SUPPORTED_SUFFIXES:
         return True
     return Path(_clean(label)).suffix.casefold() in SUPPORTED_SUFFIXES

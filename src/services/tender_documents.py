@@ -537,12 +537,15 @@ class DocumentIngestor:
         document_group: DocumentGroup | None = None,
         relative_path: str | None = None,
         parent_id: UUID | None = None,
+        mime_type: str | None = None,
         scan: Any | None = None,
         _depth: int = 0,
         expand_zip: bool = True,
     ) -> list[TenderDocument]:
         filename = _bounded_filename(filename)
         relative_path = _bounded_relative_path(relative_path)
+        resolved_mime = (mime_type or detect_mime_type(filename)).split(";", 1)[0].strip()[:128]
+        resolved_mime = resolved_mime or "application/octet-stream"
         if len(data) > self.settings.document_max_download_mb * 1024 * 1024:
             raise DocumentIngestionError(f"{filename} exceeds {self.settings.document_max_download_mb} MB")
         if Path(filename).suffix.casefold() not in SUPPORTED_SUFFIXES:
@@ -579,7 +582,7 @@ class DocumentIngestor:
             )
         object_name = _object_name(tender_id, filename, digest)
         try:
-            await self.storage.put_bytes(object_name, data, detect_mime_type(filename))
+            await self.storage.put_bytes(object_name, data, resolved_mime)
         except ObjectStorageError as exc:
             raise DocumentIngestionError(f"cannot store {filename}: {exc}") from exc
         result = extract_document_text(
@@ -591,7 +594,7 @@ class DocumentIngestor:
             tender_id=tender_id,
             parent_document_id=parent_id,
             filename=_clean_name(filename),
-            mime_type=detect_mime_type(filename),
+            mime_type=resolved_mime,
             byte_size=len(data),
             sha256=digest,
             minio_object_key=object_name,

@@ -34,6 +34,22 @@ def test_extracts_documents_portal_and_classifies_files() -> None:
     assert by_name["plaene.zip"].document_group is DocumentGroup.FURTHER_DOCUMENTS
 
 
+def test_extracts_links_with_servlet_session_path_parameters() -> None:
+    html = """
+    <html><body>
+      <a href="/documents/address/01+Aufforderung+%2528V1%2529.pdf;jsessionid=ABC">
+        <img src="pdf.png" alt="">
+      </a>
+      <a href="/documents/archive/bundle.zip;jsessionid=ABC">Alle Dokumente</a>
+    </body></html>
+    """
+    candidates = extract_document_candidates(html, "https://portal.example/de/documents")
+    assert {candidate.filename for candidate in candidates} == {
+        "01+Aufforderung+%28V1%29.pdf",
+        "bundle.zip",
+    }
+
+
 def test_login_wall_detection() -> None:
     html = '<html><body><form><input type="password" name="pw"></form>Bitte anmelden</body></html>'
     assert is_login_wall(html, status_code=200, final_url="https://portal.example/login")
