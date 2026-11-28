@@ -184,6 +184,31 @@ class PortalDocumentFetcher:
             "contract_end_at": stored.tender.contract_end_at,
         }
 
+    async def _cosinex_or_error(
+        self,
+        stored: StoredTender,
+        portal_url: str,
+        *,
+        actor: str,
+    ) -> PortalFetchResult:
+        """Keep an existing tender usable when a Cosinex hop fails."""
+
+        try:
+            return await CosinexVmpSatelliteAdapter(self, stored, portal_url, actor=actor).fetch()
+        except Exception as exc:
+            errors = [f"external Cosinex documents portal failed: {exc}"]
+            return await self._persist_result(
+                stored.tender.id,
+                stored,
+                documents_url=_clean_url(portal_url),
+                timeline=self._timeline_values(stored),
+                fetched_rows=[],
+                skipped=1,
+                login_required=False,
+                errors=errors,
+                actor=actor,
+            )
+
     async def _persist_result(
         self,
         tender_id: UUID,
@@ -266,11 +291,9 @@ class PortalDocumentFetcher:
         ):
             return await OeffentlicheVergabeAdapter(self, stored, portal_url, actor=actor).fetch()
         if _is_cosinex_url(portal_url):
-            return await CosinexVmpSatelliteAdapter(self, stored, portal_url, actor=actor).fetch()
+            return await self._cosinex_or_error(stored, portal_url, actor=actor)
         if stored.tender.documents_url and _is_cosinex_url(stored.tender.documents_url):
-            return await CosinexVmpSatelliteAdapter(
-                self, stored, stored.tender.documents_url, actor=actor
-            ).fetch()
+            return await self._cosinex_or_error(stored, stored.tender.documents_url, actor=actor)
 
         errors: list[str] = []
         scraper = self._portal_fetcher(stored)

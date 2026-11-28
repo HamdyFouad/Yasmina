@@ -1592,7 +1592,10 @@ zeros persist; it is not the default pass criterion.
   and MIME type from `Content-Disposition`/`Content-Type`. A portal
   "Alle Dokumente" ZIP is preferred and expanded through the normal
   ClamAV + safe-unpack pipeline; repeated refreshes reuse an already expanded
-  clean ZIP instead of adding duplicate parent rows.
+  clean ZIP instead of adding duplicate parent rows. If a Cosinex hop fails
+  (404, robots denial, transient timeout), the tender keeps its existing
+  documents and external URL and records `error` instead of failing the fetch
+  request.
 - **Öffentliche Vergabe is an API-first source.** Its SPA detail URL does not
   contain the notice payload. The adapter reads the public
   `GET /api/notices/{noticeId}?format=eforms`, `?format=ocds` and
