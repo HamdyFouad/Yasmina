@@ -1593,6 +1593,15 @@ zeros persist; it is not the default pass criterion.
   "Alle Dokumente" ZIP is preferred and expanded through the normal
   ClamAV + safe-unpack pipeline; repeated refreshes reuse an already expanded
   clean ZIP instead of adding duplicate parent rows.
+- **Öffentliche Vergabe is an API-first source.** Its SPA detail URL does not
+  contain the notice payload. The adapter reads the public
+  `GET /api/notices/{noticeId}?format=eforms`, `?format=ocds` and
+  `?format=pdf` endpoints under the normal robots/throttling policy, persists
+  the OCDS/eForms document URL as `documents_url`, downloads the official
+  notice PDF as an `announcement`, and delegates public DTVP/Cosinex links to
+  the stateful Cosinex adapter. If the external documents page requires login,
+  exposes no public file links, or is blocked by robots, the official notice PDF
+  and the external URL are still retained with a clear access status/error.
 - **Robots and login walls are terminal, not retryable.** `robots.txt`
   disallow rules, redirects to a login page, authentication forms, CAPTCHAs and
   password/paywall markers stop the hop, set `portal_login_required` and leave

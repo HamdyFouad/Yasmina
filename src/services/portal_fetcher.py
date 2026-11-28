@@ -7,12 +7,13 @@ ClamAV/ZIP pipeline and fills missing timeline milestones from notice text.
 
 from __future__ import annotations
 
+import json
 import mimetypes
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 from uuid import UUID
 
 import httpx
@@ -51,7 +52,12 @@ from src.services.tender_timeline import (
     timeline_from_documents,
 )
 
-__all__ = ["CosinexVmpSatelliteAdapter", "PortalDocumentFetcher", "PortalFetchResult"]
+__all__ = [
+    "CosinexVmpSatelliteAdapter",
+    "OeffentlicheVergabeAdapter",
+    "PortalDocumentFetcher",
+    "PortalFetchResult",
+]
 
 
 @dataclass(slots=True)
@@ -254,6 +260,11 @@ class PortalDocumentFetcher:
         portal_url = self._portal_url(stored)
         if portal_url is None:
             raise ValueError("tender has no portal URL to fetch documents from")
+        if (
+            _is_oeffentlichevergabe_url(portal_url)
+            or str((stored.tender.metadata or {}).get("portal_code") or "").casefold() == "ov"
+        ):
+            return await OeffentlicheVergabeAdapter(self, stored, portal_url, actor=actor).fetch()
         if _is_cosinex_url(portal_url):
             return await CosinexVmpSatelliteAdapter(self, stored, portal_url, actor=actor).fetch()
         if stored.tender.documents_url and _is_cosinex_url(stored.tender.documents_url):
@@ -378,7 +389,10 @@ class PortalDocumentFetcher:
         )
 
 
-_COSINEX_PROJECT_RE = re.compile(r"/VMPSatellite/public/company/project/", re.IGNORECASE)
+_COSINEX_PROJECT_RE = re.compile(
+    r"/(?:VMP)?Satellite/(?:public/company/project|public/company/notice|notice)/",
+    re.IGNORECASE,
+)
 _COSINEX_DOC_HINTS = (
     "dokument",
     "unterlage",
@@ -628,11 +642,16 @@ class CosinexVmpSatelliteAdapter:
         *,
         client: httpx.AsyncClient | None = None,
         actor: str = "system:cosinex",
+        timeline_seed: dict[str, datetime | None] | None = None,
+        errors_seed: list[str] | None = None,
+        documents_url: str | None = None,
     ) -> None:
         self.owner = owner
         self.stored = stored
         self.portal_url = portal_url
         self.actor = actor
+        self.timeline_seed = dict(timeline_seed or owner._timeline_values(stored))
+        self.errors_seed = list(errors_seed or [])
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             timeout=owner.settings.scraper_timeout_seconds,
@@ -649,7 +668,13 @@ class CosinexVmpSatelliteAdapter:
             },
         )
         self.scraper = scraper_cls(owner.settings, owner.storage, client=self._client)
-        self.documents_url = _clean_url(stored.tender.documents_url) if stored.tender.documents_url else None
+        self.documents_url = (
+            _clean_url(documents_url)
+            if documents_url
+            else _clean_url(stored.tender.documents_url)
+            if stored.tender.documents_url
+            else None
+        )
 
     async def fetch(self) -> PortalFetchResult:
         try:
@@ -659,12 +684,12 @@ class CosinexVmpSatelliteAdapter:
                 await self._client.aclose()
 
     async def _fetch(self) -> PortalFetchResult:
-        errors: list[str] = []
+        errors: list[str] = list(self.errors_seed)
         text_chunks: list[str] = [row.extracted_text for row in self.stored.documents if row.extracted_text]
         fetched_rows: list[TenderDocument] = []
         skipped = 0
         login_required = False
-        timeline = self.owner._timeline_values(self.stored)
+        timeline = dict(self.timeline_seed)
 
         try:
             overview = await self.scraper.fetch(self.portal_url, archive=False)
@@ -827,3 +852,344 @@ class CosinexVmpSatelliteAdapter:
             mime_type=content_type,
         )
         return rows
+
+
+_OV_HOST = "oeffentlichevergabe.de"
+_OV_NOTICE_ID_RE = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+    re.IGNORECASE,
+)
+
+
+def _is_oeffentlichevergabe_url(url: str) -> bool:
+    host = urlsplit(url).netloc.casefold().split(":", 1)[0]
+    return host == _OV_HOST or host.endswith(f".{_OV_HOST}")
+
+
+def _ov_notice_id(stored: StoredTender, portal_url: str) -> str | None:
+    query = parse_qs(urlsplit(portal_url).query)
+    candidates = [
+        *(query.get("noticeId") or []),
+        str((stored.tender.metadata or {}).get("portal_id") or ""),
+        str(getattr(stored.tender, "tender_number", "") or "").removeprefix("OV-"),
+        portal_url,
+    ]
+    for candidate in candidates:
+        match = _OV_NOTICE_ID_RE.search(str(candidate))
+        if match is not None:
+            return match.group(0).casefold()
+    return None
+
+
+def _ov_datetime(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return datetime.fromisoformat(value.strip().replace("Z", "+00:00")).astimezone(UTC)
+    except ValueError:
+        return None
+
+
+def _ov_ocds_payload(payload: object) -> tuple[dict[str, datetime | None], str | None]:
+    """Read milestones and the external documents link from an OCDS release."""
+
+    timeline: dict[str, datetime | None] = {}
+    documents_url: str | None = None
+    if not isinstance(payload, dict):
+        return timeline, documents_url
+    published = _ov_datetime(payload.get("publishedDate"))
+    if published is not None:
+        timeline["published_at"] = published
+    releases = payload.get("releases")
+    release = releases[0] if isinstance(releases, list) and releases else {}
+    if not isinstance(release, dict):
+        return timeline, documents_url
+    release_date = _ov_datetime(release.get("date"))
+    if release_date is not None:
+        timeline.setdefault("published_at", release_date)
+    tender = release.get("tender")
+    if not isinstance(tender, dict):
+        return timeline, documents_url
+    documents = tender.get("documents")
+    if isinstance(documents, list):
+        for document in documents:
+            if not isinstance(document, dict):
+                continue
+            raw_url = document.get("url")
+            if isinstance(raw_url, str) and raw_url.strip():
+                documents_url = urljoin("https://oeffentlichevergabe.de/", raw_url.strip())
+                break
+    lots = tender.get("lots")
+    if isinstance(lots, list):
+        for lot in lots:
+            if not isinstance(lot, dict):
+                continue
+            period = lot.get("contractPeriod")
+            if not isinstance(period, dict):
+                continue
+            start = _ov_datetime(period.get("startDate"))
+            end = _ov_datetime(period.get("endDate"))
+            if start is not None:
+                timeline.setdefault("contract_start_at", start)
+            if end is not None:
+                timeline.setdefault("contract_end_at", end)
+            if start is not None or end is not None:
+                break
+    return timeline, documents_url
+
+
+def _sessionless_path(url: str) -> str:
+    return strip_session_id(urlsplit(url).path)
+
+
+def _is_direct_file_url(url: str) -> bool:
+    suffix = Path(_sessionless_path(url)).suffix.casefold()
+    return suffix in SUPPORTED_SUFFIXES
+
+
+class OeffentlicheVergabeAdapter:
+    """Resolve the public BKMS notice payload before touching its document page."""
+
+    def __init__(
+        self,
+        owner: PortalDocumentFetcher,
+        stored: StoredTender,
+        portal_url: str,
+        *,
+        client: httpx.AsyncClient | None = None,
+        actor: str = "system:oeffentlichevergabe",
+    ) -> None:
+        self.owner = owner
+        self.stored = stored
+        self.portal_url = portal_url
+        self.actor = actor
+        self._owns_client = client is None
+        self._client = client or httpx.AsyncClient(
+            timeout=owner.settings.scraper_timeout_seconds,
+            follow_redirects=True,
+            cookies=httpx.Cookies(),
+        )
+        scraper_cls = type(
+            "OeffentlicheVergabeScraper",
+            (BaseScraper,),
+            {"portal_name": "oeffentlichevergabe.de", "portal_code": "OV"},
+        )
+        self.scraper = scraper_cls(owner.settings, owner.storage, client=self._client)
+        self.notice_id = _ov_notice_id(stored, portal_url)
+
+    async def fetch(self) -> PortalFetchResult:
+        try:
+            return await self._fetch()
+        finally:
+            if self._owns_client:
+                await self._client.aclose()
+
+    async def _fetch(self) -> PortalFetchResult:
+        errors: list[str] = []
+        text_chunks: list[str] = [row.extracted_text for row in self.stored.documents if row.extracted_text]
+        fetched_rows: list[TenderDocument] = []
+        skipped = 0
+        login_required = False
+        timeline = self.owner._timeline_values(self.stored)
+        documents_url = (
+            _clean_url(self.stored.tender.documents_url) if self.stored.tender.documents_url else None
+        )
+        api_base = f"https://oeffentlichevergabe.de/api/notices/{self.notice_id}" if self.notice_id else None
+
+        if self.notice_id is None:
+            errors.append("oeffentlichevergabe noticeId could not be determined")
+        else:
+            assert api_base is not None
+            eforms: object | None = None
+            ocds: object | None = None
+            try:
+                page = await self.scraper.fetch(f"{api_base}?format=eforms", archive=False)
+                eforms = parse_ted_notice_xml(page.content)
+            except Exception as exc:
+                errors.append(f"oeffentlichevergabe eForms API failed: {exc}")
+            try:
+                page = await self.scraper.fetch(f"{api_base}?format=ocds", archive=False)
+                ocds = json.loads(page.content)
+            except Exception as exc:
+                errors.append(f"oeffentlichevergabe OCDS API failed: {exc}")
+
+            if eforms is not None:
+                timeline = merge_missing_milestones(
+                    timeline,
+                    {
+                        key: value
+                        for key, value in {
+                            "published_at": eforms.published_at,
+                            "questions_deadline_at": eforms.questions_deadline_at,
+                            "submission_deadline": eforms.submission_deadline,
+                            "bid_opening_at": eforms.bid_opening_at,
+                            "contract_start_at": eforms.contract_start_at,
+                            "contract_end_at": eforms.contract_end_at,
+                        }.items()
+                        if value is not None
+                    },
+                )
+                documents_url = eforms.documents_url or documents_url
+            ocds_timeline, ocds_documents_url = _ov_ocds_payload(ocds)
+            timeline = merge_missing_milestones(timeline, ocds_timeline)
+            documents_url = ocds_documents_url or documents_url
+
+        if api_base is not None:
+            try:
+                artifact = await self.scraper.download_attachment(
+                    f"{api_base}?format=pdf",
+                    filename=f"Bekanntmachung-{self.notice_id}.pdf",
+                )
+                rows = await self.owner.ingestor.ingest(
+                    tender_id=self.stored.tender.id,
+                    filename=artifact.filename,
+                    data=artifact.content,
+                    source=DocumentSource.PORTAL_AUTO,
+                    document_group=DocumentGroup.ANNOUNCEMENT,
+                    relative_path=None,
+                    mime_type=artifact.content_type,
+                )
+                fetched_rows.extend(rows)
+                for row in rows:
+                    if row.extracted_text:
+                        text_chunks.append(row.extracted_text)
+            except Exception as exc:
+                errors.append(f"oeffentlichevergabe notice PDF failed: {exc}")
+
+        cosinex_unavailable = False
+        if documents_url and _is_cosinex_url(documents_url):
+            try:
+                result = await CosinexVmpSatelliteAdapter(
+                    self.owner,
+                    self.stored,
+                    documents_url,
+                    client=self._client,
+                    actor=self.actor,
+                    timeline_seed=timeline,
+                    errors_seed=errors,
+                    documents_url=documents_url,
+                ).fetch()
+            except Exception as exc:
+                cosinex_unavailable = True
+                errors.append(f"external Cosinex documents portal failed: {exc}")
+            else:
+                result.documents_fetched += len(fetched_rows)
+                result.document_rows = [*result.document_rows, *fetched_rows]
+                return result
+
+        if documents_url and not cosinex_unavailable:
+            try:
+                if _is_direct_file_url(documents_url):
+                    artifact = await self.scraper.download_attachment(documents_url)
+                    rows = await self.owner.ingestor.ingest(
+                        tender_id=self.stored.tender.id,
+                        filename=artifact.filename,
+                        data=artifact.content,
+                        source=DocumentSource.PORTAL_AUTO,
+                        document_group=classify_document_group(artifact.filename),
+                        relative_path=None,
+                        mime_type=artifact.content_type,
+                    )
+                    fetched_rows.extend(rows)
+                else:
+                    page = await self.scraper.fetch(documents_url, archive=False)
+                    text_chunks.append(page.text)
+                    if is_login_wall(
+                        page.text,
+                        status_code=page.status_code,
+                        final_url=page.final_url,
+                    ):
+                        login_required = True
+                        errors.append("procurement documents page requires login")
+                    else:
+                        candidates = extract_document_candidates(page.text, page.final_url)
+                        archives = [
+                            candidate
+                            for candidate in candidates
+                            if candidate.filename.casefold().endswith(".zip")
+                        ]
+                        files = [
+                            candidate
+                            for candidate in candidates
+                            if not candidate.filename.casefold().endswith(".zip")
+                        ]
+                        archive_ok = False
+                        for candidate in archives[:1]:
+                            try:
+                                artifact = await self.scraper.download_attachment(
+                                    candidate.url,
+                                    filename=candidate.filename,
+                                )
+                                rows = await self.owner.ingestor.ingest(
+                                    tender_id=self.stored.tender.id,
+                                    filename=artifact.filename,
+                                    data=artifact.content,
+                                    source=DocumentSource.PORTAL_AUTO,
+                                    document_group=DocumentGroup.FURTHER_DOCUMENTS,
+                                    relative_path=None,
+                                    mime_type=artifact.content_type,
+                                )
+                            except Exception as exc:
+                                errors.append(f"{candidate.filename}: ZIP download failed: {exc}")
+                                skipped += 1
+                                continue
+                            fetched_rows.extend(rows)
+                            for row in rows:
+                                if row.extracted_text:
+                                    text_chunks.append(row.extracted_text)
+                            archive_ok = len(rows) > 1
+                            if archive_ok:
+                                break
+                        if not archive_ok:
+                            for candidate in files[: self.owner.settings.scraper_max_attachments]:
+                                try:
+                                    artifact = await self.scraper.download_attachment(
+                                        candidate.url,
+                                        filename=candidate.filename,
+                                    )
+                                    rows = await self.owner.ingestor.ingest(
+                                        tender_id=self.stored.tender.id,
+                                        filename=artifact.filename,
+                                        data=artifact.content,
+                                        source=DocumentSource.PORTAL_AUTO,
+                                        document_group=candidate.document_group,
+                                        relative_path=None,
+                                        mime_type=artifact.content_type,
+                                    )
+                                except Exception as exc:
+                                    errors.append(f"{candidate.filename}: document download failed: {exc}")
+                                    skipped += 1
+                                    continue
+                                fetched_rows.extend(rows)
+                                for row in rows:
+                                    if row.extracted_text:
+                                        text_chunks.append(row.extracted_text)
+                        if not candidates:
+                            errors.append(
+                                f"procurement documents page exposed no public file links: {documents_url}"
+                            )
+            except ScraperHTTPError as exc:
+                if exc.status_code in {401, 403}:
+                    login_required = True
+                    errors.append("procurement documents page requires login")
+                else:
+                    errors.append(f"procurement documents page failed: {exc}")
+            except Exception as exc:
+                errors.append(f"procurement documents page failed: {exc}")
+
+        timeline = timeline_from_documents(
+            timeline,
+            text_chunks,
+            publication_date=self.stored.tender.publication_date,
+        )
+        return await self.owner._persist_result(
+            self.stored.tender.id,
+            self.stored,
+            documents_url=documents_url,
+            timeline=timeline,
+            fetched_rows=fetched_rows,
+            skipped=skipped,
+            login_required=login_required,
+            errors=errors,
+            actor=self.actor,
+        )

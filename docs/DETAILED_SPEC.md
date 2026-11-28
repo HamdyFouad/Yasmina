@@ -262,6 +262,11 @@ quarantine state, retention jobs and object/artifact ownership.
   `Vergabeunterlagen` tab, accepts Wicket `ILinkListener`/`IResourceListener`
   links, reads the real filename/MIME from response headers, and prefers the
   portal `Alle Dokumente` ZIP with safe expansion and deduplication.
+- Öffentliche Vergabe `/ui/.../search/details?noticeId=...` notices are
+  resolved through the public BKMS `api/notices/{id}` eForms/OCDS/PDF endpoints;
+  the OCDS/eForms documents URL becomes `documents_url`, the official notice PDF
+  is stored as an announcement, and public DTVP/Cosinex links use the same
+  stateful adapter.
 - `GET /tenders/{id}/documents/{doc_id}/download` streams one clean document,
   `GET /tenders/{id}/documents/download-all` streams a grouped ZIP and
   `POST /tenders/{id}/documents/fetch` performs an on-demand public portal

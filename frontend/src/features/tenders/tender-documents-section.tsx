@@ -372,6 +372,12 @@ export function TenderImportantLinksAndDocuments({
                 </p>
               ) : emptyStatus === 'no_attachments' ? (
                 <p>The portal has no public tender attachments. Upload the documents manually.</p>
+              ) : emptyStatus === 'error' ? (
+                <p>
+                  The last portal fetch did not expose public file links. Open{' '}
+                  <strong>View tender</strong> or retry <strong>Fetch from portal</strong>, then
+                  upload the files manually if the portal requires an account.
+                </p>
               ) : (
                 <p>No tender documents are available yet.</p>
               )}
