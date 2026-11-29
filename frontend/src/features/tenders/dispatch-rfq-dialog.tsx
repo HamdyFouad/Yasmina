@@ -71,9 +71,22 @@ function errorCopy(error: unknown): { title: string; detail: string } {
       }
     }
     if (error.status === 503) {
+      const detail = error.detail
+      if (/no active default zoho|mailbox.*connect|connect.*mailbox/i.test(detail)) {
+        return {
+          title: 'Connect Zoho Mail first',
+          detail: `${detail} Open Email Accounts, connect the Zoho mailbox, then retry this RFQ.`,
+        }
+      }
+      if (/zoho oauth is not configured/i.test(detail)) {
+        return {
+          title: 'Zoho Mail OAuth is not configured',
+          detail: `${detail} An administrator must add the Zoho OAuth client settings before RFQs can be sent.`,
+        }
+      }
       return {
         title: 'RFQ dispatch is not configured',
-        detail: error.detail,
+        detail,
       }
     }
     if (error.status === 502) {
@@ -81,9 +94,11 @@ function errorCopy(error: unknown): { title: string; detail: string } {
       return {
         title: /smtp/i.test(detail)
           ? 'SMTP RFQ delivery failed'
-          : /n8n/i.test(detail)
-            ? 'n8n rejected the RFQ'
-            : 'RFQ dispatch failed',
+          : /zoho/i.test(detail)
+            ? 'Zoho Mail rejected the RFQ'
+            : /n8n/i.test(detail)
+              ? 'n8n rejected the RFQ'
+              : 'RFQ dispatch failed',
         detail,
       }
     }
@@ -92,7 +107,8 @@ function errorCopy(error: unknown): { title: string; detail: string } {
 }
 
 function DispatchResult({ result }: { result: RfqDispatchResponse }) {
-  const smtp = result.transport === 'smtp'
+  const email = result.transport === 'smtp' || result.transport === 'zoho_oauth'
+  const zoho = result.transport === 'zoho_oauth'
   return (
     <div
       role="status"
@@ -101,16 +117,18 @@ function DispatchResult({ result }: { result: RfqDispatchResponse }) {
       <p className="font-medium">
         {result.replayed
           ? 'Existing RFQ dispatch replayed'
-          : smtp
-            ? 'RFQ e-mails sent'
-            : 'RFQ dispatched'}
+          : zoho
+            ? 'RFQ e-mails sent via Zoho Mail'
+            : email
+              ? 'RFQ e-mails sent'
+              : 'RFQ dispatched'}
       </p>
       <dl className="grid gap-1 text-xs text-muted-foreground sm:grid-cols-2">
         <div>
           <dt className="inline font-medium">Event: </dt>
           <dd className="inline break-all font-mono">{result.event_id}</dd>
         </div>
-        {smtp ? (
+        {email ? (
           <div>
             <dt className="inline font-medium">Recipients: </dt>
             <dd className="inline">{result.recipient_count ?? 0}</dd>
@@ -127,9 +145,11 @@ function DispatchResult({ result }: { result: RfqDispatchResponse }) {
         </div>
       </dl>
       <p className="text-xs text-muted-foreground">
-        {smtp
-          ? 'Supplier replies arrive at the configured company mailbox. Add their quote through the manual supplier quote entry when it arrives.'
-          : 'Incoming supplier quote references will appear in the Supplier quotes panel after the n8n callback.'}
+        {zoho
+          ? 'Supplier replies sync into the connected Zoho mailbox and appear on this tender’s e-mail thread.'
+          : email
+            ? 'Supplier replies arrive at the configured company mailbox. Add their quote through the manual supplier quote entry when it arrives.'
+            : 'Incoming supplier quote references will appear in the Supplier quotes panel after the n8n callback.'}
       </p>
     </div>
   )
@@ -195,9 +215,11 @@ export function DispatchRfqDialog({
       toast.success(
         data.replayed
           ? 'Existing RFQ dispatch replayed'
-          : data.transport === 'smtp'
-            ? 'RFQ e-mails sent'
-            : 'RFQ dispatched',
+          : data.transport === 'zoho_oauth'
+            ? 'RFQ e-mails sent via Zoho Mail'
+            : data.transport === 'smtp'
+              ? 'RFQ e-mails sent'
+              : 'RFQ dispatched',
       )
       await queryClient.invalidateQueries({ queryKey: ['supplier-quotes', tender.id] })
     },
@@ -277,9 +299,10 @@ export function DispatchRfqDialog({
         <DialogHeader>
           <DialogTitle>Dispatch RFQ for {tender.tender_number}</DialogTitle>
           <DialogDescription>
-            Send the RFQ by direct e-mail or through the signed n8n envelope, depending on the
-            server&apos;s RFQ_DISPATCH_TRANSPORT setting. The same dispatch key is reused if you
-            retry after a failure; pending reservations expire after the configured TTL.
+            Send the RFQ by direct e-mail through SMTP or the connected Zoho mailbox, or through the
+            signed n8n envelope, depending on the server&apos;s RFQ_DISPATCH_TRANSPORT setting. The
+            same dispatch key is reused if you retry after a failure; pending reservations expire
+            after the configured TTL.
           </DialogDescription>
         </DialogHeader>
 

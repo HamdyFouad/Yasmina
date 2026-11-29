@@ -123,7 +123,7 @@ async def dispatch_rfq(
     audit: AuditService = Depends(get_audit_service),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
-    """Dispatch an RFQ through n8n or direct SMTP, replaying completed calls."""
+    """Dispatch an RFQ through n8n, direct SMTP, or the connected Zoho mailbox."""
 
     key = _require_idempotency_key(idempotency_key)
     transport = settings.rfq_dispatch_transport
