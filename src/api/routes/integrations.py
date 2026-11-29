@@ -280,6 +280,7 @@ async def dispatch_rfq(
                     supplier_name=supplier.name,
                     contact_name=supplier.contact_name,
                     sender_email=zoho_account.email_address,
+                    reply_to_email=zoho_account.email_address,
                     response_deadline=payload.response_deadline,
                     notes=payload.notes,
                 )

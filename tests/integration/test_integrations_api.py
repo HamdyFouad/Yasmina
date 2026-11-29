@@ -572,6 +572,8 @@ def test_zoho_oauth_rfq_dispatch_sends_each_supplier_and_links_tender(
     assert first["to_emails"] == ("sales@example.com",)
     assert "T-1" in first["subject"]
     assert "T-1" in first["body_text"]
+    assert "sales@oneeuro.net" in first["body_text"]
+    assert "rechnung@bayerclean.de" not in first["body_text"]
     assert first["tender_id"] == api.tender.id
     assert api.audit.entries[-1]["payload"]["transport"] == "zoho_oauth"
 

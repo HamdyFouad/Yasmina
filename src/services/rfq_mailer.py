@@ -57,7 +57,7 @@ def _unit(value: object) -> str:
     return _UNIT_LABELS.get(str(raw), str(raw))
 
 
-def _company_block(settings: Settings) -> list[str]:
+def _company_block(settings: Settings, *, contact_email: str | None = None) -> list[str]:
     lines = [settings.company_name]
     if settings.company_street:
         lines.append(settings.company_street)
@@ -67,8 +67,9 @@ def _company_block(settings: Settings) -> list[str]:
     if settings.company_country_code:
         lines.append(settings.company_country_code.upper())
     contact = []
-    if settings.company_email:
-        contact.append(f"E-Mail: {settings.company_email}")
+    email = contact_email or settings.company_email
+    if email:
+        contact.append(f"E-Mail: {email}")
     if settings.company_phone:
         contact.append(f"Tel.: {settings.company_phone}")
     if contact:
@@ -88,11 +89,12 @@ def build_rfq_email(
     sender_email: str,
     response_deadline: datetime | None,
     notes: str | None,
+    reply_to_email: str | None = None,
 ) -> EmailMessage:
     """Build one plain-text bilingual RFQ message for a supplier contact."""
 
     greeting_name = (contact_name or supplier_name).strip()
-    reply_to = (settings.company_email or sender_email).strip()
+    reply_to = (reply_to_email or settings.company_email or sender_email).strip()
     deadline = _format_deadline(response_deadline, settings.app_timezone)
     submission_deadline = _format_deadline(tender.submission_deadline, settings.app_timezone)
 
@@ -139,7 +141,7 @@ def build_rfq_email(
         "This RFQ was sent because you are a registered supplier contact.",
         "",
         "Mit freundlichen Grüßen / Kind regards",
-        *(_company_block(settings)),
+        *(_company_block(settings, contact_email=reply_to)),
     ]
     message = EmailMessage()
     message["From"] = formataddr((_header(settings.smtp_from_name), _header(sender_email)))
