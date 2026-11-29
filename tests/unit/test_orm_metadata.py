@@ -48,6 +48,8 @@ EXPECTED_TABLES = {
     "credit_note_number_sequences",
     "credit_notes",
     "invoice_events",
+    "connected_email_accounts",
+    "email_messages",
 }
 
 

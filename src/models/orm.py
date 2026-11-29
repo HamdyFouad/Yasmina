@@ -63,6 +63,9 @@ from src.models.enums import (
     DocumentExtractionStatus,
     DocumentGroup,
     DocumentSource,
+    EmailAccountStatus,
+    EmailDirection,
+    EmailProvider,
     GloveSize,
     InvoiceStatus,
     MaterialType,
@@ -88,6 +91,11 @@ __all__ = [
     "DocumentAccessStatus",
     "DocumentExtractionStatus",
     "DocumentSource",
+    "EmailAccountStatus",
+    "EmailDirection",
+    "EmailProvider",
+    "ConnectedEmailAccount",
+    "EmailMessage",
     "QualificationVerdict",
     "TenderDocument",
     "TenderQualification",
@@ -2016,6 +2024,146 @@ class WorkflowCheckpointWrite(Base):
     task_path: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+# ---------------------------------------------------------------------------
+# Connected email accounts and synced mailbox
+# ---------------------------------------------------------------------------
+
+
+class ConnectedEmailAccount(Base, TimestampMixin):
+    """OAuth-connected mailbox with encrypted provider credentials."""
+
+    __tablename__ = "connected_email_accounts"
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, default=uuid4, server_default=text("gen_random_uuid()")
+    )
+    provider: Mapped[EmailProvider] = mapped_column(
+        _enum(EmailProvider, "connected_email_provider"),
+        nullable=False,
+        default=EmailProvider.ZOHO_MAIL,
+        server_default=text("'zoho_mail'"),
+    )
+    region_domain: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="eu", server_default=text("'eu'")
+    )
+    email_address: Mapped[str] = mapped_column(String(320), nullable=False, unique=True, index=True)
+    display_name: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    provider_account_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    scopes: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, default=list, server_default=text("'{}'::text[]")
+    )
+    encrypted_access_token: Mapped[str] = mapped_column(Text, nullable=False)
+    encrypted_refresh_token: Mapped[str] = mapped_column(Text, nullable=False)
+    token_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    sync_cursor: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[EmailAccountStatus] = mapped_column(
+        _enum(EmailAccountStatus, "connected_email_status"),
+        nullable=False,
+        default=EmailAccountStatus.ACTIVE,
+        server_default=text("'active'"),
+    )
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_default_sender: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    connected_by: Mapped[str] = mapped_column(String(128), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "provider IN ('zoho_mail')",
+            name="connected_email_provider_valid",
+        ),
+        CheckConstraint(
+            "region_domain IN ('eu', 'com', 'in', 'com.au', 'jp', 'uk')",
+            name="connected_email_region_valid",
+        ),
+        CheckConstraint(
+            "status IN ('active', 'reauth_required', 'disconnected')",
+            name="connected_email_status_valid",
+        ),
+        Index("ix_connected_email_accounts_status", "status"),
+        Index(
+            "ix_connected_email_accounts_default",
+            "is_default_sender",
+            "status",
+        ),
+    )
+
+
+class EmailMessage(Base):
+    """One inbox/sent message retained for linking and tender-thread context."""
+
+    __tablename__ = "email_messages"
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, default=uuid4, server_default=text("gen_random_uuid()")
+    )
+    account_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("connected_email_accounts.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    provider_message_id: Mapped[str] = mapped_column(String(256), nullable=False)
+    provider_thread_id: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    folder_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    direction: Mapped[EmailDirection] = mapped_column(
+        _enum(EmailDirection, "email_direction"), nullable=False
+    )
+    from_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    from_name: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    to_emails: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, default=list, server_default=text("'{}'::text[]")
+    )
+    cc_emails: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, default=list, server_default=text("'{}'::text[]")
+    )
+    subject: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default=text("''"))
+    snippet: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default=text("''"))
+    body_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    is_unread: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    has_attachments: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    matched_supplier_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("suppliers.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    matched_tender_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("tenders.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "account_id",
+            "provider_message_id",
+            name="uq_email_messages_account_provider_message",
+        ),
+        CheckConstraint(
+            "direction IN ('inbound', 'outbound')",
+            name="email_direction_valid",
+        ),
+        Index("ix_email_messages_account_received", "account_id", "received_at"),
+        Index(
+            "ix_email_messages_supplier_tender",
+            "matched_supplier_id",
+            "matched_tender_id",
+        ),
     )
 
 

@@ -67,7 +67,9 @@ customer and verifies saved-supplier RFQ prefill; `tests/e2e/procurement.spec.ts
 accepts a seeded supplier quote in the tender workspace and creates the draft PO
 in the Procurement workspace; `tests/e2e/reporting.spec.ts` checks the
 notification panel, Reporting sections, audit filtering/detail and both export
-downloads. The golden path selects a saved customer to prefill the e-invoice. It also verifies that a sales user and an approver have no
+downloads; `email-accounts.spec.ts` covers the unconfigured OAuth setup guide,
+connected account cards, message filters and the native reply dialog against a
+mocked email API. The golden path selects a saved customer to prefill the e-invoice. It also verifies that a sales user and an approver have no
 nav link and are redirected away from `/ops/workers`. The
 mock relay (`mock-n8n-server.mjs`) verifies the outbound HMAC and returns a
 signed supplier-quote callback; the deployable production equivalent is
@@ -89,13 +91,14 @@ Reports and traces land in `playwright-report/` and `test-results/`.
 | `/forgot-password` | Public username form calling `POST /auth/password/reset/request`; always shows the same confirmation. |
 | `/reset-password` | Public token + new-password form calling `POST /auth/password/reset`, with inline validation and success state. |
 | `/` | Overview: owner-scoped KPI cards, gross invoiced/paid/outstanding, recent audit events (admin/viewer), ERPNext outbox counts (admin/viewer) and session details. |
-| `/tenders` | Paginated tender board with status filter. The header uploads GAEB `.x83`/`.d83` or PDF tenders, shows ClamAV/parse errors and structural warnings, reviews normalized positions and lets an admin reassign the owner. Rows open a detail sheet with **Important Links** (`View tender`, `Procurement documents`), a collapsible **Tender documents** folder tree (`announcement` / `Further documents` with sizes, individual downloads, `Download all as ZIP`, upload and on-demand portal fetch), a six-milestone vertical **Timeline** with the next deadline highlighted, metadata, source download, supplier-quote comparison (price, validity, delivery, n8n/dashboard source), manual quote entry, RFQ dispatch, hybrid catalogue matching, linked offers and an offer-creation dialog: choose a persisted quote or manual costs, margin, freight flat, pallet unit/count, live `/price` VAT/totals preview, then `/workflow` draft creation. |
+| `/tenders` | Paginated tender board with status filter. The header uploads GAEB `.x83`/`.d83` or PDF tenders, shows ClamAV/parse errors and structural warnings, reviews normalized positions and lets an admin reassign the owner. Rows open a detail sheet with **Important Links** (`View tender`, `Procurement documents`), a collapsible **Tender documents** folder tree (`announcement` / `Further documents` with sizes, individual downloads, `Download all as ZIP`, upload and on-demand portal fetch), a six-milestone vertical **Timeline** with the next deadline highlighted, the linked **E-mail thread** (inbound supplier replies/outbound messages with a reply drawer), metadata, source download, supplier-quote comparison (price, validity, delivery, n8n/dashboard source), manual quote entry, RFQ dispatch, hybrid catalogue matching, linked offers and an offer-creation dialog: choose a persisted quote or manual costs, margin, freight flat, pallet unit/count, live `/price` VAT/totals preview, then `/workflow` draft creation. |
 | `/offers` | Paginated offer workspace with status and owner filters, a responsive table, a detail side panel (server VAT breakdown, signature state, line items, approved `.x84` bid download) and the approver/admin four-eyes approval dialog with an optional “Generate e-invoice” section (buyer, Leitweg-ID, due date, IBAN, payment terms). `?offer=<id>` deep-links the side panel (used by the Outbox and offer-creation handoff). |
 | `/invoices` | Responsive invoice table with status filter, PDF (ZUGFeRD) and XML (XRechnung) downloads, the admin-only "Mark as paid" dialog and an invoice detail sheet (authoritative totals, line items including freight/pallet surcharges, VAT breakdown, credit-note history with credit-note PDF/XML downloads, document downloads, verified GoBD event timeline, admin-only credit-note/cancel/email dialogs with inline validation). |
 | `/procurement` | Sales/admin procurement workspace: container-query KPI grid, accepted-quote → draft PO dialog, PO lifecycle actions (send/confirm/deliver/cancel), delivery progress, supplier-invoice recording with PO-prefilled line quantities/prices, deterministic matching and re-match, an exception queue for total/delivery/quantity/price deviations, and quoted vs actual invoice margin with variance and coverage. Read-only for approvers/viewers. |
 | `/reporting` | Commercial reporting: KPI cards, pipeline bars, accessible win/loss donut, tender conversion cards, quoted margin by customer/supplier/tender and paid-vs-overdue invoice aging. Uses a container-query metric grid. Sales users see their own data. |
 | `/audit` | Admin-only GoBD audit viewer: event-type/actor/entity/payload/date filters, hash-chain columns, event-detail dialog, and streaming CSV/XLSX export downloads. |
-| Header notification center | Bell popover with live counts/links for procurement exceptions, ClamAV quarantines, dead-letter/outbox failures and overdue invoices. Available to admin/approver/viewer. |
+| `/email-accounts` | Admin-only Zoho Mail integration: OAuth setup guide when `ZOHO_OAUTH_CLIENT_ID`/`SECRET` are missing, **Connect Zoho Mail** consent redirect, account cards (address, status, default sender, scopes, sync cursor, message count) with sync/default-sender/disconnect actions, account/direction/supplier-reply/linked filters, a responsive message list and a native reply dialog. There are no password fields; tokens never reach the browser. |
+| Header notification center | Bell popover with live counts/links for procurement exceptions, ClamAV quarantines, dead-letter/outbox failures, overdue invoices and unread supplier e-mail replies linked to tenders. Available to admin/approver/viewer. |
 | `/ops/outbox` | Operations console for quotation_sync_jobs: status filter, attempts/retry budget, next attempt, last ERPNext error, a Retry action for failed jobs (admin/approver) and a link to the linked offer. |
 | `/ops/workers` | Admin-only Workers & Ingestion console: queue-health KPIs, durable worker-command lifecycle with cancel-run, server-paginated/filterable worker-run history with a JSON detail drawer, server-paginated ingestion queue, malware-quarantine and dead-letter tables, manual scrape/ingestion/release-lock dialogs, a read-only portal Probe dialog (portal, 1–5 pages, HTML position counts, warnings/errors, zero-result diagnostics) and Retry/Discard confirmations with cancel-first focus and audit events. |
 | `/master-data/suppliers` | Admin-only supplier directory with search/status filters, server pagination, create/edit dialogs including contact rows and primary-contact selection, soft deactivation, and the address book used by RFQ dispatch. |
@@ -155,6 +158,11 @@ Reports and traces land in `playwright-report/` and `test-results/`.
 - `GET /ops/notifications`
 - `GET /audit/event-types`, `GET /audit/logs`,
   `GET /audit/logs/export?format=csv|xlsx`
+- `GET /email-accounts`, `POST /email-accounts/zoho/authorize`,
+  `GET /email-accounts/zoho/callback`,
+  `GET /email-accounts/messages` (account_id/tender_id/direction/supplier_replies/linked),
+  `POST /email-accounts/{id}/sync`, `POST /email-accounts/{id}/send`,
+  `DELETE /email-accounts/{id}`
 - `POST /integrations/rfq/dispatch` with an `Idempotency-Key`
 - `GET /offers?tender_id={id}`, `GET /offers` (status/owner/limit/offset),
   `GET /offers/{id}` (includes the server-computed `vat_breakdown`),
@@ -231,6 +239,9 @@ Reports and traces land in `playwright-report/` and `test-results/`.
 - [x] Line items (including freight/pallet surcharge badges) in offer and invoice detail views
 - [x] Admin credit-note dialog with amount/reason validation, cancel-first focus and in-place status refresh
 - [x] GoBD hash-chain event timeline with verified/broken chain state and per-event hashes
+- [x] Admin `/email-accounts` Zoho OAuth page (setup guide, account cards, sync/default sender/disconnect, message filters, reply drawer) with no password fields
+- [x] Linked tender e-mail thread panel and unread supplier-reply notification count
+- [x] Playwright email-accounts coverage against a mocked API
 
 ## Production edge
 

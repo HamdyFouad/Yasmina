@@ -1,0 +1,235 @@
+"""OAuth-connected Zoho Mail accounts, sync and send endpoints."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+from urllib.parse import quote
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import RedirectResponse
+
+from src.api.deps import (
+    get_app_settings,
+    get_email_account_repository,
+    get_email_account_service,
+    get_email_message_repository,
+    get_email_oauth_state_store,
+    require_roles,
+)
+from src.api.schemas import EmailSendPayload
+from src.api.security import Principal, Role
+from src.config import Settings
+from src.models.enums import EmailDirection
+from src.repositories.email_repository import (
+    EmailAccountRepository,
+    EmailMessageRepository,
+)
+from src.services.email_accounts import (
+    EmailAccountService,
+    EmailAccountServiceError,
+    EmailNotFoundError,
+    EmailReauthRequired,
+)
+from src.services.email_oauth import (
+    ZOHO_SCOPES,
+    EmailOAuthStateError,
+    EmailOAuthStateStore,
+    ZohoOAuthError,
+    build_state_nonce,
+    verify_oauth_state,
+)
+
+__all__ = ["router"]
+
+router = APIRouter(prefix="/email-accounts", tags=["email-accounts"])
+
+_DIRECTION = Literal["inbound", "outbound"]
+
+
+def _callback_redirect(settings: Settings, query: str) -> RedirectResponse:
+    base = settings.frontend_base_url.rstrip("/")
+    return RedirectResponse(f"{base}/email-accounts?{query}", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.get("")
+async def list_email_accounts(
+    principal: Principal = Depends(require_roles(Role.ADMIN)),
+    settings: Settings = Depends(get_app_settings),
+    accounts: EmailAccountRepository = Depends(get_email_account_repository),
+) -> dict[str, Any]:
+    del principal
+    rows = await accounts.list_accounts()
+    counts = await accounts.message_counts()
+    return {
+        "oauth_configured": settings.zoho_oauth_configured,
+        "provider": "zoho_mail",
+        "region_domain": "eu",
+        "accounts_domain": settings.zoho_accounts_domain,
+        "mail_api_base": settings.zoho_mail_api_base,
+        "redirect_uri": settings.zoho_oauth_redirect_uri,
+        "scopes": list(ZOHO_SCOPES),
+        "accounts": [row.as_dict(message_count=counts.get(row.id, 0)) for row in rows],
+    }
+
+
+@router.post("/zoho/authorize")
+async def authorize_zoho(
+    settings: Settings = Depends(get_app_settings),
+    state_store: EmailOAuthStateStore = Depends(get_email_oauth_state_store),
+    principal: Principal = Depends(require_roles(Role.ADMIN)),
+) -> dict[str, Any]:
+    if not settings.zoho_oauth_configured:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=("Zoho OAuth is not configured. Set ZOHO_OAUTH_CLIENT_ID and ZOHO_OAUTH_CLIENT_SECRET."),
+        )
+    nonce, signed_state = build_state_nonce(settings)
+    await state_store.set(
+        nonce,
+        {"actor": principal.sub},
+        ttl_seconds=settings.email_oauth_state_ttl_seconds,
+    )
+    from src.services.email_oauth import ZohoOAuthClient
+
+    oauth = ZohoOAuthClient(settings)
+    try:
+        url = oauth.authorization_url(signed_state)
+    finally:
+        await oauth.close()
+    return {
+        "authorization_url": url,
+        "state": signed_state,
+        "expires_in": settings.email_oauth_state_ttl_seconds,
+        "scopes": list(ZOHO_SCOPES),
+        "region_domain": "eu",
+    }
+
+
+@router.get("/zoho/callback")
+async def zoho_callback(
+    code: str | None = Query(default=None),
+    state: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+    settings: Settings = Depends(get_app_settings),
+    state_store: EmailOAuthStateStore = Depends(get_email_oauth_state_store),
+    service: EmailAccountService = Depends(get_email_account_service),
+) -> RedirectResponse:
+    if error:
+        return _callback_redirect(settings, f"error={quote(error[:120])}")
+    if not state or not code:
+        return _callback_redirect(settings, "error=missing_oauth_parameters")
+    try:
+        nonce = verify_oauth_state(state, settings)
+    except EmailOAuthStateError:
+        return _callback_redirect(settings, "error=invalid_oauth_state")
+    payload = await state_store.pop(nonce)
+    if payload is None:
+        return _callback_redirect(settings, "error=expired_or_replayed_oauth_state")
+    actor = str(payload.get("actor") or "unknown")
+    try:
+        await service.connect_code(code, actor=actor, region_domain="eu")
+    except (EmailAccountServiceError, ZohoOAuthError) as exc:
+        return _callback_redirect(settings, f"error={quote(str(exc)[:180])}")
+    return _callback_redirect(settings, "connected=1")
+
+
+@router.get("/messages")
+async def list_email_messages(
+    account_id: UUID | None = Query(default=None),
+    tender_id: UUID | None = Query(default=None),
+    direction: _DIRECTION | None = Query(default=None),
+    supplier_replies: bool = Query(default=False),
+    linked: bool = Query(default=False),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    principal: Principal = Depends(require_roles(Role.ADMIN, Role.SALES, Role.APPROVER, Role.VIEWER)),
+    messages: EmailMessageRepository = Depends(get_email_message_repository),
+) -> dict[str, Any]:
+    del principal
+    direction_value = EmailDirection(direction) if direction else None
+    rows = await messages.list_messages(
+        account_id=account_id,
+        tender_id=tender_id,
+        direction=direction_value,
+        supplier_replies=supplier_replies,
+        linked_only=linked,
+        limit=limit,
+        offset=offset,
+    )
+    count = await messages.count_messages(
+        account_id=account_id,
+        tender_id=tender_id,
+        direction=direction_value,
+        supplier_replies=supplier_replies,
+        linked_only=linked,
+    )
+    return {
+        "messages": [row.as_dict() for row in rows],
+        "count": count,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+@router.post("/{account_id}/sync")
+async def sync_email_account(
+    account_id: UUID,
+    principal: Principal = Depends(require_roles(Role.ADMIN, Role.SALES)),
+    service: EmailAccountService = Depends(get_email_account_service),
+) -> dict[str, Any]:
+    try:
+        result = await service.sync_account(account_id, actor=principal.sub)
+    except EmailNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except EmailReauthRequired as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Zoho Mail re-authentication required: {exc}",
+        ) from exc
+    except EmailAccountServiceError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    return result.as_dict()
+
+
+@router.post("/{account_id}/send")
+async def send_email(
+    account_id: UUID,
+    payload: EmailSendPayload,
+    principal: Principal = Depends(require_roles(Role.ADMIN, Role.SALES)),
+    service: EmailAccountService = Depends(get_email_account_service),
+) -> dict[str, Any]:
+    try:
+        message = await service.send_message(
+            account_id,
+            to_emails=tuple(str(email) for email in payload.to_emails),
+            cc_emails=tuple(str(email) for email in payload.cc_emails),
+            subject=payload.subject,
+            body_text=payload.body_text,
+            actor=principal.sub,
+            reply_to_message_id=payload.reply_to_message_id,
+            tender_id=payload.tender_id,
+        )
+    except EmailNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except EmailReauthRequired as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Zoho Mail re-authentication required: {exc}",
+        ) from exc
+    except EmailAccountServiceError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    return {"status": "sent", "message": message.as_dict()}
+
+
+@router.delete("/{account_id}")
+async def disconnect_email_account(
+    account_id: UUID,
+    principal: Principal = Depends(require_roles(Role.ADMIN)),
+    service: EmailAccountService = Depends(get_email_account_service),
+) -> dict[str, Any]:
+    try:
+        account = await service.disconnect(account_id, actor=principal.sub)
+    except EmailNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return {"status": "disconnected", "account": account.as_dict()}

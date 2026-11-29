@@ -78,6 +78,10 @@ def test_initial_migration_renders_offline(monkeypatch) -> None:  # type: ignore
     assert "ALTER TABLE tender_documents ADD COLUMN document_group" in sql
     assert "ALTER TABLE tender_documents ADD COLUMN relative_path" in sql
     assert "ck_tender_documents_document_group_valid" in sql
+    assert "CREATE TABLE connected_email_accounts" in sql
+    assert "CREATE TABLE email_messages" in sql
+    assert "uq_email_messages_account_provider_message" in sql
+    assert "ix_connected_email_accounts_email_address" in sql
     assert "ROUND(thickness_um / 1000.0, 3)" in sql
     assert "ALTER TABLE customer_offers ALTER COLUMN margin_rate TYPE NUMERIC(6, 4)" in sql
     assert "ck_tenders_source_format_valid" in sql
@@ -96,6 +100,6 @@ def test_initial_migration_renders_offline(monkeypatch) -> None:  # type: ignore
     assert sql.rstrip().endswith("COMMIT;")
 
     # Every domain table is created exactly once.
-    assert sql.count("CREATE TABLE ") == 41  # 40 domain tables + alembic_version
+    assert sql.count("CREATE TABLE ") == 43  # 42 domain tables + alembic_version
 
     reset_settings_cache()

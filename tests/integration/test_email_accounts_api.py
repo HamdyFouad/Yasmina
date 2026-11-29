@@ -1,0 +1,283 @@
+"""Email-account API tests with mocked state/service dependencies."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+
+from src.api.deps import (
+    get_email_account_repository,
+    get_email_account_service,
+    get_email_message_repository,
+    get_email_oauth_state_store,
+    get_session,
+)
+from src.api.security import Role, create_access_token
+from src.config import Settings
+from src.main import create_app
+from src.models.enums import EmailDirection
+from src.repositories.email_repository import (
+    ConnectedEmailAccountView,
+    EmailMessageView,
+)
+from src.services.email_accounts import EmailSyncResult
+from src.services.email_oauth import (
+    InMemoryOAuthStateStore,
+    build_state_nonce,
+    verify_oauth_state,
+)
+
+NOW = datetime.now(UTC)
+ACCOUNT_ID = uuid4()
+
+
+def make_settings() -> Settings:
+    return Settings(
+        _env_file=None,
+        database_url=None,
+        app_env="test",
+        jwt_secret_key="email-api-jwt-secret-with-32-bytes",
+        api_admin_password="test-admin-password",
+        app_secret_key="email-api-state-secret",
+        zoho_oauth_client_id="zoho-client",
+        zoho_oauth_client_secret="zoho-secret",
+        zoho_oauth_redirect_uri="http://127.0.0.1:8000/api/v1/email-accounts/zoho/callback",
+        frontend_base_url="http://127.0.0.1:5173",
+    )
+
+
+ACCOUNT = ConnectedEmailAccountView(
+    id=ACCOUNT_ID,
+    provider="zoho_mail",
+    region_domain="eu",
+    email_address="sales@oneeuro.net",
+    display_name="Sales",
+    provider_account_id="42",
+    scopes=("ZohoMail.accounts.READ", "ZohoMail.messages.ALL"),
+    token_expires_at=NOW + timedelta(hours=1),
+    sync_cursor=None,
+    status="active",
+    last_error=None,
+    last_synced_at=None,
+    is_default_sender=True,
+    connected_by="admin",
+    created_at=NOW,
+    updated_at=NOW,
+)
+
+MESSAGE = EmailMessageView(
+    id=uuid4(),
+    account_id=ACCOUNT_ID,
+    provider_message_id="m-1",
+    provider_thread_id="t-1",
+    folder_id="inbox",
+    direction="inbound",
+    from_email="supplier@example.de",
+    from_name="Supplier",
+    to_emails=("sales@oneeuro.net",),
+    cc_emails=(),
+    subject="RFQ TENDER-1",
+    snippet="We can offer.",
+    body_text="We can offer.",
+    received_at=NOW,
+    is_unread=True,
+    has_attachments=False,
+    matched_supplier_id=uuid4(),
+    matched_supplier_name="Supplier GmbH",
+    matched_tender_id=uuid4(),
+    matched_tender_number="TENDER-1",
+    created_at=NOW,
+)
+
+
+class FakeSession:
+    async def get(self, model: object, key: object) -> None:
+        return None
+
+
+class FakeAccountRepository:
+    async def list_accounts(self):
+        return [ACCOUNT]
+
+    async def message_counts(self):
+        return {ACCOUNT_ID: 1}
+
+
+class FakeMessageRepository:
+    def __init__(self) -> None:
+        self.filters: dict[str, object] = {}
+
+    async def list_messages(self, **kwargs):
+        self.filters = kwargs
+        return [MESSAGE]
+
+    async def count_messages(self, **kwargs):
+        return 1
+
+
+class FakeService:
+    def __init__(self) -> None:
+        self.connected: list[tuple[str, str, str]] = []
+        self.synced: list[object] = []
+        self.sent: list[dict[str, object]] = []
+        self.disconnected: list[object] = []
+
+    async def connect_code(self, code: str, *, actor: str, region_domain: str):
+        self.connected.append((code, actor, region_domain))
+        return ACCOUNT
+
+    async def sync_account(self, account_id, *, actor: str):
+        self.synced.append((account_id, actor))
+        return EmailSyncResult(
+            account_id=ACCOUNT_ID,
+            fetched=1,
+            stored=1,
+            supplier_linked=1,
+            tender_linked=1,
+            last_received_at=NOW,
+        )
+
+    async def send_message(self, account_id, **kwargs):
+        self.sent.append({"account_id": account_id, **kwargs})
+        return MESSAGE
+
+    async def disconnect(self, account_id, *, actor: str):
+        self.disconnected.append((account_id, actor))
+        return ACCOUNT
+
+
+def make_client() -> tuple[TestClient, FakeMessageRepository, FakeService, Settings, InMemoryOAuthStateStore]:
+    settings = make_settings()
+    messages = FakeMessageRepository()
+    service = FakeService()
+    store = InMemoryOAuthStateStore()
+    app = create_app(settings, run_startup_checks=False)
+    app.dependency_overrides[get_session] = lambda: FakeSession()
+    app.dependency_overrides[get_email_account_repository] = lambda: FakeAccountRepository()
+    app.dependency_overrides[get_email_message_repository] = lambda: messages
+    app.dependency_overrides[get_email_account_service] = lambda: service
+    app.dependency_overrides[get_email_oauth_state_store] = lambda: store
+    return TestClient(app), messages, service, settings, store
+
+
+def auth(settings: Settings, role: Role = Role.ADMIN) -> dict[str, str]:
+    token = create_access_token(settings, "admin-user", [role])
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_list_accounts_never_exposes_tokens() -> None:
+    client, _, _, settings, _ = make_client()
+    with client:
+        response = client.get("/api/v1/email-accounts", headers=auth(settings))
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["oauth_configured"] is True
+    assert payload["redirect_uri"].endswith("/zoho/callback")
+    assert payload["accounts"][0]["email_address"] == "sales@oneeuro.net"
+    assert "encrypted_access_token" not in payload["accounts"][0]
+    assert "encrypted_refresh_token" not in payload["accounts"][0]
+    assert "access_token" not in payload["accounts"][0]
+    assert "refresh_token" not in payload["accounts"][0]
+
+
+def test_authorize_builds_zoho_eu_consent_url_and_requires_admin() -> None:
+    client, _, _, settings, store = make_client()
+    with client:
+        forbidden = client.post(
+            "/api/v1/email-accounts/zoho/authorize",
+            headers=auth(settings, Role.SALES),
+        )
+        response = client.post(
+            "/api/v1/email-accounts/zoho/authorize",
+            headers=auth(settings),
+        )
+    assert forbidden.status_code == 403
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["authorization_url"].startswith("https://accounts.zoho.eu/oauth/v2/auth?")
+    assert "access_type=offline" in payload["authorization_url"]
+    assert "prompt=consent" in payload["authorization_url"]
+    assert "state=" in payload["authorization_url"]
+    assert payload["expires_in"] == 600
+    assert verify_oauth_state(payload["state"], settings) in store._values
+
+
+def test_callback_rejects_invalid_and_replayed_state_and_connects_once() -> None:
+    client, _, service, settings, store = make_client()
+    with client:
+        invalid = client.get(
+            "/api/v1/email-accounts/zoho/callback",
+            params={"code": "code-1", "state": "bad.state"},
+            follow_redirects=False,
+        )
+        assert invalid.status_code == 303
+        assert "invalid_oauth_state" in invalid.headers["location"]
+
+        nonce, state = build_state_nonce(settings)
+        import asyncio
+
+        asyncio.run(store.set(nonce, {"actor": "admin"}, ttl_seconds=600))
+        connected = client.get(
+            "/api/v1/email-accounts/zoho/callback",
+            params={"code": "code-1", "state": state},
+            follow_redirects=False,
+        )
+        assert connected.status_code == 303
+        assert connected.headers["location"].endswith("/email-accounts?connected=1")
+        assert service.connected == [("code-1", "admin", "eu")]
+
+        replayed = client.get(
+            "/api/v1/email-accounts/zoho/callback",
+            params={"code": "code-1", "state": state},
+            follow_redirects=False,
+        )
+        assert replayed.status_code == 303
+        assert "expired_or_replayed" in replayed.headers["location"]
+
+
+def test_sync_send_messages_and_disconnect() -> None:
+    client, messages, service, settings, _ = make_client()
+    headers = auth(settings)
+    with client:
+        synced = client.post(
+            f"/api/v1/email-accounts/{ACCOUNT_ID}/sync",
+            headers=headers,
+        )
+        listed = client.get(
+            "/api/v1/email-accounts/messages",
+            headers=headers,
+            params={
+                "direction": "inbound",
+                "supplier_replies": "true",
+                "tender_id": str(MESSAGE.matched_tender_id),
+            },
+        )
+        sent = client.post(
+            f"/api/v1/email-accounts/{ACCOUNT_ID}/send",
+            headers=headers,
+            json={
+                "to_emails": ["supplier@example.de"],
+                "cc_emails": [],
+                "subject": "Re: RFQ TENDER-1",
+                "body_text": "Thank you.",
+                "reply_to_message_id": str(MESSAGE.id),
+                "tender_id": str(MESSAGE.matched_tender_id),
+            },
+        )
+        disconnected = client.delete(
+            f"/api/v1/email-accounts/{ACCOUNT_ID}",
+            headers=headers,
+        )
+    assert synced.status_code == 200
+    assert synced.json()["stored"] == 1
+    assert listed.status_code == 200
+    assert listed.json()["messages"][0]["matched_tender_number"] == "TENDER-1"
+    assert messages.filters["direction"] is EmailDirection.INBOUND
+    assert messages.filters["supplier_replies"] is True
+    assert sent.status_code == 200
+    assert sent.json()["message"]["id"] == str(MESSAGE.id)
+    assert service.sent[0]["to_emails"] == ("supplier@example.de",)
+    assert disconnected.status_code == 200
+    assert disconnected.json()["status"] == "disconnected"

@@ -72,6 +72,16 @@
       'rlig' 1,
       'calt' 1;
   }
+
+  /* Native modal dialogs: contain scroll chaining and the backdrop. */
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
 }
 
 @layer components {

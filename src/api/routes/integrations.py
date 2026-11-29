@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.api.deps import (
     get_app_settings,
     get_audit_service,
+    get_email_account_service,
     get_integration_repository,
     get_n8n_client,
     get_session,
@@ -48,6 +49,8 @@ from src.repositories.supplier_quote_repository import (
 )
 from src.repositories.tender_repository import TenderRepository
 from src.services.audit_service import AuditService, AuditServiceError
+from src.services.email_accounts import EmailAccountService, EmailAccountServiceError
+from src.services.rfq_mailer import build_rfq_email
 
 __all__ = ["router"]
 
@@ -56,6 +59,7 @@ router = APIRouter(prefix="/integrations", tags=["integrations"])
 
 _DISPATCH_OPERATION = "n8n.rfq.dispatch"
 _SMTP_DISPATCH_OPERATION = "smtp.rfq.dispatch"
+_ZOHO_DISPATCH_OPERATION = "zoho_oauth.rfq.dispatch"
 _QUOTE_INGEST_OPERATION = "n8n.supplier_quote.ingest"
 _KEY_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
@@ -114,6 +118,7 @@ async def dispatch_rfq(
     repository: IntegrationRepository = Depends(get_integration_repository),
     n8n: N8nClient = Depends(get_n8n_client),
     smtp: SmtpNotifier = Depends(get_smtp_notifier),
+    email_accounts: EmailAccountService = Depends(get_email_account_service),
     settings: Settings = Depends(get_app_settings),
     audit: AuditService = Depends(get_audit_service),
     session: AsyncSession = Depends(get_session),
@@ -129,6 +134,20 @@ async def dispatch_rfq(
                 detail="n8n webhook URL or HMAC secret is not configured",
             )
         operation = _DISPATCH_OPERATION
+    elif transport == "zoho_oauth":
+        if not settings.zoho_oauth_configured:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Zoho OAuth is not configured; set ZOHO_OAUTH_CLIENT_ID and client secret",
+            )
+        try:
+            zoho_account = await email_accounts.default_account()
+        except EmailAccountServiceError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=str(exc),
+            ) from exc
+        operation = _ZOHO_DISPATCH_OPERATION
     else:
         if not smtp.configured:
             raise HTTPException(
@@ -208,7 +227,7 @@ async def dispatch_rfq(
             "n8n_response": result.response,
             "replayed": False,
         }
-    else:
+    elif transport == "smtp":
         failures: list[str] = []
         for supplier in payload.suppliers:
             try:
@@ -247,6 +266,63 @@ async def dispatch_rfq(
                 "transport": "smtp",
                 "status": "SENT",
                 "recipients": response["recipients"],
+            }
+        )
+    else:
+        failures = []
+        sent_messages: list[str] = []
+        for supplier in payload.suppliers:
+            try:
+                message = build_rfq_email(
+                    settings=settings,
+                    tender=stored.tender,
+                    recipient=str(supplier.email),
+                    supplier_name=supplier.name,
+                    contact_name=supplier.contact_name,
+                    sender_email=zoho_account.email_address,
+                    response_deadline=payload.response_deadline,
+                    notes=payload.notes,
+                )
+                subject = str(message["Subject"])
+                body_text = message.get_content()
+                sent = await email_accounts.send_message(
+                    zoho_account.id,
+                    to_emails=(str(supplier.email),),
+                    subject=subject,
+                    body_text=body_text,
+                    actor=principal.sub,
+                    tender_id=stored.tender.id,
+                )
+                sent_messages.append(sent.provider_message_id)
+            except EmailAccountServiceError as exc:
+                failures.append(f"{supplier.email}: {exc}")
+        if failures:
+            detail = "Zoho OAuth RFQ dispatch failed for " + "; ".join(failures[:10])
+            if len(failures) > 10:
+                detail += f"; and {len(failures) - 10} more recipient(s)"
+            await repository.mark_failed(key, detail)
+            await session.commit()
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=detail,
+            )
+        response = {
+            "status": "sent",
+            "dispatch_status": "SENT",
+            "transport": "zoho_oauth",
+            "event_id": event_id,
+            "idempotency_key": key,
+            "recipient_count": len(payload.suppliers),
+            "recipients": [str(supplier.email) for supplier in payload.suppliers],
+            "provider_message_ids": sent_messages,
+            "replayed": False,
+        }
+        audit_payload.update(
+            {
+                "transport": "zoho_oauth",
+                "status": "SENT",
+                "recipients": response["recipients"],
+                "provider_message_ids": sent_messages,
             }
         )
 

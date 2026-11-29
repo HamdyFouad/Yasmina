@@ -1673,3 +1673,77 @@ zeros persist; it is not the default pass criterion.
 - SMTP success stores the RFQ dispatch response with `status=sent` and
   `dispatch_status=SENT`; the integration ledger keeps its existing
   `succeeded` replay status so n8n and SMTP share one idempotency contract.
+
+## Zoho Mail OAuth assumptions (P8.3)
+
+- **Passwordless only.** Yasmina never collects, stores or asks for a mailbox
+  password. The operator configures `ZOHO_OAUTH_CLIENT_ID`,
+  `ZOHO_OAUTH_CLIENT_SECRET` and the registered
+  `ZOHO_OAUTH_REDIRECT_URI`, clicks **Connect Zoho Mail**, and consents on
+  Zoho's hosted page. Without those settings the dashboard shows a setup guide
+  and `POST /email-accounts/zoho/authorize` returns 503 instead of a broken
+  redirect.
+- **EU data centres by default.** `ZOHO_ACCOUNTS_DOMAIN` defaults to
+  `https://accounts.zoho.eu` and `ZOHO_MAIL_API_BASE` to
+  `https://mail.zoho.eu`. The account row records `region_domain=eu`; operators
+  in another Zoho region must override both settings and register the matching
+  redirect URI. Zoho does not allow mixing regions for one client.
+- **Scopes.** The consent request asks for exactly `ZohoMail.accounts.READ` and
+  `ZohoMail.messages.ALL`. The granted scope string is stored on the account and
+  returned to the UI; missing scopes surface as a Zoho API error rather than
+  being silently widened. No calendar, contacts or drive scopes are requested.
+- **State and replay.** `state` is a random nonce plus an HMAC-SHA256 signature
+  derived from `APP_SECRET_KEY`. The nonce is consumed once from Redis with the
+  configured TTL (`EMAIL_OAUTH_STATE_TTL_SECONDS`, default 600) or from the
+  in-process one-time store in local/CI runs. The callback is public because
+  Zoho redirects the browser there without a bearer token; it trusts only a
+  valid, unexpired, unconsumed state and always redirects back to
+  `/email-accounts` with a short status query rather than rendering tokens.
+- **Token handling.** Access and refresh tokens are sealed with Fernet using a
+  key derived from `EMAIL_TOKEN_ENCRYPTION_KEY` (SHA-256 → urlsafe base64).
+  Local development falls back to `APP_SECRET_KEY`; the production validator
+  refuses to start with Zoho configured unless a dedicated encryption key is
+  set. Tokens never appear in API responses, logs, audit payloads or database
+  dumps rendered by the UI. Refresh happens lazily before a sync/send when the
+  access token is within 60 seconds of expiry; a rejected refresh marks the
+  account `reauth_required` and audits `EMAIL_ACCOUNT_REAUTH_REQUIRED`.
+- **Account selection.** After consent, Yasmina lists the mailbox's Zoho
+  accounts and prefers `sales@oneeuro.net` when present, otherwise the first
+  account. The selected account becomes the default sender only when no other
+  default exists. Multiple mailboxes may be connected; each row keeps its own
+  provider account id, cursor and status.
+- **Sync scope.** Only the `Inbox` and `Sent` folders are read. A run fetches at
+  most `EMAIL_SYNC_PAGE_SIZE` (default 50, hard API cap 200) messages per page
+  and at most `EMAIL_SYNC_MAX_MESSAGES` (default 200) per folder per run, newest
+  first. New rows deduplicate on `(account_id, provider_message_id)`; the cursor
+  stores the newest `received_at` seen. Full-body fetch failures fall back to the
+  preview rather than dropping the message. Read state is mirrored from Zoho but
+  never written back, so syncing does not mark mail read in the mailbox.
+- **Linking.** Supplier matching is deterministic and offline: exact normalized
+  contact address, then the supplier's own address, then a case-insensitive
+  domain match excluding common public domains. Tender matching looks for the
+  tender number or an existing thread subject/body reference. Ambiguous matches
+  leave the link empty rather than guessing; unmatched mail remains visible in
+  `/email-accounts`. No LLM participates in linking.
+- **Sending and replies.** `POST /email-accounts/{id}/send` accepts validated
+  recipient lists, subject, plain-text body, optional CC, optional reply
+  reference and optional tender link. The reply path keeps the original subject
+  (prefixing `Re:` once) and records `In-Reply-To`/thread metadata where Zoho
+  supports it. Every successful send is stored as an outbound `email_messages`
+  row before the API returns; a Zoho failure returns 502 and stores nothing
+  falsely marked as sent. `zoho_oauth` RFQ dispatch uses the same path and is
+  explicit opt-in; the default transport remains `n8n`.
+- **Authorization.** `GET /email-accounts`, `POST .../authorize` and `DELETE`
+  are admin-only. Message reads are available to admin/sales/approver/viewer so
+  tender threads work for every authenticated role; sync and send are
+  admin/sales. The `/email-accounts` page is admin-only in the dashboard
+  navigation, while tender threads render for all roles that can open a tender.
+- **Notifications.** There is no new notification table. The header count for
+  `supplier-replies` is a live query of unread inbound messages that have both a
+  supplier and a tender link; opening the message list does not clear it until
+  the message is marked read by a subsequent sync.
+- **Offline tests.** Unit and integration tests replace the Zoho HTTP clients
+  with fakes; no test requires network access, a real Zoho tenant or real
+  credentials. The migration test asserts the 0025 schema and the sync test
+  exercises duplicate suppression, cursor advance, linking and notification
+  counts against PostgreSQL.

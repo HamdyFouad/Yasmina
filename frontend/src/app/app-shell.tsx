@@ -9,6 +9,7 @@ import {
   LayoutDashboard,
   Loader2,
   LogOut,
+  Mail,
   Menu,
   ReceiptText,
   ScrollText,
@@ -105,6 +106,13 @@ const NAV_GROUPS: NavGroup[] = [
         icon: Inbox,
         end: false,
         roles: ['admin', 'approver', 'viewer'],
+      },
+      {
+        to: '/email-accounts',
+        label: 'Email Accounts',
+        icon: Mail,
+        end: false,
+        roles: ['admin'],
       },
       {
         to: '/audit',

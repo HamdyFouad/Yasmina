@@ -46,6 +46,11 @@ const AuditPage = React.lazy(() =>
     default: module.AuditPage,
   })),
 )
+const EmailAccountsPage = React.lazy(() =>
+  import('@/features/email-accounts/email-accounts-page').then((module) => ({
+    default: module.EmailAccountsPage,
+  })),
+)
 
 function LazyPage({ children }: { children: React.ReactNode }) {
   return <React.Suspense fallback={<div className="p-6 text-sm text-muted-foreground">Loading…</div>}>{children}</React.Suspense>
@@ -109,6 +114,16 @@ export const router = createBrowserRouter([
             ),
           },
           { path: 'invoices', element: <InvoicesPage /> },
+          {
+            path: 'email-accounts',
+            element: (
+              <RequireAdmin>
+                <LazyPage>
+                  <EmailAccountsPage />
+                </LazyPage>
+              </RequireAdmin>
+            ),
+          },
           { path: 'settings', element: <SettingsPage /> },
           {
             path: 'ops/outbox',

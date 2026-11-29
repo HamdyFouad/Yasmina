@@ -28,6 +28,7 @@ __all__ = [
     "CatalogOverridePayload",
     "CompanyProfilePayload",
     "CustomerPayload",
+    "EmailSendPayload",
     "InvoiceBuyerPayload",
     "InvoiceCancelPayload",
     "InvoiceCreditPayload",
@@ -491,6 +492,17 @@ class InvoiceCancelPayload(BaseModel):
 
 class InvoiceEmailPayload(BaseModel):
     recipient: EmailStr | None = None
+
+
+class EmailSendPayload(BaseModel):
+    """Outbound mail from a connected Zoho account."""
+
+    to_emails: list[EmailStr] = Field(min_length=1, max_length=50)
+    cc_emails: list[EmailStr] = Field(default_factory=list, max_length=50)
+    subject: str = Field(min_length=1, max_length=500)
+    body_text: str = Field(min_length=1, max_length=200_000)
+    reply_to_message_id: UUID | None = None
+    tender_id: UUID | None = None
 
 
 class ApprovalPayload(BaseModel):

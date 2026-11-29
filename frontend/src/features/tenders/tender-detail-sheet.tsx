@@ -35,6 +35,7 @@ import {
 import { useAuth } from '@/features/auth/auth-context'
 import { SupplierQuotePanel } from '@/features/tenders/supplier-quote-panel'
 import { TenderImportantLinksAndDocuments } from '@/features/tenders/tender-documents-section'
+import { TenderEmailThreads } from '@/features/tenders/tender-email-threads'
 import { TenderQualificationPanel } from '@/features/tenders/tender-qualification-panel'
 import { TenderTimelineCard } from '@/features/tenders/tender-timeline-card'
 import { apiErrorMessage } from '@/lib/api-error'
@@ -330,6 +331,8 @@ function TenderDetailBody({
       />
 
       <TenderTimelineCard tender={tender} />
+
+      <TenderEmailThreads tenderId={tender.id} />
 
       <Separator />
 

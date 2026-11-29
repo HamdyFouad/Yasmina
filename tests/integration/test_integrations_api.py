@@ -13,9 +13,11 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 from src.api.deps import (
     get_audit_service,
+    get_email_account_service,
     get_erpnext_client,
     get_integration_repository,
     get_n8n_client,
@@ -266,6 +268,19 @@ class FakeN8n:
         )
 
 
+class FakeEmailAccounts:
+    def __init__(self) -> None:
+        self.account = SimpleNamespace(id=uuid4(), email_address="sales@oneeuro.net")
+        self.calls: list[dict[str, Any]] = []
+
+    async def default_account(self) -> Any:
+        return self.account
+
+    async def send_message(self, account_id: UUID, **kwargs: Any) -> Any:
+        self.calls.append({"account_id": account_id, **kwargs})
+        return SimpleNamespace(provider_message_id=f"zoho-{len(self.calls)}")
+
+
 class FakeSmtp:
     configured = True
 
@@ -382,6 +397,7 @@ def api() -> Any:
     erpnext = FakeERPNext()
     offers = FakeOfferRepository()
     sync_jobs = FakeQuotationSyncRepository()
+    email_accounts = FakeEmailAccounts()
 
     async def fake_session() -> Any:
         yield session
@@ -392,6 +408,7 @@ def api() -> Any:
     app.dependency_overrides[get_integration_repository] = lambda: integrations
     app.dependency_overrides[get_supplier_quote_repository] = lambda: quote_repository
     app.dependency_overrides[get_n8n_client] = lambda: n8n
+    app.dependency_overrides[get_email_account_service] = lambda: email_accounts
     app.dependency_overrides[get_erpnext_client] = lambda: erpnext
     app.dependency_overrides[get_offer_repository] = lambda: offers
     app.dependency_overrides[get_quotation_sync_repository] = lambda: sync_jobs
@@ -411,6 +428,7 @@ def api() -> Any:
             erpnext=erpnext,
             offers=offers,
             sync_jobs=sync_jobs,
+            email_accounts=email_accounts,
         )
 
 
@@ -522,6 +540,40 @@ def test_smtp_rfq_dispatch_sends_each_recipient_and_records_success(
     assert api.integrations.records["rfq-smtp-0001"].status == "succeeded"
     assert api.audit.entries[-1]["payload"]["transport"] == "smtp"
     assert api.audit.entries[-1]["payload"]["status"] == "SENT"
+
+
+def test_zoho_oauth_rfq_dispatch_sends_each_supplier_and_links_tender(
+    api: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(SETTINGS, "rfq_dispatch_transport", "zoho_oauth")
+    monkeypatch.setattr(SETTINGS, "zoho_oauth_client_id", "zoho-client-id")
+    monkeypatch.setattr(SETTINGS, "zoho_oauth_client_secret", SecretStr("zoho-client-secret"))
+    payload = {
+        "tender_id": str(api.tender.id),
+        "suppliers": [
+            {"name": "Hygiene Gross GmbH", "email": "sales@example.com", "contact_name": "Anna"},
+            {"name": "Paper Trade AG", "email": "rfq@example.org"},
+        ],
+        "notes": "Please quote by Friday",
+    }
+    response = api.client.post(
+        "/api/v1/integrations/rfq/dispatch",
+        json=payload,
+        headers=_dispatch_headers("rfq-zoho-0001"),
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["transport"] == "zoho_oauth"
+    assert body["dispatch_status"] == "SENT"
+    assert body["recipients"] == ["sales@example.com", "rfq@example.org"]
+    assert body["provider_message_ids"] == ["zoho-1", "zoho-2"]
+    assert len(api.email_accounts.calls) == 2
+    first = api.email_accounts.calls[0]
+    assert first["to_emails"] == ("sales@example.com",)
+    assert "T-1" in first["subject"]
+    assert "T-1" in first["body_text"]
+    assert first["tender_id"] == api.tender.id
+    assert api.audit.entries[-1]["payload"]["transport"] == "zoho_oauth"
 
 
 def test_smtp_rfq_dispatch_marks_failure_with_clear_error(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:

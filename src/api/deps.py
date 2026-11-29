@@ -20,6 +20,7 @@ from src.integrations.smtp_notifier import SmtpNotifier
 from src.repositories.audit_repository import AuditLogRepository
 from src.repositories.catalog_repository import CatalogRepository
 from src.repositories.credit_note_repository import CreditNoteRepository
+from src.repositories.email_repository import EmailAccountRepository, EmailMessageRepository
 from src.repositories.ingestion_repository import TenderIngestionJobRepository
 from src.repositories.integration_repository import IntegrationRepository
 from src.repositories.invoice_repository import InvoiceRepository
@@ -42,6 +43,14 @@ from src.repositories.user_repository import (
 from src.repositories.worker_command_repository import WorkerCommandRepository
 from src.repositories.worker_run_repository import WorkerRunRepository
 from src.services.audit_service import AuditService
+from src.services.email_accounts import EmailAccountService
+from src.services.email_oauth import (
+    EmailOAuthStateStore,
+    EmailTokenCipher,
+    ZohoMailClient,
+    ZohoOAuthClient,
+    build_oauth_state_store,
+)
 from src.services.worker_command import WorkerCommandLauncher
 from src.services.worker_metrics import WorkerHealthService
 
@@ -56,6 +65,10 @@ __all__ = [
     "get_credit_note_repository",
     "get_customer_repository",
     "get_erpnext_client",
+    "get_email_account_repository",
+    "get_email_account_service",
+    "get_email_message_repository",
+    "get_email_oauth_state_store",
     "get_ingestion_job_repository",
     "get_integration_repository",
     "get_invoice_repository",
@@ -83,6 +96,8 @@ __all__ = [
     "get_worker_command_repository",
     "get_worker_run_repository",
     "get_workflow_checkpointer",
+    "get_zoho_mail_client",
+    "get_zoho_oauth_client",
     "require_roles",
 ]
 
@@ -361,3 +376,63 @@ def get_password_reset_repository(
     session: AsyncSession = Depends(get_session),
 ) -> PasswordResetTokenRepository:
     return PasswordResetTokenRepository(session)
+
+
+def get_email_account_repository(
+    session: AsyncSession = Depends(get_session),
+) -> EmailAccountRepository:
+    return EmailAccountRepository(session)
+
+
+def get_email_message_repository(
+    session: AsyncSession = Depends(get_session),
+) -> EmailMessageRepository:
+    return EmailMessageRepository(session)
+
+
+def get_email_oauth_state_store(
+    request: Request,
+    settings: Settings = Depends(get_app_settings),
+) -> EmailOAuthStateStore:
+    store = getattr(request.app.state, "email_oauth_state_store", None)
+    if store is None:
+        store = build_oauth_state_store(settings)
+        request.app.state.email_oauth_state_store = store
+    return store
+
+
+async def get_zoho_oauth_client(
+    settings: Settings = Depends(get_app_settings),
+) -> AsyncIterator[ZohoOAuthClient]:
+    client = ZohoOAuthClient(settings)
+    try:
+        yield client
+    finally:
+        await client.close()
+
+
+async def get_zoho_mail_client(
+    settings: Settings = Depends(get_app_settings),
+) -> AsyncIterator[ZohoMailClient]:
+    client = ZohoMailClient(settings)
+    try:
+        yield client
+    finally:
+        await client.close()
+
+
+def get_email_account_service(
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_app_settings),
+    oauth: ZohoOAuthClient = Depends(get_zoho_oauth_client),
+    mail: ZohoMailClient = Depends(get_zoho_mail_client),
+    audit: AuditService = Depends(get_audit_service),
+) -> EmailAccountService:
+    return EmailAccountService(
+        session,
+        settings,
+        oauth=oauth,
+        mail=mail,
+        cipher=EmailTokenCipher.from_settings(settings),
+        audit=audit,
+    )

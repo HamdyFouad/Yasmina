@@ -21,6 +21,9 @@ __all__ = [
     "DocumentExtractionStatus",
     "DocumentGroup",
     "DocumentSource",
+    "EmailAccountStatus",
+    "EmailDirection",
+    "EmailProvider",
     "GloveSize",
     "InvoiceStatus",
     "MaterialType",
@@ -241,6 +244,21 @@ class DocumentGroup(StrEnum):
     FURTHER_DOCUMENTS = "further_documents"
 
 
+class EmailProvider(StrEnum):
+    ZOHO_MAIL = "zoho_mail"
+
+
+class EmailAccountStatus(StrEnum):
+    ACTIVE = "active"
+    REAUTH_REQUIRED = "reauth_required"
+    DISCONNECTED = "disconnected"
+
+
+class EmailDirection(StrEnum):
+    INBOUND = "inbound"
+    OUTBOUND = "outbound"
+
+
 class QualificationVerdict(StrEnum):
     RECOMMENDED = "RECOMMENDED"
     CONSIDER = "CONSIDER"
@@ -317,6 +335,11 @@ class AuditEventType(StrEnum):
     TENDER_DOCUMENT_DOWNLOADED = "TENDER_DOCUMENT_DOWNLOADED"
     TENDER_DOCUMENTS_ZIPPED = "TENDER_DOCUMENTS_ZIPPED"
     TENDER_DOCUMENTS_FETCHED = "TENDER_DOCUMENTS_FETCHED"
+    EMAIL_ACCOUNT_CONNECTED = "EMAIL_ACCOUNT_CONNECTED"
+    EMAIL_ACCOUNT_DISCONNECTED = "EMAIL_ACCOUNT_DISCONNECTED"
+    EMAIL_ACCOUNT_REAUTH_REQUIRED = "EMAIL_ACCOUNT_REAUTH_REQUIRED"
+    EMAIL_SYNCED = "EMAIL_SYNCED"
+    EMAIL_SENT = "EMAIL_SENT"
 
 
 class InvoiceStatus(StrEnum):

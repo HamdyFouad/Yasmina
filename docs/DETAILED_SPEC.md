@@ -191,6 +191,40 @@ the public health surface.
   per-recipient SMTP failures persist a clear error, return 502 and keep the
   failed reservation retryable. The dashboard derives its success/error copy
   from the response transport rather than assuming n8n.
+- `RFQ_DISPATCH_TRANSPORT=zoho_oauth` sends the same bilingual RFQ through the
+  connected Zoho Mail default sender. The outbound message is stored in
+  `email_messages` with `direction=outbound`, linked to the tender, and the
+  response reports `transport=zoho_oauth`. It requires a connected, active
+  `sales@oneeuro.net` account; otherwise dispatch fails with actionable setup
+  guidance instead of falling back to a password prompt.
+- Passwordless mail uses OAuth 2.0 only. `POST /email-accounts/zoho/authorize`
+  returns the Zoho consent URL, and the public
+  `GET /email-accounts/zoho/callback` validates the one-time signed `state`
+  (Redis TTL when configured, in-memory locally), exchanges the code at the
+  regional Zoho accounts domain and seals access/refresh tokens with Fernet
+  before persistence. Operators never type a mailbox password in Yasmina.
+- Zoho Mail defaults to the EU data centres
+  (`https://accounts.zoho.eu`, `https://mail.zoho.eu`). The account list exposes
+  provider account id, address, scopes, sync cursor, status and default-sender
+  flag but never token material. Disconnect revokes the refresh token at Zoho
+  and marks the account disconnected; a failed refresh marks it
+  `reauth_required` and audits `EMAIL_ACCOUNT_REAUTH_REQUIRED`.
+- `GET /email-accounts/messages` supports account, tender, direction,
+  `supplier_replies` and `linked` filters. Inbound supplier replies are matched
+  deterministically by normalized sender address (exact contact, supplier
+  address, then domain) and by tender number/thread in the subject or body;
+  every match stores `supplier_id`, `tender_id` or both without AI.
+- `python -m src.worker email-sync [--account-id ID] [--json]` and the daily
+  scheduler sync Inbox and Sent through the Zoho REST API, page at most
+  `EMAIL_SYNC_PAGE_SIZE` messages up to `EMAIL_SYNC_MAX_MESSAGES`, deduplicate
+  by provider message id and advance the cursor to the newest `received_at`.
+  The sync worker writes `EMAIL_SYNCED`; unread inbound supplier replies linked
+  to tenders raise the live `supplier-replies` notification count.
+- The `/email-accounts` admin page has no password fields. It shows a setup
+  guide when OAuth client settings are missing, account cards with status,
+  default-sender and sync controls, message filters and a reply drawer; the
+  tender workspace renders its linked e-mail thread. All dialogs are native
+  `<dialog>` elements with labelled controls and focus restoration.
 
 **Authoritative code:** `src/api/security.py`, `src/api/deps.py`,
 `src/api/schemas.py`, `src/api/routes/*.py`, `src/repositories/procurement_repository.py`,
@@ -199,10 +233,14 @@ the public health surface.
 `src/services/dunning.py`, `src/services/supplier_import.py`,
 `src/services/tender_qualification.py`, `src/services/tender_documents.py`,
 `src/repositories/tender_qualification_repository.py`,
+`src/repositories/email_repository.py`, `src/services/email_oauth.py`,
+`src/services/email_accounts.py`, `src/workers/email_sync.py`,
+`src/api/routes/email_accounts.py`,
 `frontend/src/lib/api-client.ts`,
 `frontend/src/lib/ops-api.ts`, `frontend/src/lib/procurement-api.ts`,
 `frontend/src/lib/reporting-api.ts`, `frontend/src/lib/audit-api.ts`,
-`frontend/src/lib/tenders-api.ts`, `frontend/src/lib/company-profile-api.ts`.
+`frontend/src/lib/tenders-api.ts`, `frontend/src/lib/company-profile-api.ts`,
+`frontend/src/lib/email-accounts-api.ts`.
 
 ---
 
@@ -273,6 +311,22 @@ quarantine state, retention jobs and object/artifact ownership.
   harvest, fills missing timeline fields and refreshes qualification. All three
   are authenticated, tender-scoped and audited; downloads refuse quarantined or
   unscanned rows.
+- `connected_email_accounts` stores one OAuth mailbox per provider account id:
+  address, provider, region domains, granted scopes, Fernet-sealed access/refresh
+  tokens, expiry, sync cursor, status and default-sender flag. Tokens and the
+  encryption key are never logged, serialized to API responses or written to
+  audit payloads. Deleting/disconnecting a supplier or tender never cascades the
+  mailbox row; `email_messages.linked_supplier_id`/`linked_tender_id` are
+  nullable `SET NULL` links so historical mail remains readable.
+- `email_messages` stores provider message/thread ids, direction, subject,
+  sender/recipient JSONB, preview/body, received/sent timestamps, read and reply
+  flags and optional supplier/tender links. `(account_id, provider_message_id)`
+  is unique for idempotent sync; direction is a 32-character enum and indexes
+  cover account/date, tender/date and supplier replies.
+- OAuth `state` is an HMAC-SHA256-signed nonce with a 600-second TTL and
+  one-time consumption. Production requires a dedicated
+  `EMAIL_TOKEN_ENCRYPTION_KEY`; local development derives a key from
+  `APP_SECRET_KEY` but still never stores plaintext tokens.
 
 **Authoritative code:** `src/models/orm.py`, `alembic/versions/*`,
 `src/services/audit_service.py`, `src/repositories/invoice_event_repository.py`,

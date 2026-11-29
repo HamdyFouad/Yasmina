@@ -57,6 +57,7 @@ from src.services.worker_lock import (
     PortalLocker,
     build_domain_locker,
 )
+from src.workers.email_sync import run_email_sync_once
 
 __all__ = [
     "PORTALS",
@@ -65,6 +66,7 @@ __all__ = [
     "main",
     "process_jobs_once",
     "request_shutdown",
+    "run_email_sync_once",
     "run_scheduled",
     "run_scrape_once",
 ]
@@ -870,6 +872,7 @@ async def run_scheduled(
     overdue_runner: Callable[[Settings], Any] | None = None,
     dunning_runner: Callable[[Settings], Any] | None = None,
     retention_runner: Callable[[Settings], Any] | None = None,
+    email_sync_runner: Callable[..., Any] | None = None,
 ) -> int:
     """Run the scraper job forever on the configured cron schedule."""
 
@@ -881,6 +884,7 @@ async def run_scheduled(
     active_overdue = overdue_runner or mark_overdue_once
     active_dunning = dunning_runner or run_dunning_once
     active_retention = retention_runner or _purge_worker_runs_for_scheduler
+    active_email_sync = email_sync_runner or run_email_sync_once
     active_worker = worker_identity()
     logger.info(
         "scheduler started portal=%s cron=%r timezone=%s worker=%s",
@@ -911,6 +915,17 @@ async def run_scheduled(
             logger.info("daily dunning reminders sent=%s", sent_count)
         except Exception:
             logger.exception("daily dunning run failed")
+        try:
+            email_summary = await active_email_sync(settings, actor=active_worker)
+            logger.info(
+                "daily email sync accounts=%s synced=%s stored=%s errors=%s",
+                email_summary.get("accounts", 0),
+                email_summary.get("synced", 0),
+                email_summary.get("stored", 0),
+                len(email_summary.get("errors", ())),
+            )
+        except Exception:
+            logger.exception("daily email sync failed")
         try:
             summaries = await _run_once_with_db(
                 portal,
@@ -1079,6 +1094,13 @@ def build_parser() -> argparse.ArgumentParser:
     dunning.add_argument("--dry-run", action="store_true")
     dunning.add_argument("--json", action="store_true", dest="as_json")
 
+    email_sync = subparsers.add_parser(
+        "email-sync",
+        help="sync active Zoho Mail accounts and auto-link supplier/tender messages",
+    )
+    email_sync.add_argument("--account-id", default=None)
+    email_sync.add_argument("--json", action="store_true", dest="as_json")
+
     schedule = subparsers.add_parser("schedule", help="run the daily cron scheduler")
     schedule.add_argument("--portal", default="all", help="target id from portals.yaml, or all")
     schedule.add_argument("--cron", default=None, help="five-field cron expression")
@@ -1226,6 +1248,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                 suffix = " (dry run)" if result.dry_run else ""
                 print(f"sent {len(result.sent)} dunning reminder(s){suffix}")
             return 0
+
+        if args.command == "email-sync":
+            account_id = UUID(args.account_id) if args.account_id else None
+            result = asyncio.run(
+                run_email_sync_once(settings, account_id=account_id, actor="worker:email_sync")
+            )
+            if args.as_json:
+                print(json.dumps(result, ensure_ascii=False))
+            else:
+                print(
+                    f"synced {result['synced']}/{result['accounts']} account(s), "
+                    f"stored {result['stored']} message(s), errors {len(result['errors'])}"
+                )
+            return 0 if not result["errors"] else 1
 
         runs = asyncio.run(
             _run_with_shutdown(

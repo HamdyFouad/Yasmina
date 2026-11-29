@@ -85,6 +85,8 @@ class Settings(BaseSettings):
     # --- Browser CORS (operations dashboard) -------------------------------
     # Comma-separated origins, e.g. "http://localhost:5173,https://ops.example.com".
     cors_allowed_origins: str = ""
+    # Browser destination after the OAuth callback completes.
+    frontend_base_url: str = "http://127.0.0.1:5173"
 
     # --- Observability -----------------------------------------------------
     log_format: Literal["json", "text"] = "json"
@@ -162,8 +164,9 @@ class Settings(BaseSettings):
     n8n_webhook_hmac_secret: SecretStr | None = None
     n8n_rfq_webhook_path: str = "/webhook/yasmina/rfq"
     # ``n8n`` keeps the signed webhook envelope; ``smtp`` sends the RFQ directly
-    # through the same SMTP relay used for invoices and dunning.
-    rfq_dispatch_transport: Literal["n8n", "smtp"] = "n8n"
+    # through the same SMTP relay used for invoices and dunning; ``zoho_oauth``
+    # uses the default connected Zoho Mail account.
+    rfq_dispatch_transport: Literal["n8n", "smtp", "zoho_oauth"] = "n8n"
     n8n_callback_url: str = "http://localhost:8000/api/v1/integrations/n8n/supplier-quotes"
     n8n_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
     n8n_max_retries: int = Field(default=2, ge=0, le=5)
@@ -207,6 +210,20 @@ class Settings(BaseSettings):
     smtp_starttls: bool = True
     smtp_ssl: bool = False
     smtp_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+
+    # --- Zoho Mail OAuth2 --------------------------------------------------
+    zoho_oauth_client_id: str | None = None
+    zoho_oauth_client_secret: SecretStr | None = None
+    zoho_oauth_redirect_uri: str = "http://127.0.0.1:8000/api/v1/email-accounts/zoho/callback"
+    zoho_accounts_domain: str = "https://accounts.zoho.eu"
+    zoho_mail_api_base: str = "https://mail.zoho.eu/api"
+    # Fernet material is derived from this value; APP_SECRET_KEY is a local-only
+    # fallback when the dedicated key is not configured.
+    email_token_encryption_key: SecretStr | None = None
+    email_oauth_state_ttl_seconds: int = Field(default=600, ge=60, le=3600)
+    email_sync_page_size: int = Field(default=50, ge=1, le=200)
+    email_sync_max_messages: int = Field(default=200, ge=1, le=2000)
+    zoho_mail_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
 
     # --- Automated dunning -------------------------------------------------
     dunning_reminder_1_days: int = Field(default=3, ge=0, le=365)
@@ -372,6 +389,18 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def _validate_email_oauth_security(self) -> Self:
+        if (
+            self.zoho_oauth_configured
+            and self.email_token_encryption_key is None
+            and self.app_env in {"staging", "production"}
+        ):
+            raise ValueError(
+                "EMAIL_TOKEN_ENCRYPTION_KEY is required when Zoho OAuth is configured in staging/production"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _assemble_database_url(self) -> Self:
         if self.database_url:
             return self
@@ -410,6 +439,14 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.app_env == "production"
+
+    @property
+    def zoho_oauth_configured(self) -> bool:
+        return bool(
+            (self.zoho_oauth_client_id or "").strip()
+            and self.zoho_oauth_client_secret is not None
+            and self.zoho_oauth_client_secret.get_secret_value().strip()
+        )
 
     @property
     def cors_origins(self) -> list[str]:

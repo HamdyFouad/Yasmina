@@ -8,7 +8,8 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.models.enums import InvoiceStatus, SupplierInvoiceStatus
+from src.models.enums import EmailDirection, InvoiceStatus, SupplierInvoiceStatus
+from src.models.orm import EmailMessage as EmailMessageORM
 from src.models.orm import Invoice as InvoiceORM
 from src.models.orm import QuotationSyncJob as QuotationSyncJobORM
 from src.models.orm import SupplierInvoice as SupplierInvoiceORM
@@ -75,8 +76,35 @@ class NotificationRepository:
             .where(InvoiceORM.status == InvoiceStatus.OVERDUE)
             .scalar_subquery()
         )
-        procurement_count, quarantine_count, dead_count, outbox_count, overdue_count = (
-            await self.session.execute(select(procurement, quarantine, dead_letter, outbox, overdue))
+        supplier_replies = (
+            select(func.count())
+            .select_from(EmailMessageORM)
+            .where(
+                EmailMessageORM.direction == EmailDirection.INBOUND,
+                EmailMessageORM.matched_supplier_id.is_not(None),
+                EmailMessageORM.matched_tender_id.is_not(None),
+                EmailMessageORM.is_unread.is_(True),
+            )
+            .scalar_subquery()
+        )
+        (
+            procurement_count,
+            quarantine_count,
+            dead_count,
+            outbox_count,
+            overdue_count,
+            supplier_reply_count,
+        ) = (
+            await self.session.execute(
+                select(
+                    procurement,
+                    quarantine,
+                    dead_letter,
+                    outbox,
+                    overdue,
+                    supplier_replies,
+                )
+            )
         ).one()
 
         alerts: list[NotificationAlert] = []
@@ -133,6 +161,17 @@ class NotificationRepository:
                     message=f"{int(overdue_count)} invoice(s) are past due.",
                     count=int(overdue_count),
                     href="/invoices",
+                )
+            )
+        if supplier_reply_count:
+            alerts.append(
+                NotificationAlert(
+                    id="supplier-replies",
+                    severity="warning",
+                    title="Supplier replies",
+                    message=f"{int(supplier_reply_count)} unread supplier reply/replies linked to tenders.",
+                    count=int(supplier_reply_count),
+                    href="/email-accounts",
                 )
             )
         return {
