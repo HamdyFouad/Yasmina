@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Loader2, Plus, RadioTower, Trash2 } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
@@ -22,6 +23,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
+import { useAuth } from '@/features/auth/auth-context'
 import { apiErrorMessage, isApiError } from '@/lib/api-error'
 import { fetchSupplierFacets, fetchSuppliers } from '@/lib/master-data-api'
 import { categoryLabel } from '@/lib/supplier-categories'
@@ -61,7 +63,13 @@ function newSupplier(): SupplierDraft {
   }
 }
 
-function errorCopy(error: unknown): { title: string; detail: string } {
+interface DispatchFailure {
+  title: string
+  detail: string
+  action?: 'email-accounts'
+}
+
+function errorCopy(error: unknown): DispatchFailure {
   if (isApiError(error)) {
     if (error.status === 409) {
       return {
@@ -75,7 +83,8 @@ function errorCopy(error: unknown): { title: string; detail: string } {
       if (/no active default zoho|mailbox.*connect|connect.*mailbox/i.test(detail)) {
         return {
           title: 'Connect Zoho Mail first',
-          detail: `${detail} Open Email Accounts, connect the Zoho mailbox, then retry this RFQ.`,
+          detail: `${detail.replace(/[.!?]$/, '')}. Connect the mailbox under Email Accounts, then retry this RFQ.`,
+          action: 'email-accounts',
         }
       }
       if (/zoho oauth is not configured/i.test(detail)) {
@@ -163,6 +172,8 @@ export function DispatchRfqDialog({
   onClose: () => void
 }) {
   const queryClient = useQueryClient()
+  const { hasRole } = useAuth()
+  const canManageMailbox = hasRole('admin')
   const [suppliers, setSuppliers] = React.useState<SupplierDraft[]>(() => [newSupplier()])
   const [filterCountry, setFilterCountry] = React.useState('')
   const [filterCategory, setFilterCategory] = React.useState('')
@@ -603,6 +614,11 @@ export function DispatchRfqDialog({
                 <div>
                   <p className="text-sm font-medium text-destructive">{failure.title}</p>
                   <p className="text-xs text-muted-foreground">{failure.detail}</p>
+                  {failure.action === 'email-accounts' && canManageMailbox ? (
+                    <Button asChild variant="link" size="sm" className="mt-1 h-auto p-0">
+                      <Link to="/email-accounts">Open Email Accounts</Link>
+                    </Button>
+                  ) : null}
                 </div>
               </div>
             ) : null}
