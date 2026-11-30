@@ -88,7 +88,7 @@ def test_attachment_text_table_extracts_quantity_and_total() -> None:
     assert line.unit == "Karton"
     assert line.unit_price_net == "12.5"
     assert line.total_net == "125"
-    assert line.source == "quote.csv"
+    assert line.source == "Attachment: quote.csv"
 
 
 def test_message_without_prices_is_no_quote_found() -> None:

@@ -17,7 +17,6 @@ from uuid import UUID, uuid4
 import xlrd
 from defusedxml import ElementTree
 from openpyxl import load_workbook
-from pypdf import PdfReader
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
@@ -36,6 +35,7 @@ from src.models.orm import Tender as TenderORM
 from src.models.orm import TenderDocument
 from src.parsers.gaeb_parser import parse_gaeb
 from src.repositories.tender_repository import StoredTender
+from src.services.pdf_text import extract_pdf_text
 
 __all__ = [
     "DocumentIngestionError",
@@ -261,26 +261,19 @@ def safe_unpack_zip(
 
 
 def _pdf_text(data: bytes, limit: int) -> ExtractionResult:
-    try:
-        reader = PdfReader(io.BytesIO(data))
-        if reader.is_encrypted:
-            try:
-                reader.decrypt("")
-            except Exception as exc:
-                raise ValueError("PDF is password protected") from exc
-        pages: list[str] = []
-        for number, page in enumerate(reader.pages, start=1):
-            text = page.extract_text() or ""
-            if text.strip():
-                pages.append(f"[Page {number}]\n{text.strip()}")
-        text, truncated = _bounded("\n\n".join(pages), limit)
-        return ExtractionResult(
-            text=text or None,
-            metadata={"page_count": len(reader.pages), "truncated": truncated},
-            status=DocumentExtractionStatus.EXTRACTED if text else DocumentExtractionStatus.UNSUPPORTED,
-        )
-    except Exception as exc:
-        return ExtractionResult(None, {}, DocumentExtractionStatus.FAILED, str(exc))
+    result = extract_pdf_text(data, text_limit=limit)
+    if result.error is not None:
+        return ExtractionResult(None, {}, DocumentExtractionStatus.FAILED, result.error)
+    return ExtractionResult(
+        text=result.text,
+        metadata={
+            "page_count": result.page_count,
+            "table_count": result.table_count,
+            "ocr_pages": result.ocr_pages,
+            "truncated": result.truncated,
+        },
+        status=(DocumentExtractionStatus.EXTRACTED if result.text else DocumentExtractionStatus.UNSUPPORTED),
+    )
 
 
 def _cell_text(value: Any) -> str:

@@ -2,11 +2,13 @@ import * as React from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import {
   AlertTriangle,
+  Building2,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Download,
   Loader2,
+  Mail,
   RefreshCw,
   Tags,
 } from 'lucide-react'
@@ -78,6 +80,54 @@ function SummaryItem({ label, children }: { label: string; children: React.React
   )
 }
 
+/** Prominent supplier/provider identity so the quote source is never ambiguous. */
+function SupplierIdentityCard({ offer }: { offer: CustomerOffer }) {
+  const supplierName = offer.supplier_name ?? null
+  const supplierEmail = offer.supplier_email ?? null
+  const sourceLabel =
+    offer.source_email_subject !== null
+      ? `Synced e-mail: ${offer.source_email_subject}`
+      : offer.source_email_id !== null
+        ? 'Synced supplier e-mail'
+        : null
+  return (
+    <section
+      aria-labelledby="offer-supplier-heading"
+      data-testid="offer-supplier-card"
+      className="rounded-md border border-border bg-muted/30 p-3"
+    >
+      <div className="flex items-start gap-3">
+        <Building2 className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+        <div className="min-w-0 space-y-1">
+          <h3
+            id="offer-supplier-heading"
+            className="text-[11px] uppercase tracking-wide text-muted-foreground"
+          >
+            Supplier / provider
+          </h3>
+          <p className="text-sm font-semibold">{supplierName ?? 'No supplier linked'}</p>
+          {supplierEmail !== null ? (
+            <p className="flex items-center gap-1 text-xs">
+              <Mail className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+              <a className="underline underline-offset-2" href={`mailto:${supplierEmail}`}>
+                {supplierEmail}
+              </a>
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground">No supplier e-mail on record</p>
+          )}
+          <p className="text-xs text-muted-foreground">
+            Tender reference: {offer.customer_reference ?? '—'}
+          </p>
+          {sourceLabel !== null ? (
+            <p className="text-xs text-muted-foreground">{sourceLabel}</p>
+          ) : null}
+        </div>
+      </div>
+    </section>
+  )
+}
+
 const X84_EXPORT_STATUSES: ReadonlySet<CustomerOfferStatus> = new Set([
   'APPROVED',
   'SENT',
@@ -115,7 +165,7 @@ function OfferDetailSheet({ offerId, onClose }: { offerId: string; onClose: () =
             {data !== undefined ? `Offer ${data.offer.offer_number}` : 'Offer details'}
           </SheetTitle>
           <SheetDescription>
-            Signed approval state, VAT breakdown and line items.
+            Supplier identity, signed approval state, VAT breakdown and line items.
           </SheetDescription>
         </SheetHeader>
 
@@ -137,6 +187,7 @@ function OfferDetailSheet({ offerId, onClose }: { offerId: string; onClose: () =
             </div>
           ) : data !== undefined ? (
             <>
+              <SupplierIdentityCard offer={data.offer} />
               <dl className="grid gap-3 sm:grid-cols-2">
                 <SummaryItem label="Customer">{data.offer.customer_name}</SummaryItem>
                 <SummaryItem label="Status">
@@ -471,9 +522,9 @@ export function OffersPage() {
             tabIndex={0}
             className="stacked-table max-h-[70vh] overflow-auto focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
-            <table className="w-full min-w-[920px] border-collapse text-sm">
+            <table className="w-full min-w-[1040px] border-collapse text-sm">
               <caption id={captionId} className="sr-only">
-                Customer offers with owner, status, totals and approval actions
+                Customer offers with supplier, owner, status, totals and approval actions
               </caption>
               <thead className="sticky top-0 z-10 bg-card shadow-sm">
                 <tr className="border-b border-border">
@@ -488,6 +539,12 @@ export function OffersPage() {
                     className="h-10 px-3 text-left align-middle text-xs font-medium uppercase tracking-wide text-muted-foreground"
                   >
                     Customer
+                  </th>
+                  <th
+                    scope="col"
+                    className="h-10 px-3 text-left align-middle text-xs font-medium uppercase tracking-wide text-muted-foreground"
+                  >
+                    Supplier
                   </th>
                   <th
                     scope="col"
@@ -538,6 +595,22 @@ export function OffersPage() {
                           <span className="block text-xs text-muted-foreground">
                             {offer.customer_reference}
                           </span>
+                        ) : null}
+                      </td>
+                      <td data-label="Supplier" className="px-3 py-3 align-top">
+                        <span className="block text-sm font-medium">
+                          {offer.supplier_name ?? '—'}
+                        </span>
+                        {offer.supplier_email !== null ? (
+                          <span className="block text-xs text-muted-foreground">
+                            {offer.supplier_email}
+                          </span>
+                        ) : null}
+                        {offer.source_email_id !== null ? (
+                          <Badge variant="secondary" className="mt-1 gap-1">
+                            <Mail className="h-3 w-3" aria-hidden="true" />
+                            From e-mail
+                          </Badge>
                         ) : null}
                       </td>
                       <td data-label="Status" className="px-3 py-3 align-top">

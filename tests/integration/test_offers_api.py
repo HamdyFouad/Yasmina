@@ -650,3 +650,50 @@ def test_invoice_generation_blocks_on_missing_street_then_succeeds(
     persisted = api.repository.offers[offer.offer_number]
     assert set(persisted.invoice_artifacts) == {"xrechnung", "zugferd"}
     assert len(api.storage.objects) == 2
+
+
+def test_offer_list_and_detail_expose_the_supplier_identity(api: Any) -> None:
+    supplier_id = uuid4()
+    source_email_id = uuid4()
+    offer = make_offer(offer_number="DRAFT-SUPPLIER1").model_copy(
+        update={
+            "supplier_id": supplier_id,
+            "supplier_name": "NT PAPER",
+            "supplier_email": "quotes@nt-paper.example",
+            "source_email_id": source_email_id,
+            "source_email_subject": "Re: RFQ TED-297828-2026",
+        }
+    )
+    api.repository.offers[offer.offer_number] = offer
+
+    detail = api.client.get(f"/api/v1/offers/{offer.id}", headers=auth(VIEWER))
+    assert detail.status_code == 200, detail.text
+    payload = detail.json()["offer"]
+    assert payload["supplier_id"] == str(supplier_id)
+    assert payload["supplier_name"] == "NT PAPER"
+    assert payload["supplier_email"] == "quotes@nt-paper.example"
+    assert payload["source_email_id"] == str(source_email_id)
+    assert payload["source_email_subject"] == "Re: RFQ TED-297828-2026"
+
+    listing = api.client.get("/api/v1/offers", headers=auth(VIEWER))
+    assert listing.status_code == 200, listing.text
+    listed = listing.json()["offers"][0]
+    assert listed["offer_number"] == "DRAFT-SUPPLIER1"
+    assert listed["supplier_name"] == "NT PAPER"
+    assert listed["supplier_email"] == "quotes@nt-paper.example"
+    assert listed["source_email_id"] == str(source_email_id)
+
+
+def test_offer_without_a_supplier_serialises_null_identity_fields(api: Any) -> None:
+    offer = make_offer(offer_number="AN-2026-0900")
+    api.repository.offers[offer.offer_number] = offer
+
+    response = api.client.get(f"/api/v1/offers/{offer.id}", headers=auth(VIEWER))
+
+    assert response.status_code == 200, response.text
+    payload = response.json()["offer"]
+    assert payload["supplier_id"] is None
+    assert payload["supplier_name"] is None
+    assert payload["supplier_email"] is None
+    assert payload["source_email_id"] is None
+    assert payload["source_email_subject"] is None

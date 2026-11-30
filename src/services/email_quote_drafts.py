@@ -226,6 +226,7 @@ def _draft_offer(
         customer_contact_email=tender.client_contact_email,
         customer_reference=tender.tender_number[:128],
         tender_id=tender.id,
+        supplier_id=message.matched_supplier_id,
         status=CustomerOfferStatus.DRAFT,
         currency=Currency.EUR,
         lines=lines,
@@ -251,6 +252,21 @@ def _draft_offer(
     )
 
 
+async def _heal_supplier_link(
+    offers: OfferRepository,
+    *,
+    offer: CustomerOffer,
+    supplier_id: UUID | None,
+) -> CustomerOffer:
+    """Backfill the supplier on a draft created before the link existed."""
+
+    if offer.supplier_id is not None or supplier_id is None:
+        return offer
+    healed = offer.model_copy(update={"supplier_id": supplier_id})
+    stored = await offers.save(healed, commit=True)
+    return stored.offer
+
+
 async def create_draft_offer_from_quote(
     session: AsyncSession,
     *,
@@ -270,14 +286,24 @@ async def create_draft_offer_from_quote(
     if message.draft_offer_id is not None:
         existing = await offers.get(message.draft_offer_id)
         if existing is not None:
-            return existing.offer.id, False
+            healed = await _heal_supplier_link(
+                offers,
+                offer=existing.offer,
+                supplier_id=message.matched_supplier_id,
+            )
+            return healed.id, False
 
     number = _offer_number(message.id)
     existing = await offers.get_by_number(number)
     if existing is not None:
-        message.draft_offer_id = existing.offer.id
+        healed = await _heal_supplier_link(
+            offers,
+            offer=existing.offer,
+            supplier_id=message.matched_supplier_id,
+        )
+        message.draft_offer_id = healed.id
         await session.commit()
-        return existing.offer.id, False
+        return healed.id, False
 
     tender_id = message.matched_tender_id
     if tender_id is None:

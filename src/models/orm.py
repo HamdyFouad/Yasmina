@@ -1039,6 +1039,9 @@ class CustomerOffer(Base, TimestampMixin):
     tender_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("tenders.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    supplier_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("suppliers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
 
     status: Mapped[CustomerOfferStatus] = mapped_column(
         _enum(CustomerOfferStatus, "customer_offer_status"),
@@ -1084,6 +1087,15 @@ class CustomerOffer(Base, TimestampMixin):
         cascade="all, delete-orphan",
         passive_deletes=True,
         order_by="CustomerOfferLine.position_number",
+        lazy="selectin",
+    )
+    supplier: Mapped[Supplier | None] = relationship(lazy="selectin")
+    # The synced e-mail owns the link (``email_messages.draft_offer_id``); this
+    # view-only relationship keeps one source of truth and avoids a mutual FK.
+    source_email: Mapped[EmailMessage | None] = relationship(
+        primaryjoin="CustomerOffer.id == EmailMessage.draft_offer_id",
+        uselist=False,
+        viewonly=True,
         lazy="selectin",
     )
 

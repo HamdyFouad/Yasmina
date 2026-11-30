@@ -23,6 +23,7 @@ from src.api.security import Role, create_access_token
 from src.config import Settings
 from src.main import create_app
 from src.models.enums import (
+    AuditEventType,
     ClamAVStatus,
     DocumentExtractionStatus,
     DocumentGroup,
@@ -129,13 +130,16 @@ def make_document(
     group: DocumentGroup = DocumentGroup.FURTHER_DOCUMENTS,
     clamav: ClamAVStatus = ClamAVStatus.CLEAN,
     parent_id: UUID | None = None,
+    mime_type: str | None = None,
+    extracted_text: str | None = None,
 ) -> TenderDocument:
     return TenderDocument(
         id=uuid4(),
         tender_id=tender_id,
         parent_document_id=parent_id,
         filename=filename,
-        mime_type="application/pdf" if filename.endswith(".pdf") else "application/octet-stream",
+        mime_type=mime_type
+        or ("application/pdf" if filename.endswith(".pdf") else "application/octet-stream"),
         byte_size=12,
         sha256="a" * 64,
         minio_object_key=f"tender-documents/{tender_id}/{filename}",
@@ -145,6 +149,7 @@ def make_document(
         clamav_status=clamav,
         extraction_status=DocumentExtractionStatus.EXTRACTED,
         extraction_metadata={},
+        extracted_text=extracted_text,
     )
 
 
@@ -408,6 +413,105 @@ def test_download_all_builds_grouped_zip_and_skips_quarantined_and_container_zip
         "Further documents/Leistungsverzeichnis.xlsx",
         "announcement/Bekanntmachung.pdf",
     ]
+
+
+def test_document_preview_classifies_files_and_exposes_view_paths() -> None:
+    tender_id = uuid4()
+    pdf = make_document(tender_id, "Bekanntmachung.pdf", group=DocumentGroup.ANNOUNCEMENT)
+    sheet = make_document(
+        tender_id,
+        "Leistungsverzeichnis.xlsx",
+        mime_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        extracted_text="Pos. | Artikel | Menge\n1 | Handtücher | 10",
+    )
+    image = make_document(tender_id, "Lageplan.png", mime_type="image/png")
+    container = make_document(tender_id, "Gesamtpaket.zip")
+    client, _, _, settings = make_client()
+    client.app.dependency_overrides[get_tender_repository] = lambda: FakeTenderRepository(
+        StoredTender(
+            tender=make_tender().model_copy(update={"id": tender_id}),
+            documents=(pdf, sheet, image, container),
+        )
+    )
+    headers = auth(settings, "admin-user", [Role.ADMIN])
+    with client:
+        pdf_preview = client.get(
+            f"/api/v1/tenders/{tender_id}/documents/{pdf.id}/preview",
+            headers=headers,
+        )
+        sheet_preview = client.get(
+            f"/api/v1/tenders/{tender_id}/documents/{sheet.id}/preview",
+            headers=headers,
+        )
+        image_preview = client.get(
+            f"/api/v1/tenders/{tender_id}/documents/{image.id}/preview",
+            headers=headers,
+        )
+        binary_preview = client.get(
+            f"/api/v1/tenders/{tender_id}/documents/{container.id}/preview",
+            headers=headers,
+        )
+
+    assert pdf_preview.status_code == 200, pdf_preview.text
+    payload = pdf_preview.json()
+    assert payload["kind"] == "pdf"
+    assert payload["filename"] == "Bekanntmachung.pdf"
+    assert payload["inline_path"] == f"/tenders/{tender_id}/documents/{pdf.id}/view"
+    assert payload["download_path"].endswith("/download")
+    assert payload["text"] is None
+
+    assert sheet_preview.status_code == 200, sheet_preview.text
+    assert sheet_preview.json()["kind"] == "text"
+    assert "Handtücher" in (sheet_preview.json()["text"] or "")
+    assert sheet_preview.json()["text_truncated"] is False
+
+    assert image_preview.json()["kind"] == "image"
+    assert binary_preview.json()["kind"] == "binary"
+    assert binary_preview.json()["text"] is None
+
+
+def test_document_view_streams_inline_bytes_and_audits_the_view() -> None:
+    tender_id = uuid4()
+    document = make_document(tender_id, "Bekanntmachung.pdf", group=DocumentGroup.ANNOUNCEMENT)
+    client, _, storage, settings = make_client(documents=(document,))
+    audit = FakeAudit()
+    client.app.dependency_overrides[get_audit_service] = lambda: audit
+    client.app.dependency_overrides[get_tender_repository] = lambda: FakeTenderRepository(
+        StoredTender(tender=make_tender().model_copy(update={"id": tender_id}), documents=(document,))
+    )
+    headers = auth(settings, "admin-user", [Role.ADMIN])
+    with client:
+        response = client.get(
+            f"/api/v1/tenders/{tender_id}/documents/{document.id}/view",
+            headers=headers,
+        )
+        quarantined = make_document(
+            tender_id,
+            "virus.pdf",
+            clamav=ClamAVStatus.QUARANTINED,
+        )
+        client.app.dependency_overrides[get_tender_repository] = lambda: FakeTenderRepository(
+            StoredTender(
+                tender=make_tender().model_copy(update={"id": tender_id}),
+                documents=(quarantined,),
+            )
+        )
+        rejected = client.get(
+            f"/api/v1/tenders/{tender_id}/documents/{quarantined.id}/view",
+            headers=headers,
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-disposition"].startswith("inline;")
+    assert response.headers["content-type"].startswith("application/pdf")
+    assert response.content == storage.data
+    assert response.headers["x-content-type-options"] == "nosniff"
+
+    audit = client.app.dependency_overrides[get_audit_service]()
+    assert audit.entries[-1]["event_type"] is AuditEventType.TENDER_DOCUMENT_VIEWED
+    assert audit.entries[-1]["payload"]["filename"] == "Bekanntmachung.pdf"
+
+    assert rejected.status_code == 409
 
 
 def test_status_filter_and_pagination_are_forwarded() -> None:

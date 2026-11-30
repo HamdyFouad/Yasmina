@@ -21,6 +21,7 @@ __all__ = [
     "EmailQuoteParser",
     "ParsedEmailQuote",
     "QuoteAttachmentText",
+    "attachment_source_label",
     "parse_supplier_quote",
 ]
 
@@ -76,6 +77,15 @@ class QuoteAttachmentText:
     text: str
 
 
+def attachment_source_label(filename: str) -> str:
+    """Human-readable evidence prefix that names the attachment type."""
+
+    suffix = filename.rsplit(".", 1)[-1].casefold() if "." in filename else ""
+    if suffix == "pdf":
+        return f"PDF attachment: {filename}"
+    return f"Attachment: {filename}"
+
+
 @dataclass(frozen=True, slots=True)
 class ParsedEmailQuote:
     status: EmailQuoteParseStatus
@@ -94,19 +104,31 @@ def _normalize_header(value: str) -> str:
 
 
 def _header_map(cells: list[str]) -> dict[str, int]:
+    """Map header cells to quote fields, preferring the most specific match.
+
+    A cell such as ``Preis je VE`` contains both the unit hint ``ve`` and the
+    price hint ``preis je``; scoring by the longest matched phrase keeps the
+    price column from being mistaken for the unit column.
+    """
+
     mapping: dict[str, int] = {}
     for index, cell in enumerate(cells):
         normalized = _normalize_header(cell)
         if not normalized:
             continue
+        best_field: str | None = None
+        best_word = ""
         for field, words in _HEADER_HINTS:
             if field in mapping:
                 continue
             if field == "unit_price" and "staffel" in normalized:
                 continue
-            if any(word in normalized for word in words):
-                mapping[field] = index
-                break
+            for word in words:
+                if word in normalized and len(word) > len(best_word):
+                    best_field = field
+                    best_word = word
+        if best_field is not None:
+            mapping[best_field] = index
     return mapping
 
 
@@ -335,8 +357,8 @@ def _dedupe_lines(lines: list[ExtractedQuoteLine]) -> list[ExtractedQuoteLine]:
     seen: set[tuple[str, str, str, str]] = set()
     for line in lines:
         key = (
-            line.position_number or "",
-            line.description.casefold(),
+            re.sub(r"[^0-9a-z]+", "", (line.position_number or "").casefold()),
+            re.sub(r"[^0-9a-z]+", "", line.description.casefold()),
             line.unit_price_net or "",
             line.total_net or "",
         )
@@ -377,9 +399,10 @@ def parse_supplier_quote(
         lines.extend(found)
         evidence.extend(found_evidence)
     for attachment in attachments:
-        found, found_evidence = _text_rows(attachment.text, attachment.filename)
+        source = attachment_source_label(attachment.filename)
+        found, found_evidence = _text_rows(attachment.text, source)
         if not found:
-            found, found_evidence = _regex_lines(attachment.text, attachment.filename)
+            found, found_evidence = _regex_lines(attachment.text, source)
         lines.extend(found)
         evidence.extend(found_evidence)
     lines = _dedupe_lines(lines)
@@ -521,7 +544,10 @@ class EmailQuoteParser:
             [
                 f"SUBJECT: {subject}",
                 f"EMAIL:\n{body_text}",
-                *(f"ATTACHMENT {attachment.filename}:\n{attachment.text}" for attachment in attachments),
+                *(
+                    f"{attachment_source_label(attachment.filename)}:\n{attachment.text}"
+                    for attachment in attachments
+                ),
             ]
         )[:60_000]
         try:

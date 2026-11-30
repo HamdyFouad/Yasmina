@@ -87,6 +87,7 @@ def offer_to_orm(offer: CustomerOffer) -> CustomerOfferORM:
         customer_contact_email=(str(offer.customer_contact_email) if offer.customer_contact_email else None),
         customer_reference=offer.customer_reference,
         tender_id=offer.tender_id,
+        supplier_id=offer.supplier_id,
         status=offer.status,
         currency=offer.currency,
         margin_rate=offer.margin_rate,
@@ -123,6 +124,11 @@ def orm_to_offer(orm: CustomerOfferORM) -> CustomerOffer:
         customer_contact_email=orm.customer_contact_email,
         customer_reference=orm.customer_reference,
         tender_id=orm.tender_id,
+        supplier_id=orm.supplier_id,
+        supplier_name=orm.supplier.name if orm.supplier is not None else None,
+        supplier_email=orm.supplier.email if orm.supplier is not None else None,
+        source_email_id=orm.source_email.id if orm.source_email is not None else None,
+        source_email_subject=orm.source_email.subject if orm.source_email is not None else None,
         status=orm.status,
         currency=orm.currency,
         lines=[_line_to_schema(line) for line in orm.lines],
@@ -155,7 +161,11 @@ class OfferRepository:
         self.session = session
 
     def _statement(self) -> Select[Any]:
-        return select(CustomerOfferORM).options(selectinload(CustomerOfferORM.lines))
+        return select(CustomerOfferORM).options(
+            selectinload(CustomerOfferORM.lines),
+            selectinload(CustomerOfferORM.supplier),
+            selectinload(CustomerOfferORM.source_email),
+        )
 
     async def get(self, offer_id: UUID) -> StoredOffer | None:
         orm = (
@@ -279,6 +289,7 @@ class OfferRepository:
         )
         existing_orm.customer_reference = offer.customer_reference
         existing_orm.tender_id = offer.tender_id
+        existing_orm.supplier_id = offer.supplier_id or existing_orm.supplier_id
         existing_orm.status = offer.status
         existing_orm.currency = offer.currency
         existing_orm.margin_rate = offer.margin_rate

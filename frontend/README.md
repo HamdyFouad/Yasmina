@@ -70,8 +70,12 @@ notification panel, Reporting sections, audit filtering/detail and both export
 downloads; `email-accounts.spec.ts` covers the unconfigured OAuth setup guide,
 connected account cards, message filters and the native reply dialog against a
 mocked email API; `email-quote-draft.spec.ts` verifies stale-account auto-sync,
-the extracted-quote summary, the re-parse action and the deep link to the
-auto-created draft offer in Offers. The golden path selects a saved customer to prefill the e-invoice. It also verifies that a sales user and an approver have no
+the extracted-quote summary (including `PDF attachment:` evidence), the re-parse
+action, the deep link to the auto-created draft offer and that offer's
+supplier/provider identity in Offers; `tender-document-viewer.spec.ts` verifies
+that double-click and the keyboard-activatable `View` button open the in-app
+document viewer (PDF canvas/native embed, extracted text) without firing a
+download, plus zoom/page controls and the unchanged single-file/ZIP downloads. The golden path selects a saved customer to prefill the e-invoice. It also verifies that a sales user and an approver have no
 nav link and are redirected away from `/ops/workers`. The
 mock relay (`mock-n8n-server.mjs`) verifies the outbound HMAC and returns a
 signed supplier-quote callback; the deployable production equivalent is
@@ -93,8 +97,8 @@ Reports and traces land in `playwright-report/` and `test-results/`.
 | `/forgot-password` | Public username form calling `POST /auth/password/reset/request`; always shows the same confirmation. |
 | `/reset-password` | Public token + new-password form calling `POST /auth/password/reset`, with inline validation and success state. |
 | `/` | Overview: owner-scoped KPI cards, gross invoiced/paid/outstanding, recent audit events (admin/viewer), ERPNext outbox counts (admin/viewer) and session details. |
-| `/tenders` | Paginated tender board with status filter. The header uploads GAEB `.x83`/`.d83` or PDF tenders, shows ClamAV/parse errors and structural warnings, reviews normalized positions and lets an admin reassign the owner. Rows open a detail sheet with **Important Links** (`View tender`, `Procurement documents`), a collapsible **Tender documents** folder tree (`announcement` / `Further documents` with sizes, individual downloads, `Download all as ZIP`, upload and on-demand portal fetch), a six-milestone vertical **Timeline** with the next deadline highlighted, the linked **E-mail thread** (inbound supplier replies/outbound messages with a reply drawer), metadata, source download, supplier-quote comparison (price, validity, delivery, n8n/dashboard source), manual quote entry, RFQ dispatch, hybrid catalogue matching, linked offers and an offer-creation dialog: choose a persisted quote or manual costs, margin, freight flat, pallet unit/count, live `/price` VAT/totals preview, then `/workflow` draft creation. |
-| `/offers` | Paginated offer workspace with status and owner filters, a responsive table, a detail side panel (server VAT breakdown, signature state, line items, approved `.x84` bid download) and the approver/admin four-eyes approval dialog with an optional “Generate e-invoice” section (buyer, Leitweg-ID, due date, IBAN, payment terms). `?offer=<id>` deep-links the side panel (used by the Outbox and offer-creation handoff). |
+| `/tenders` | Paginated tender board with status filter. The header uploads GAEB `.x83`/`.d83` or PDF tenders, shows ClamAV/parse errors and structural warnings, reviews normalized positions and lets an admin reassign the owner. Rows open a detail sheet with **Important Links** (`View tender`, `Procurement documents`), a collapsible **Tender documents** folder tree (`announcement` / `Further documents` with sizes, an in-app `View` action and double-click preview, individual downloads, `Download all as ZIP`, upload and on-demand portal fetch), a six-milestone vertical **Timeline** with the next deadline highlighted, the linked **E-mail thread** (inbound supplier replies/outbound messages with a reply drawer), metadata, source download, supplier-quote comparison (price, validity, delivery, n8n/dashboard source), manual quote entry, RFQ dispatch, hybrid catalogue matching, linked offers and an offer-creation dialog: choose a persisted quote or manual costs, margin, freight flat, pallet unit/count, live `/price` VAT/totals preview, then `/workflow` draft creation. The document viewer renders PDFs inline (native embed, or a lazily loaded pdf.js canvas when the browser has no PDF viewer, so opening it never downloads the file), images inline and office/spreadsheet/GAEB files as extracted text, with zoom, page navigation, open-in-new-tab and a download that stays explicit. |
+| `/offers` | Paginated offer workspace with status and owner filters, a responsive table (including a supplier/provider column with a `From e-mail` badge for synced quotes), a detail side panel (prominent supplier identity card with name, contact e-mail, tender reference and source e-mail subject, server VAT breakdown, signature state, line items, approved `.x84` bid download) and the approver/admin four-eyes approval dialog with an optional “Generate e-invoice” section (buyer, Leitweg-ID, due date, IBAN, payment terms). `?offer=<id>` deep-links the side panel (used by the Outbox, Email Accounts and offer-creation handoff). |
 | `/invoices` | Responsive invoice table with status filter, an invoice-sender readiness warning when `COMPANY_NAME`/`COMPANY_STREET`/`COMPANY_POSTAL_CODE`/`COMPANY_CITY` are incomplete, PDF (ZUGFeRD) and XML (XRechnung) downloads, the admin-only "Mark as paid" dialog and an invoice detail sheet (authoritative totals, line items including freight/pallet surcharges, VAT breakdown, credit-note history with credit-note PDF/XML downloads, document downloads, verified GoBD event timeline, admin-only credit-note/cancel/email dialogs with inline validation). |
 | `/procurement` | Sales/admin procurement workspace: container-query KPI grid, accepted-quote → draft PO dialog, PO lifecycle actions (send/confirm/deliver/cancel), delivery progress, supplier-invoice recording with PO-prefilled line quantities/prices, deterministic matching and re-match, an exception queue for total/delivery/quantity/price deviations, and quoted vs actual invoice margin with variance and coverage. Read-only for approvers/viewers. |
 | `/reporting` | Commercial reporting: KPI cards, pipeline bars, accessible win/loss donut, tender conversion cards, quoted margin by customer/supplier/tender and paid-vs-overdue invoice aging. Uses a container-query metric grid. Sales users see their own data. |
@@ -141,6 +145,8 @@ Reports and traces land in `playwright-report/` and `test-results/`.
 - `POST /tenders/upload`, `PATCH /tenders/{id}/owner`,
   `GET /tenders`, `GET /tenders/{id}`, `GET /tenders/{id}/document`,
   `GET /tenders/{id}/documents/{doc_id}/download`,
+  `GET /tenders/{id}/documents/{doc_id}/view` (inline), 
+  `GET /tenders/{id}/documents/{doc_id}/preview` (viewer classification/text),
   `GET /tenders/{id}/documents/download-all`,
   `POST /tenders/{id}/documents/fetch`
 - `POST /tenders/{id}/match`, `POST /tenders/{id}/price`,
@@ -168,7 +174,9 @@ Reports and traces land in `playwright-report/` and `test-results/`.
   `DELETE /email-accounts/{id}`
 - `POST /integrations/rfq/dispatch` with an `Idempotency-Key`
 - `GET /offers?tender_id={id}`, `GET /offers` (status/owner/limit/offset),
-  `GET /offers/{id}` (includes the server-computed `vat_breakdown`),
+  `GET /offers/{id}` (includes the server-computed `vat_breakdown` and the
+  supplier/source fields `supplier_id`, `supplier_name`, `supplier_email`,
+  `source_email_id`, `source_email_subject`),
   `POST /offers/{id}/x84`, `GET /offers/{id}/x84`
 - `POST /approvals/approve` (server signs the offer for the authenticated approver; optional `invoice` block generates the ZUGFeRD/XRechnung artifacts)
 - `GET /invoices`, `GET /invoices/seller-profile`, `GET /invoices/{id}` (invoice + line items + events +

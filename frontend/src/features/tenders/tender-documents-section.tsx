@@ -4,6 +4,7 @@ import {
   ChevronDown,
   Download,
   ExternalLink,
+  Eye,
   FileArchive,
   FileCode,
   FileSpreadsheet,
@@ -19,6 +20,7 @@ import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { TenderDocumentViewer } from '@/features/tenders/tender-document-viewer'
 import { apiErrorMessage } from '@/lib/api-error'
 import {
   downloadAllTenderDocuments,
@@ -77,14 +79,18 @@ function FolderGroup({
   documents,
   canEdit,
   onDownload,
+  onView,
   downloadingId,
+  viewingId,
 }: {
   group: DocumentGroup
   label: string
   documents: TenderDocumentRecord[]
   canEdit: boolean
   onDownload: (document: TenderDocumentRecord) => void
+  onView: (document: TenderDocumentRecord) => void
   downloadingId: string | null
+  viewingId: string | null
 }) {
   return (
     <details open className="group rounded-md border border-border">
@@ -112,6 +118,8 @@ function FolderGroup({
               <li
                 key={document.id}
                 className="flex flex-wrap items-center gap-2 px-3 py-2.5 sm:flex-nowrap"
+                onDoubleClick={() => onView(document)}
+                title="Double-click to preview this document"
               >
                 <Icon className={cn('h-4 w-4 shrink-0', visual.className)} aria-hidden="true" />
                 <div className="min-w-0 flex-1">
@@ -128,6 +136,21 @@ function FolderGroup({
                   variant="ghost"
                   size="sm"
                   className="ml-auto"
+                  disabled={viewingId === document.id}
+                  aria-label={`View ${document.filename}`}
+                  onClick={() => onView(document)}
+                >
+                  {viewingId === document.id ? (
+                    <Loader2 className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Eye aria-hidden="true" />
+                  )}
+                  <span className="sr-only sm:not-sr-only">View</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
                   disabled={downloadingId === document.id}
                   aria-label={`Download ${document.filename}`}
                   onClick={() => onDownload(document)}
@@ -165,6 +188,7 @@ export function TenderImportantLinksAndDocuments({
   const queryClient = useQueryClient()
   const fileInput = React.useRef<HTMLInputElement>(null)
   const [downloadingId, setDownloadingId] = React.useState<string | null>(null)
+  const [viewing, setViewing] = React.useState<TenderDocumentRecord | null>(null)
   const [zipping, setZipping] = React.useState(false)
   const [uploadErrors, setUploadErrors] = React.useState<string[]>([])
   const documents = React.useMemo(() => tender.documents ?? [], [tender.documents])
@@ -362,6 +386,12 @@ export function TenderImportantLinksAndDocuments({
           </div>
         </CardHeader>
         <CardContent className="space-y-3">
+          {documents.length > 0 ? (
+            <p className="text-[11px] text-muted-foreground">
+              Double-click a file, or use <strong>View</strong>, to open it in the in-app viewer
+              without downloading it.
+            </p>
+          ) : null}
           {documents.length === 0 ? (
             <div className="space-y-2 rounded-md border border-dashed border-border p-3 text-sm text-muted-foreground">
               {emptyStatus === 'portal_login_required' ? (
@@ -391,7 +421,9 @@ export function TenderImportantLinksAndDocuments({
                 documents={announcement}
                 canEdit={canEdit}
                 onDownload={(document) => void downloadOne(document)}
+                onView={setViewing}
                 downloadingId={downloadingId}
+                viewingId={viewing?.id ?? null}
               />
               <FolderGroup
                 group="further_documents"
@@ -399,7 +431,9 @@ export function TenderImportantLinksAndDocuments({
                 documents={further}
                 canEdit={canEdit}
                 onDownload={(document) => void downloadOne(document)}
+                onView={setViewing}
                 downloadingId={downloadingId}
+                viewingId={viewing?.id ?? null}
               />
             </>
           )}
@@ -415,6 +449,13 @@ export function TenderImportantLinksAndDocuments({
           ) : null}
         </CardContent>
       </Card>
+
+      <TenderDocumentViewer
+        key={viewing?.id ?? 'closed'}
+        tenderId={tender.id}
+        document={viewing}
+        onClose={() => setViewing(null)}
+      />
     </div>
   )
 }

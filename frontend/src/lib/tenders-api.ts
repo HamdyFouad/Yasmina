@@ -9,6 +9,7 @@ import type {
   TenderOwnerResponse,
   TenderStatus,
   TenderDocumentFetchResponse,
+  TenderDocumentPreview,
   UploadTenderDocumentsResponse,
   UploadTenderResponse,
 } from '@/types/domain'
@@ -64,6 +65,26 @@ export async function downloadTenderDocument(
     fallbackFilename || 'tender-document',
   )
   saveBlob(response.data, filename)
+}
+
+export async function fetchTenderDocumentPreview(
+  tenderId: string,
+  documentId: string,
+): Promise<TenderDocumentPreview> {
+  const response = await api.get<TenderDocumentPreview>(
+    `/tenders/${tenderId}/documents/${documentId}/preview`,
+  )
+  return response.data
+}
+
+export async function fetchTenderDocumentBlob(
+  tenderId: string,
+  documentId: string,
+): Promise<Blob> {
+  const response = await api.get<Blob>(`/tenders/${tenderId}/documents/${documentId}/view`, {
+    responseType: 'blob',
+  })
+  return response.data
 }
 
 export async function downloadTenderDocumentFile(

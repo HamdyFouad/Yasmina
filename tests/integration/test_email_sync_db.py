@@ -5,9 +5,13 @@ from __future__ import annotations
 import os
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from io import BytesIO
 from uuid import uuid4
 
 import pytest
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.platypus import SimpleDocTemplate, Table, TableStyle
 from sqlalchemy import delete, select
 
 from src.config import Settings
@@ -491,9 +495,17 @@ async def test_email_sync_persists_last_error_and_raises_service_error() -> None
 
 
 class AttachmentMail(QuoteFakeMail):
-    def __init__(self, tender_number: str) -> None:
+    def __init__(
+        self,
+        tender_number: str,
+        *,
+        filename: str = "quote.csv",
+        payload: bytes | None = None,
+    ) -> None:
         super().__init__(tender_number)
         self.downloaded = 0
+        self.filename = filename
+        self.payload = payload
 
     async def messages(  # type: ignore[no-untyped-def]
         self,
@@ -551,10 +563,12 @@ class AttachmentMail(QuoteFakeMail):
         )
 
     async def attachment_info(self, *args: object, **kwargs: object):  # type: ignore[no-untyped-def]
-        return [ZohoAttachment(attachment_id="a-1", name="quote.csv", size=120)]
+        return [ZohoAttachment(attachment_id="a-1", name=self.filename, size=120)]
 
     async def download_attachment(self, *args: object, **kwargs: object):  # type: ignore[no-untyped-def]
         self.downloaded += 1
+        if self.payload is not None:
+            return self.payload
         return b'Pos.,Artikel,Menge,VE,Preis je VE\n1,Toilettenpapier 3-lagig,10,Karton,"12,50"\n'
 
 
@@ -562,6 +576,22 @@ class FakeScanner:
     async def scan_bytes(self, data: bytes) -> ClamAVResult:
         assert data
         return ClamAVResult(clean=True, signature=None, raw="OK")
+
+
+def _quote_pdf_bytes() -> bytes:
+    buffer = BytesIO()
+    document = SimpleDocTemplate(buffer, pagesize=A4)
+    table = Table(
+        [
+            ["Pos.", "Artikel", "Menge", "Preis je VE", "Lieferzeit"],
+            ["1", "Toilettenpapier, 3-lagig", "10", "25,60", "5-7 Werktage"],
+            ["2", "Kosmetiktücher, 2-lagig", "6", "21,00", "5-7 Werktage"],
+        ],
+        colWidths=[30, 180, 50, 70, 80],
+    )
+    table.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, colors.black)]))
+    document.build([table])
+    return buffer.getvalue()
 
 
 async def test_email_sync_scans_attachment_and_extracts_quote() -> None:
@@ -661,6 +691,131 @@ class RefreshingOAuth:
             expires_at=datetime.now(UTC) + timedelta(hours=1),
             scopes=("ZohoMail.accounts.READ", "ZohoMail.messages.ALL"),
         )
+
+
+async def test_email_sync_extracts_pdf_attachment_quote_into_draft_offer() -> None:
+    suffix = datetime.now(UTC).strftime("%H%M%S%f")
+    config = settings()
+    factory = get_session_factory(config)
+    supplier_id = uuid4()
+    tender_id = uuid4()
+    account_id = None
+    try:
+        async with factory() as session:
+            supplier = Supplier(
+                id=supplier_id,
+                name=f"PDF-SUP-{suffix}",
+                email="pdf-supplier@example.de",
+                country_code="DE",
+            )
+            tender = Tender(
+                id=tender_id,
+                tender_number=f"TENDER-PDF-{suffix}",
+                title="Hygiene paper",
+                client_name="Stadt Muster",
+                procedure=ProcurementProcedure.OPEN_PROCEDURE,
+                source_format=TenderSourceFormat.PORTAL,
+                submission_deadline=datetime.now(UTC) + timedelta(days=10),
+                currency=Currency.EUR,
+                status=TenderStatus.PUBLISHED,
+                vat_rate=Decimal("0.1900"),
+                cpv_codes=["33760000"],
+                metadata_json={},
+            )
+            session.add_all([supplier, tender])
+            await session.commit()
+
+            cipher = EmailTokenCipher.from_settings(config)
+            accounts = EmailAccountRepository(session)
+            account = await accounts.upsert_connected(
+                email_address=f"sales+pdf-{suffix}@oneeuro.net",
+                display_name="Sales pdf",
+                provider_account_id="pdf-42",
+                scopes=("ZohoMail.accounts.READ", "ZohoMail.messages.ALL"),
+                encrypted_access_token=cipher.encrypt("access-1"),
+                encrypted_refresh_token=cipher.encrypt("refresh-1"),
+                token_expires_at=datetime.now(UTC) + timedelta(hours=1),
+                connected_by="admin",
+            )
+            account_id = account.id
+            mail = AttachmentMail(
+                tender.tender_number,
+                filename="angebot-1778283.pdf",
+                payload=_quote_pdf_bytes(),
+            )
+            service = EmailAccountService(
+                session,
+                config,
+                oauth=FakeOAuth(),  # type: ignore[arg-type]
+                mail=mail,  # type: ignore[arg-type]
+                cipher=cipher,
+                scanner=FakeScanner(),  # type: ignore[arg-type]
+            )
+
+            result = await service.sync_account(account.id, actor="test")
+
+            assert result.attachments_scanned == 1
+            assert result.quotes_extracted == 1
+            assert result.draft_offers_created == 1
+            assert mail.downloaded == 1
+
+            messages = await service.messages.list_messages(tender_id=tender_id)
+            assert len(messages) == 1
+            message = messages[0]
+            parsed = message.parsed_quote_json
+            assert parsed is not None
+            assert len(parsed["line_items"]) >= 2
+            assert parsed["line_items"][0]["unit_price_net"] == "25.6"
+            assert any(
+                evidence.startswith("PDF attachment: angebot-1778283.pdf")
+                for evidence in parsed["source_evidence"]
+            )
+            assert message.draft_offer_id is not None
+
+            stored = await OfferRepository(session).get(message.draft_offer_id)
+            assert stored is not None
+            offer = stored.offer
+            assert offer.supplier_id == supplier_id
+            assert offer.supplier_name == f"PDF-SUP-{suffix}"
+            assert offer.supplier_email == "pdf-supplier@example.de"
+            assert offer.source_email_id == message.id
+            assert offer.source_email_subject is not None
+            assert "angebot-1778283.pdf" in (offer.notes or "")
+
+            row = await session.get(CustomerOffer, message.draft_offer_id)
+            assert row is not None
+            row.supplier_id = None
+            await session.commit()
+
+            view, created, extracted = await service.reparse_message(message.id, actor="test")
+            assert created is False
+            assert extracted is True
+            assert view.matched_supplier_name == f"PDF-SUP-{suffix}"
+            healed = await OfferRepository(session).get(message.draft_offer_id)
+            assert healed is not None
+            assert healed.offer.supplier_id == supplier_id
+            offer_ids = (
+                (await session.execute(select(CustomerOffer.id).where(CustomerOffer.tender_id == tender_id)))
+                .scalars()
+                .all()
+            )
+            assert len(offer_ids) == 1
+
+            await accounts.delete(account.id)
+            account_id = None
+            await session.execute(delete(CustomerOffer).where(CustomerOffer.tender_id == tender_id))
+            await session.execute(delete(Tender).where(Tender.id == tender_id))
+            await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
+            await session.commit()
+    finally:
+        if account_id is not None:
+            async with factory() as session:
+                await EmailAccountRepository(session).delete(account_id)
+                await session.execute(delete(CustomerOffer).where(CustomerOffer.tender_id == tender_id))
+                await session.execute(delete(Tender).where(Tender.id == tender_id))
+                await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
+                await session.commit()
+        await dispose_engine()
 
 
 class RetryAfter401Mail:

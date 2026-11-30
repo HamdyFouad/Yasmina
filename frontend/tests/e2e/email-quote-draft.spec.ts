@@ -31,7 +31,10 @@ const parsedQuote = {
   quotation_validity: '14.12.2026',
   currency: 'EUR',
   confidence: 0.9,
-  source_evidence: ['email_html: 1 | Toilettenpapier | 25,60 €'],
+  source_evidence: [
+    'PDF attachment: angebot-1778283.pdf: 1 | Toilettenpapier 3-lagig | 10 | Karton | 25,60',
+    'email_html: 1 | Toilettenpapier | 25,60 €',
+  ],
 }
 
 const message = {
@@ -50,7 +53,7 @@ const message = {
   body_text: 'Please find our quotation.',
   received_at: '2026-11-30T10:15:00Z',
   is_unread: true,
-  has_attachments: false,
+  has_attachments: true,
   parsed_quote: parsedQuote,
   quote_parse_status: 'extracted',
   draft_offer_id: OFFER_ID,
@@ -70,6 +73,11 @@ const draftOffer = {
   customer_contact_email: null,
   customer_reference: 'TED-297828-2026',
   tender_id: TENDER_ID,
+  supplier_id: message.matched_supplier_id,
+  supplier_name: 'Supplier GmbH',
+  supplier_email: 'supplier@example.de',
+  source_email_id: MESSAGE_ID,
+  source_email_subject: 'Re: RFQ TED-297828-2026',
   status: 'DRAFT',
   currency: 'EUR',
   lines: [
@@ -192,6 +200,15 @@ test('shows extracted quote and opens the auto-created draft offer', async ({ pa
       json: { offers: [draftOffer], count: 1, limit: 25, offset: 0 },
     })
   })
+  await page.route(`**/api/v1/offers/${OFFER_ID}`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: {
+        offer: draftOffer,
+        vat_breakdown: [{ rate: '0.1900', taxable_amount: '256.00', tax_amount: '48.64' }],
+      },
+    })
+  })
 
   await login(page, fixtures.admin)
   await page.goto('/email-accounts')
@@ -209,7 +226,24 @@ test('shows extracted quote and opens the auto-created draft offer', async ({ pa
     page.getByRole('button', { name: 'Re-parse & Create Draft Offer' }),
   ).toBeVisible()
 
+  await page.getByText('Extraction evidence').click()
+  await expect(page.getByText('PDF attachment: angebot-1778283.pdf', { exact: false })).toBeVisible()
+
   await page.goto('/offers')
   await expect(page.getByText(OFFER_NUMBER).first()).toBeVisible()
   await expect(page.getByText('Draft').first()).toBeVisible()
+  await expect(page.getByText('Supplier GmbH').first()).toBeVisible()
+  await expect(page.getByText('supplier@example.de').first()).toBeVisible()
+  await expect(page.getByText('From e-mail').first()).toBeVisible()
+
+  await page.getByRole('button', { name: `View details for ${OFFER_NUMBER}` }).click()
+  const supplierCard = page.getByTestId('offer-supplier-card')
+  await expect(supplierCard).toBeVisible()
+  await expect(supplierCard.getByText('Supplier GmbH')).toBeVisible()
+  await expect(supplierCard.getByRole('link', { name: 'supplier@example.de' })).toHaveAttribute(
+    'href',
+    'mailto:supplier@example.de',
+  )
+  await expect(supplierCard.getByText('Tender reference: TED-297828-2026')).toBeVisible()
+  await expect(supplierCard.getByText('Synced e-mail: Re: RFQ TED-297828-2026')).toBeVisible()
 })

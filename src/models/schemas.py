@@ -395,6 +395,11 @@ class CustomerOffer(YasminaSchema):
     customer_contact_email: EmailStr | None = None
     customer_reference: Annotated[str, Field(max_length=128)] | None = None
     tender_id: UUID | None = None
+    supplier_id: UUID | None = None
+    supplier_name: Annotated[str, Field(max_length=256)] | None = None
+    supplier_email: EmailStr | None = None
+    source_email_id: UUID | None = None
+    source_email_subject: Annotated[str, Field(max_length=998)] | None = None
 
     status: CustomerOfferStatus = CustomerOfferStatus.DRAFT
     currency: Currency = Currency.EUR

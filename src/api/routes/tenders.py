@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from time import perf_counter
-from typing import Any
+from typing import Any, cast
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
@@ -528,6 +528,131 @@ async def download_tender_document_file(
             "Content-Disposition": (
                 f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
             ),
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+_PREVIEW_TEXT_LIMIT = 200_000
+_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff"})
+_BROWSER_PDF_MIME = "application/pdf"
+
+
+def _document_or_404(stored: StoredTender, doc_id: UUID) -> TenderDocument:
+    row = next((item for item in stored.documents if item.id == doc_id), None)
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="document not found")
+    return cast(TenderDocument, row)
+
+
+def _preview_kind(row: TenderDocument) -> str:
+    """Classify a document for in-app rendering without any download step."""
+
+    mime = (row.mime_type or "").split(";", 1)[0].strip().lower()
+    suffix = Path(row.filename).suffix.casefold()
+    if mime == _BROWSER_PDF_MIME or suffix == ".pdf":
+        return "pdf"
+    if mime.startswith("image/") or suffix in _IMAGE_SUFFIXES:
+        return "image"
+    if row.extracted_text:
+        return "text"
+    return "binary"
+
+
+@router.get("/{tender_id}/documents/{doc_id}/preview")
+async def preview_tender_document(
+    tender_id: UUID,
+    doc_id: UUID,
+    repository: TenderRepository = Depends(get_tender_repository),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+) -> dict[str, Any]:
+    """Describe how a document can be shown in the in-app viewer.
+
+    The bytes themselves are streamed by the sibling ``/view`` endpoint; this
+    payload only carries classification, bounded extracted text and the API
+    paths so the dashboard never has to guess a media type.
+    """
+
+    stored = _tender_or_404(tender_id, await repository.get(tender_id))
+    _ensure_tender_access(stored.tender, principal)
+    row = _document_or_404(stored, doc_id)
+    if row.clamav_status is not ClamAVStatus.CLEAN:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="quarantined or unscanned documents cannot be previewed",
+        )
+    kind = _preview_kind(row)
+    text: str | None = None
+    truncated = False
+    if kind == "text" and row.extracted_text:
+        text = row.extracted_text[:_PREVIEW_TEXT_LIMIT]
+        truncated = len(row.extracted_text) > _PREVIEW_TEXT_LIMIT
+    return {
+        "document": document_dict(row),
+        "kind": kind,
+        "filename": row.filename,
+        "mime_type": row.mime_type,
+        "text": text,
+        "text_truncated": truncated,
+        "inline_path": f"/tenders/{tender_id}/documents/{doc_id}/view",
+        "download_path": f"/tenders/{tender_id}/documents/{doc_id}/download",
+    }
+
+
+@router.get("/{tender_id}/documents/{doc_id}/view")
+async def view_tender_document_file(
+    tender_id: UUID,
+    doc_id: UUID,
+    repository: TenderRepository = Depends(get_tender_repository),
+    storage: MinioObjectStorage = Depends(get_object_storage),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+) -> Response:
+    """Stream one clean document inline so it opens in the viewer, not on disk."""
+
+    stored = _tender_or_404(tender_id, await repository.get(tender_id))
+    _ensure_tender_access(stored.tender, principal)
+    row = _document_or_404(stored, doc_id)
+    if row.clamav_status is not ClamAVStatus.CLEAN:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="quarantined or unscanned documents cannot be viewed",
+        )
+    try:
+        data = await storage.get_bytes(row.minio_object_key)
+    except ObjectStorageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"object storage unavailable: {exc}",
+        ) from exc
+    filename = _zip_component(row.filename)
+    ascii_name = filename.encode("ascii", "replace").decode("ascii")
+    try:
+        await audit.append(
+            event_type=AuditEventType.TENDER_DOCUMENT_VIEWED,
+            actor=principal.sub,
+            entity_type="tender_document",
+            entity_id=str(row.id),
+            payload={
+                "tender_id": str(tender_id),
+                "filename": filename,
+                "document_group": row.document_group.value,
+                "byte_size": row.byte_size,
+            },
+        )
+    except AuditServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"audit log unavailable: {exc}",
+        ) from exc
+    media_type = row.mime_type or "application/octet-stream"
+    if _preview_kind(row) == "pdf" and "pdf" not in media_type.lower():
+        media_type = _BROWSER_PDF_MIME
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'inline; filename="{ascii_name}"',
             "X-Content-Type-Options": "nosniff",
         },
     )

@@ -51,6 +51,13 @@ reconciled with the authoritative spec later.
 - **PDF parsing:** Docling table rows are mapped through German header aliases;
   rows without a position, description or positive quantity are skipped with a
   warning.
+- **PDF attachment text:** mailbox/tender PDFs are read by
+  `src/services/pdf_text.py` — the `pypdf` text layer, `pdfplumber` tables
+  rendered as pipe-separated rows and an optional OCR pass (only when
+  `pytesseract` and a Tesseract binary are importable, cached per process).
+  Password-protected or corrupt PDFs report an extraction error instead of
+  raising; OCR output quality depends on the host's Tesseract language data and
+  is never used to invent prices.
 
 ## Agent and approval assumptions (P1.2/P1.3)
 
@@ -1823,4 +1830,38 @@ zeros persist; it is not the default pass criterion.
   manual re-parse action remain available. Quote cards show confidence, total,
   lead time, MOQ, payment terms, validity and evidence, and link to the draft
   offer in `/offers?offer=<id>`.
+
+## Supplier identity and document-viewer assumptions (2026-11)
+
+- **Supplier on offers.** `customer_offers.supplier_id` is a nullable
+  `suppliers.id` FK (`ON DELETE SET NULL`, indexed, migration `0027`). Email
+  drafts set it from the message's matched supplier; workflow-priced offers leave
+  it empty unless a caller supplies it. The offer DTO always carries
+  `supplier_id`, `supplier_name`, `supplier_email`, `source_email_id` and
+  `source_email_subject` (null when absent) so the dashboard never guesses.
+- **One owner for the e-mail link.** Rather than adding a second,
+  mutually-dependent FK, the offer derives its source e-mail from the unique
+  `email_messages.draft_offer_id` through a view-only relationship. Deleting the
+  message clears the link; deleting the offer clears `draft_offer_id` via
+  `SET NULL`.
+- **PDF attachment extraction.** The PDF reader uses the `pypdf` text layer as
+  the primary source, adds `pdfplumber` table rows (rendered as `cell | cell`) so
+  header-based quote parsing sees real columns, and only runs OCR on pages whose
+  text layer is shorter than 24 characters. OCR is strictly opt-in by
+  availability: it requires `pytesseract` plus a working Tesseract binary and
+  falls back silently to the text layer when either is missing. At most 30 pages
+  are processed and output is bounded by the existing text limit.
+- **Quote attribution.** Attachment evidence is prefixed with the file type
+  (`PDF attachment: <filename>`) so an operator can tell where a line came from;
+  the draft-offer notes carry the same evidence list, truncated to 8,000
+  characters.
+- **Document viewer.** The viewer never triggers an automatic download: it fetches
+  the file with the authenticated API client into a blob URL and renders it
+  inline. Browsers that report `navigator.pdfViewerEnabled` use the native PDF
+  embed; browsers without a PDF viewer (Chromium/Electron/headless, mobile Chrome)
+  render pages through a lazily imported `pdfjs-dist` canvas so the file is never
+  pushed to the download shelf. Office, spreadsheet and GAEB files show the text
+  extracted during ingestion (already bounded); quarantined or unscanned rows are
+  refused by all three document endpoints. `TENDER_DOCUMENT_VIEWED` records the
+  inline view in the audit chain.
 

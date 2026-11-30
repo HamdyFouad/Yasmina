@@ -139,8 +139,8 @@ function OfferPricing({ offer }: { offer: CustomerOffer }) {
             <StatusBadge status={offer.status} />
           </div>
           <div className="mt-0.5 text-xs text-muted-foreground">
-            {offer.lines.length} line(s) · margin {formatPercent(offer.margin_rate)} · valid until{' '}
-            {formatDate(offer.valid_until)}
+            {offer.supplier_name ?? 'No supplier linked'} · {offer.lines.length} line(s) · margin{' '}
+            {formatPercent(offer.margin_rate)} · valid until {formatDate(offer.valid_until)}
           </div>
         </div>
         <div className="flex items-center gap-4 text-right">
@@ -174,6 +174,20 @@ function OfferPricing({ offer }: { offer: CustomerOffer }) {
           </div>
         ) : null}
         <dl className="grid gap-2 text-sm sm:grid-cols-3">
+          <MetaItem label="Supplier">
+            {offer.supplier_name ?? '—'}
+            {offer.supplier_email !== null ? (
+              <span className="block text-xs text-muted-foreground">{offer.supplier_email}</span>
+            ) : null}
+          </MetaItem>
+          <MetaItem label="Source">
+            {offer.source_email_id !== null ? 'Synced supplier e-mail' : 'Pricing workflow'}
+            {offer.customer_reference !== null ? (
+              <span className="block text-xs text-muted-foreground">
+                {offer.customer_reference}
+              </span>
+            ) : null}
+          </MetaItem>
           <MetaItem label="Net total">{formatCurrency(offer.total_net, offer.currency)}</MetaItem>
           <MetaItem label="VAT">{formatCurrency(offer.total_vat, offer.currency)}</MetaItem>
           <MetaItem label="Gross total">

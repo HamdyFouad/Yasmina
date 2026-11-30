@@ -87,6 +87,9 @@ def test_initial_migration_renders_offline(monkeypatch) -> None:  # type: ignore
     assert "ALTER TABLE email_messages ADD COLUMN draft_offer_id" in sql
     assert "ck_email_messages_email_quote_parse_status_valid" in sql
     assert "uq_email_messages_draft_offer_id" in sql
+    assert "ALTER TABLE customer_offers ADD COLUMN supplier_id" in sql
+    assert "fk_customer_offers_supplier_id" in sql
+    assert "ix_customer_offers_supplier_id" in sql
     assert "ROUND(thickness_um / 1000.0, 3)" in sql
     assert "ALTER TABLE customer_offers ALTER COLUMN margin_rate TYPE NUMERIC(6, 4)" in sql
     assert "ck_tenders_source_format_valid" in sql

@@ -236,16 +236,26 @@ the public health surface.
   instead of an unhandled 500.
 - Attachment syncing fetches `.pdf`, `.xlsx`, `.xls`, `.csv` and `.docx` from
   Zoho, rejects oversized files, scans every byte with ClamAV and extracts
-  bounded text/tables. The deterministic supplier-quote parser combines the
-  e-mail body and attachment text, extracts line items, net EUR unit/total
+  bounded text/tables. PDFs use `src/services/pdf_text.py`: the `pypdf` text
+  layer per page, `pdfplumber` table rows rendered as `cell | cell` lines and an
+  optional Tesseract OCR pass for scanned pages when the OCR toolchain is
+  installed; extraction metadata records `page_count`, `table_count`,
+  `ocr_pages` and truncation. The deterministic supplier-quote parser combines
+  the e-mail body and attachment text, extracts line items, net EUR unit/total
   prices, lead time, MOQ, payment terms, validity and confidence/evidence, and
   optionally enriches missing fields through DeepSeek structured output when
-  `DEEPSEEK_API_KEY` is configured. Results are stored in
-  `email_messages.parsed_quote_json`/`quote_parse_status`.
+  `DEEPSEEK_API_KEY` is configured. Attachment evidence is attributed as
+  `PDF attachment: <filename>` (or `Attachment: <filename>`). Results are stored
+  in `email_messages.parsed_quote_json`/`quote_parse_status`.
 - Every extracted inbound quote linked to a tender creates one `DRAFT` customer
   offer (zero-margin, review required) with a deterministic
-  `DRAFT-<message>` number, source notes and an
-  `OFFER_DRAFT_CREATED_FROM_EMAIL` audit event. Re-sync and manual re-parse
+  `DRAFT-<message>` number, `supplier_id`, source notes and an
+  `OFFER_DRAFT_CREATED_FROM_EMAIL` audit event. The offer detail/list DTOs expose
+  `supplier_id`, `supplier_name`, `supplier_email`, `source_email_id` and
+  `source_email_subject`; the source e-mail is derived from the unique
+  `email_messages.draft_offer_id`, so the mailbox row stays the single owner of
+  that link. Migration `0027` adds `customer_offers.supplier_id` (FK
+  `suppliers.id`, `ON DELETE SET NULL`, indexed). Re-sync and manual re-parse
   reuse the same offer; messages without quantities use tender quantities where
   possible and otherwise set quantity 1 with a review warning.
 - The `/email-accounts` admin page has no password fields. It shows a setup
@@ -338,11 +348,21 @@ quarantine state, retention jobs and object/artifact ownership.
   is stored as an announcement, and public DTVP/Cosinex links use the same
   stateful adapter.
 - `GET /tenders/{id}/documents/{doc_id}/download` streams one clean document,
+  `GET /tenders/{id}/documents/{doc_id}/view` streams the same bytes inline
+  (`Content-Disposition: inline`, audited as `TENDER_DOCUMENT_VIEWED`),
+  `GET /tenders/{id}/documents/{doc_id}/preview` classifies a document as
+  `pdf|image|text|binary` and returns bounded extracted text plus API paths,
   `GET /tenders/{id}/documents/download-all` streams a grouped ZIP and
   `POST /tenders/{id}/documents/fetch` performs an on-demand public portal
-  harvest, fills missing timeline fields and refreshes qualification. All three
-  are authenticated, tender-scoped and audited; downloads refuse quarantined or
-  unscanned rows.
+  harvest, fills missing timeline fields and refreshes qualification. All are
+  authenticated, tender-scoped and audited; downloads, views and previews refuse
+  quarantined or unscanned rows. The tender workspace opens the in-app viewer on
+  double-click or through the accessible `View` button (PDF via the browser's
+  native embed when `navigator.pdfViewerEnabled`, otherwise a pdf.js canvas
+  fallback so the file is never silently downloaded; images inline; office,
+  spreadsheet and GAEB files as extracted text) with zoom, page and
+  open-in-new-tab controls while single-file download and `Download all as ZIP`
+  stay unchanged.
 - `connected_email_accounts` stores one OAuth mailbox per provider account id:
   address, provider, region domains, granted scopes, Fernet-sealed access/refresh
   tokens, expiry, sync cursor, status and default-sender flag. Tokens and the

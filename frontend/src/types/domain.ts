@@ -225,6 +225,17 @@ export interface TenderDocumentRecord {
   created_at: string | null
 }
 
+export interface TenderDocumentPreview {
+  document: TenderDocumentRecord
+  kind: 'pdf' | 'image' | 'text' | 'binary'
+  filename: string
+  mime_type: string
+  text: string | null
+  text_truncated: boolean
+  inline_path: string
+  download_path: string
+}
+
 export interface CompanyProfile {
   id: string
   version: number
@@ -316,6 +327,11 @@ export interface CustomerOffer {
   customer_contact_email: string | null
   customer_reference: string | null
   tender_id: string | null
+  supplier_id: string | null
+  supplier_name: string | null
+  supplier_email: string | null
+  source_email_id: string | null
+  source_email_subject: string | null
   status: CustomerOfferStatus
   currency: Currency
   lines: CustomerOfferLine[]
