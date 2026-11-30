@@ -297,7 +297,7 @@ reconciled with the authoritative spec later.
   remain visible in `KoSITValidationReport`. The release and attribution are in
   `src/generators/schematron/kosit/NOTICE`.
 - The branded carrier PDF is rendered by `pdf_template.build_branded_pdf` with
-  BayerClean, Reithmayrstraße 52, 93055 Regensburg defaults, German address /
+  OneEuro, Wolfsburg, DE defaults, German address /
   line / VAT / totals blocks, PDF/A-3 XMP identification and an sRGB output
   intent. Factur-X embedding preserves the XMP metadata and output intent in
   the generated hybrid PDF. A caller may still pass `base_pdf=` for an
@@ -1673,6 +1673,17 @@ zeros persist; it is not the default pass criterion.
 - SMTP success stores the RFQ dispatch response with `status=sent` and
   `dispatch_status=SENT`; the integration ledger keeps its existing
   `succeeded` replay status so n8n and SMTP share one idempotency contract.
+- RFQ e-mails are rendered entirely from the runtime tender/company context:
+  number, title, client, submission deadline, positions or document reference,
+  optional response deadline and optional notes. When no response deadline is
+  passed, both the deadline section and the date clause in the prompt-response
+  encouragement line are omitted; when notes are empty, the notes section is
+  omitted. No tender/date/company sample is embedded in the formatter.
+- The RFQ signature block reads `COMPANY_NAME`, `COMPANY_STREET`,
+  `COMPANY_POSTAL_CODE`, `COMPANY_CITY`, `COMPANY_COUNTRY_CODE`,
+  `COMPANY_EMAIL`, `COMPANY_PHONE` and optional `COMPANY_VAT_ID`. Its clean
+  defaults are OneEuro, Wolfsburg, DE, `sales@oneeuro.net` and
+  `+49 177 1815223`; no legacy company address is used as a formatter fallback.
 
 ## Zoho Mail OAuth assumptions (P8.3)
 

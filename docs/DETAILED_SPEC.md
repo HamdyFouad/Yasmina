@@ -187,7 +187,11 @@ the public health surface.
   bilingual German/English RFQ e-mail per supplier through the existing
   `SMTP_*` relay, including tender number/title/client, positions and
   quantities, submission/response deadlines, notes, reply instructions and
-  sender company details. SMTP success records `status=sent`/`dispatch_status=SENT`;
+  sender company details. Every tender/date/company value is rendered from the
+  runtime context; an absent response deadline omits the deadline section and
+  its date clause, and empty notes omit the notes section. The sender block
+  reads `COMPANY_*` with clean OneEuro/Wolfsburg/`sales@oneeuro.net` defaults.
+  SMTP success records `status=sent`/`dispatch_status=SENT`;
   per-recipient SMTP failures persist a clear error, return 502 and keep the
   failed reservation retryable. The dashboard derives its success/error copy
   from the response transport rather than assuming n8n.

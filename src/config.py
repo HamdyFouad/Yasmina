@@ -93,15 +93,15 @@ class Settings(BaseSettings):
     metrics_enabled: bool = True
 
     # --- Company / invoice seller -----------------------------------------
-    company_name: str = "BayerClean"
-    company_street: str | None = "Reithmayrstraße 52"
-    company_city: str | None = "Regensburg"
-    company_postal_code: str | None = "93055"
+    company_name: str = "OneEuro"
+    company_street: str | None = None
+    company_city: str | None = "Wolfsburg"
+    company_postal_code: str | None = None
     company_country_code: str = "DE"
     company_vat_id: str | None = None
     company_iban: str | None = None
-    company_email: str | None = "rechnung@bayerclean.de"
-    company_phone: str | None = "+49 941 123456"
+    company_email: str | None = "sales@oneeuro.net"
+    company_phone: str | None = "+49 177 1815223"
 
     # --- Database ----------------------------------------------------------
     postgres_user: str = "yasmina"
