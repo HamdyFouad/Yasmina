@@ -302,6 +302,13 @@ reconciled with the authoritative spec later.
   intent. Factur-X embedding preserves the XMP metadata and output intent in
   the generated hybrid PDF. A caller may still pass `base_pdf=` for an
   externally certified PDF/A-3 carrier.
+- Official invoice/e-invoice generation is guarded by the seller identity:
+  `COMPANY_NAME`, `COMPANY_STREET`, `COMPANY_POSTAL_CODE` and `COMPANY_CITY`
+  must be non-blank. A missing value returns `422` with the exact missing
+  environment variables before any invoice row or XRechnung/ZUGFeRD artifact is
+  written; the approved offer remains persisted so the operator can fix `.env`,
+  restart the API and retry. `GET /invoices/seller-profile` exposes the same
+  readiness state and missing fields for the dashboard warning banner.
 - KoSIT requires seller contact name, telephone and e-mail plus buyer/seller
   electronic endpoints; `COMPANY_EMAIL`, `COMPANY_PHONE`, the buyer e-mail and a
   payment account (IBAN) must therefore be configured in production.

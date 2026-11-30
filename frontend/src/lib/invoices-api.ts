@@ -14,6 +14,7 @@ import type {
   InvoiceListResponse,
   InvoicePaymentRequest,
   InvoicePaymentResponse,
+  InvoiceSellerProfile,
   InvoiceStatus,
 } from '@/types/domain'
 
@@ -29,6 +30,11 @@ export async function fetchInvoices(params: {
       ...(params.status !== undefined ? { status: params.status } : {}),
     },
   })
+  return response.data
+}
+
+export async function fetchInvoiceSellerProfile(): Promise<InvoiceSellerProfile> {
+  const response = await api.get<InvoiceSellerProfile>('/invoices/seller-profile')
   return response.data
 }
 

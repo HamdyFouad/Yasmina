@@ -15,6 +15,7 @@ from src.api.deps import (
     get_offer_repository,
     require_roles,
 )
+from src.api.invoices import invoice_company_status
 from src.api.schemas import (
     InvoiceCancelPayload,
     InvoiceCreditPayload,
@@ -88,6 +89,16 @@ async def list_invoices(
         "limit": limit,
         "offset": offset,
     }
+
+
+@router.get("/seller-profile")
+async def get_invoice_seller_profile(
+    settings: Settings = Depends(get_app_settings),
+    _: Principal = Depends(require_roles(Role.SALES, Role.APPROVER, Role.VIEWER, Role.ADMIN)),
+) -> dict[str, Any]:
+    """Return the configured invoice sender and any blocking address gaps."""
+
+    return invoice_company_status(settings)
 
 
 @router.get("/{invoice_id}")

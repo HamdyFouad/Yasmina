@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -17,21 +18,75 @@ from src.repositories.invoice_repository import (
     InvoiceRepositoryError,
 )
 
-__all__ = ["InvoiceWiringError", "build_invoice", "generate_invoice_artifacts"]
+__all__ = [
+    "InvoiceWiringError",
+    "build_invoice",
+    "generate_invoice_artifacts",
+    "invoice_company_status",
+    "missing_invoice_company_fields",
+]
+
+_INVOICE_COMPANY_FIELDS: tuple[tuple[str, str], ...] = (
+    ("COMPANY_NAME", "company_name"),
+    ("COMPANY_STREET", "company_street"),
+    ("COMPANY_POSTAL_CODE", "company_postal_code"),
+    ("COMPANY_CITY", "company_city"),
+)
 
 
 class InvoiceWiringError(ValueError):
     """Raised when an approved offer cannot be converted into an e-invoice."""
 
 
+def missing_invoice_company_fields(settings: Settings) -> list[str]:
+    """Return the required company address variables that are blank."""
+
+    missing: list[str] = []
+    for environment_name, attribute in _INVOICE_COMPANY_FIELDS:
+        value = getattr(settings, attribute, None)
+        if not isinstance(value, str) or not value.strip():
+            missing.append(environment_name)
+    return missing
+
+
+def _company_address_error(missing: Sequence[str]) -> str:
+    return (
+        "Official invoice generation is blocked: missing required company address "
+        f"settings ({', '.join(missing)}). Set COMPANY_NAME, COMPANY_STREET, "
+        "COMPANY_POSTAL_CODE and COMPANY_CITY in .env, then restart the API before "
+        "issuing official invoices or e-invoices."
+    )
+
+
+def invoice_company_status(settings: Settings) -> dict[str, Any]:
+    """Expose the invoice sender identity and any blocking configuration gaps."""
+
+    missing = missing_invoice_company_fields(settings)
+    return {
+        "complete": not missing,
+        "missing_fields": missing,
+        "required_fields": [name for name, _ in _INVOICE_COMPANY_FIELDS],
+        "company_name": settings.company_name,
+        "street": settings.company_street,
+        "postal_code": settings.company_postal_code,
+        "city": settings.company_city,
+        "country_code": settings.company_country_code,
+        "email": settings.company_email,
+        "phone": settings.company_phone,
+        "vat_id": settings.company_vat_id,
+        "message": _company_address_error(missing) if missing else None,
+    }
+
+
 def _seller(settings: Settings) -> InvoiceParty:
-    if not settings.company_street or not settings.company_city or not settings.company_postal_code:
-        raise InvoiceWiringError("company street/city/postal code are not configured")
+    missing = missing_invoice_company_fields(settings)
+    if missing:
+        raise InvoiceWiringError(_company_address_error(missing))
     return InvoiceParty(
         name=settings.company_name,
-        street=settings.company_street,
-        city=settings.company_city,
-        postal_code=settings.company_postal_code,
+        street=settings.company_street or "",
+        city=settings.company_city or "",
+        postal_code=settings.company_postal_code or "",
         country_code=settings.company_country_code,
         vat_id=settings.company_vat_id,
         email=settings.company_email,

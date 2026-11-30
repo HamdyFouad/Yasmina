@@ -384,6 +384,21 @@ export interface InvoiceListResponse {
   offset: number
 }
 
+export interface InvoiceSellerProfile {
+  complete: boolean
+  missing_fields: string[]
+  required_fields: string[]
+  company_name: string
+  street: string | null
+  postal_code: string | null
+  city: string | null
+  country_code: string
+  email: string | null
+  phone: string | null
+  vat_id: string | null
+  message: string | null
+}
+
 export type InvoiceDocumentFormat = 'zugferd' | 'xrechnung'
 
 export interface TenderDocument {

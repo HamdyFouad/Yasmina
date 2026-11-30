@@ -39,6 +39,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { useAuth } from '@/features/auth/auth-context'
 import { InvoiceDetailSheet } from '@/features/invoices/invoice-detail-sheet'
+import { InvoiceSellerWarning } from '@/features/invoices/invoice-seller-warning'
 import { apiErrorMessage } from '@/lib/api-error'
 import { invoiceOutstanding } from '@/lib/invoice-utils'
 import {
@@ -270,6 +271,8 @@ export function InvoicesPage() {
           {total.toLocaleString('de-DE')} invoice(s) visible to your role
         </p>
       </div>
+
+      <InvoiceSellerWarning />
 
       {invoices.isLoading ? (
         <Card>

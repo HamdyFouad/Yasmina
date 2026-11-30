@@ -13,7 +13,9 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { useAuth } from '@/features/auth/auth-context'
+import { InvoiceSellerWarning } from '@/features/invoices/invoice-seller-warning'
 import { apiErrorMessage, isApiError } from '@/lib/api-error'
+import { fetchInvoiceSellerProfile } from '@/lib/invoices-api'
 import { fetchCustomers } from '@/lib/master-data-api'
 import { approveOffer } from '@/lib/offers-api'
 import { formatCurrency } from '@/lib/utils'
@@ -81,6 +83,14 @@ export function ApprovalDialog({
     queryFn: () => fetchCustomers({ active: true, limit: 200 }),
     staleTime: 60_000,
   })
+  const sellerProfile = useQuery({
+    queryKey: ['invoices', 'seller-profile'],
+    queryFn: fetchInvoiceSellerProfile,
+    enabled: invoiceEnabled,
+    staleTime: 60_000,
+  })
+  const invoiceAddressBlocked = invoiceEnabled && sellerProfile.data?.complete === false
+  const invoiceAddressLoading = invoiceEnabled && sellerProfile.isLoading
 
   const errors = validateInvoiceForm(values)
 
@@ -226,6 +236,8 @@ export function ApprovalDialog({
             onSelectCustomer={handleSelectCustomer}
           />
 
+          <InvoiceSellerWarning enabled={invoiceEnabled} />
+
           {approve.isError ? (
             <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 p-2">
               {invoiceFailure ? (
@@ -255,7 +267,10 @@ export function ApprovalDialog({
             >
               Cancel
             </Button>
-            <Button type="submit" disabled={approve.isPending}>
+            <Button
+              type="submit"
+              disabled={approve.isPending || invoiceAddressBlocked || invoiceAddressLoading}
+            >
               {approve.isPending ? (
                 <Loader2 className="animate-spin" aria-hidden="true" />
               ) : (

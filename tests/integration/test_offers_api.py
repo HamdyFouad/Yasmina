@@ -564,3 +564,89 @@ def test_invoice_generation_failure_keeps_the_signed_approval(api: Any) -> None:
     assert persisted.status == CustomerOfferStatus.APPROVED
     assert persisted.ed25519_approval_signature is not None
     assert persisted.invoice_artifacts == {}
+
+
+def test_invoice_seller_profile_reports_missing_company_address(
+    api: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(SETTINGS, "company_street", "   ")
+    monkeypatch.setattr(SETTINGS, "company_postal_code", "")
+
+    response = api.client.get("/api/v1/invoices/seller-profile", headers=auth(APPROVER))
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["complete"] is False
+    assert body["missing_fields"] == ["COMPANY_STREET", "COMPANY_POSTAL_CODE"]
+    assert "Official invoice generation is blocked" in body["message"]
+    assert "COMPANY_STREET" in body["message"]
+    assert "COMPANY_POSTAL_CODE" in body["message"]
+    assert body["required_fields"] == [
+        "COMPANY_NAME",
+        "COMPANY_STREET",
+        "COMPANY_POSTAL_CODE",
+        "COMPANY_CITY",
+    ]
+
+    monkeypatch.setattr(SETTINGS, "company_street", "Hauptstr. 1")
+    monkeypatch.setattr(SETTINGS, "company_postal_code", "10115")
+
+    complete = api.client.get("/api/v1/invoices/seller-profile", headers=auth(APPROVER))
+
+    assert complete.status_code == 200, complete.text
+    assert complete.json()["complete"] is True
+    assert complete.json()["missing_fields"] == []
+    assert complete.json()["message"] is None
+
+
+def test_invoice_generation_blocks_on_missing_postal_code(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(SETTINGS, "company_postal_code", " ")
+    offer = make_offer(offer_number="AN-2026-0810")
+
+    blocked = api.client.post(
+        "/api/v1/approvals/approve",
+        json=approval_body(offer),
+        headers=auth(APPROVER),
+    )
+
+    assert blocked.status_code == 422, blocked.text
+    assert "Official invoice generation is blocked" in blocked.text
+    assert "settings (COMPANY_POSTAL_CODE)" in blocked.text
+    persisted = api.repository.offers[offer.offer_number]
+    assert persisted.invoice_artifacts == {}
+
+
+def test_invoice_generation_blocks_on_missing_street_then_succeeds(
+    api: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(SETTINGS, "company_street", "")
+    offer = make_offer(offer_number="AN-2026-0800")
+
+    blocked = api.client.post(
+        "/api/v1/approvals/approve",
+        json=approval_body(offer),
+        headers=auth(APPROVER),
+    )
+
+    assert blocked.status_code == 422, blocked.text
+    assert "Official invoice generation is blocked" in blocked.text
+    assert "settings (COMPANY_STREET)" in blocked.text
+    assert "COMPANY_POSTAL_CODE" in blocked.text
+    persisted = api.repository.offers[offer.offer_number]
+    assert persisted.status == CustomerOfferStatus.APPROVED
+    assert persisted.ed25519_approval_signature is not None
+    assert persisted.invoice_artifacts == {}
+    assert api.storage.objects == {}
+
+    monkeypatch.setattr(SETTINGS, "company_street", "Hauptstr. 1")
+
+    accepted = api.client.post(
+        "/api/v1/approvals/approve",
+        json=approval_body(offer),
+        headers=auth(APPROVER),
+    )
+
+    assert accepted.status_code == 200, accepted.text
+    persisted = api.repository.offers[offer.offer_number]
+    assert set(persisted.invoice_artifacts) == {"xrechnung", "zugferd"}
+    assert len(api.storage.objects) == 2

@@ -162,6 +162,12 @@ the public health surface.
   reminder per invoice per run using `DUNNING_REMINDER_1_DAYS` and
   `DUNNING_REMINDER_2_DAYS`. Successful sends stamp the invoice's dunning level
   and append a GoBD `EMAIL_SENT` event with `kind=dunning`.
+- Official invoice and XRechnung/ZUGFeRD generation requires non-blank
+  `COMPANY_NAME`, `COMPANY_STREET`, `COMPANY_POSTAL_CODE` and `COMPANY_CITY`.
+  Missing values block generation with a `422` naming the environment variables
+  before any invoice row or artifact is persisted. `GET /invoices/seller-profile`
+  exposes the readiness state, missing fields and configured sender identity for
+  the dashboard warning banner shown on `/invoices` and in the approval dialog.
 - `/ops/notifications` is the live alert source for the header notification
   center: procurement exceptions, ClamAV quarantines, dead-letter/outbox failures
   and overdue invoices.
