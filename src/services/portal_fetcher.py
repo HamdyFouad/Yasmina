@@ -32,7 +32,7 @@ from src.models.enums import (
 )
 from src.models.orm import TenderDocument
 from src.repositories.tender_repository import StoredTender, TenderRepository
-from src.scrapers.api_feeds import parse_ted_notice_xml
+from src.scrapers.api_feeds import TEDNoticeData, parse_ted_notice_xml
 from src.scrapers.base_scraper import BaseScraper, ScraperHTTPError
 from src.services.audit_service import AuditService, AuditServiceError
 from src.services.portal_documents import (
@@ -827,8 +827,9 @@ class CosinexVmpSatelliteAdapter:
         """Reuse a clean previously expanded ZIP instead of adding a duplicate parent."""
 
         expected = (link.filename_hint or "").casefold()
-        children = {row.parent_document_id for row in self.stored.documents if row.parent_document_id}
-        for row in self.stored.documents:
+        documents: tuple[TenderDocument, ...] = self.stored.documents
+        children = {row.parent_document_id for row in documents if row.parent_document_id}
+        for row in documents:
             if (
                 row.filename.casefold().endswith(".zip")
                 and (not expected or row.filename.casefold() == expected)
@@ -1023,7 +1024,7 @@ class OeffentlicheVergabeAdapter:
             errors.append("oeffentlichevergabe noticeId could not be determined")
         else:
             assert api_base is not None
-            eforms: object | None = None
+            eforms: TEDNoticeData | None = None
             ocds: object | None = None
             try:
                 page = await self.scraper.fetch(f"{api_base}?format=eforms", archive=False)

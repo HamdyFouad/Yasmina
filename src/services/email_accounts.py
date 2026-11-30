@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import html
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 from uuid import UUID, uuid4
 
 from bs4 import BeautifulSoup
@@ -62,6 +63,8 @@ __all__ = [
 ]
 
 logger = logging.getLogger("yasmina.email_accounts")
+
+T = TypeVar("T")
 
 
 class EmailAccountServiceError(RuntimeError):
@@ -385,8 +388,8 @@ class EmailAccountService:
         self,
         account: ConnectedEmailAccount,
         actor: str,
-        call: Any,
-    ) -> Any:
+        call: Callable[[str], Awaitable[T]],
+    ) -> T:
         token = await self.access_token(account, actor=actor)
         try:
             return await call(token)
@@ -576,18 +579,25 @@ class EmailAccountService:
         summaries: list[ZohoMessageSummary] = []
         start = 1
         while len(summaries) < max_messages:
-            batch = await self._with_fresh_token(
-                account,
-                actor,
-                lambda token, start=start: self.mail.messages(
+            page_start = start
+            page_limit = min(page_size, max_messages - len(summaries))
+
+            async def fetch_page(
+                token: str,
+                *,
+                start: int = page_start,
+                limit: int = page_limit,
+            ) -> list[ZohoMessageSummary]:
+                return await self.mail.messages(
                     token,
                     account_id,
                     include_sent=True,
                     include_to=True,
-                    limit=min(page_size, max_messages - len(summaries)),
+                    limit=limit,
                     start=start,
-                ),
-            )
+                )
+
+            batch = await self._with_fresh_token(account, actor, fetch_page)
             if not batch:
                 break
             summaries.extend(batch)
@@ -633,18 +643,19 @@ class EmailAccountService:
             ):
                 logger.warning("attachment too large message=%s name=%s", summary.message_id, attachment.name)
                 continue
-            try:
-                data = await self._with_fresh_token(
-                    account,
-                    actor,
-                    lambda token, attachment_id=attachment.attachment_id: self.mail.download_attachment(
-                        token,
-                        account_id,
-                        summary.folder_id or "",
-                        summary.message_id,
-                        attachment_id,
-                    ),
+            attachment_id = attachment.attachment_id
+
+            async def download(token: str, attachment_id: str = attachment_id) -> bytes:
+                return await self.mail.download_attachment(
+                    token,
+                    account_id,
+                    summary.folder_id or "",
+                    summary.message_id,
+                    attachment_id,
                 )
+
+            try:
+                data = await self._with_fresh_token(account, actor, download)
             except ZohoMailError as exc:
                 logger.warning("attachment download failed message=%s: %s", summary.message_id, exc)
                 continue
@@ -907,11 +918,13 @@ class EmailAccountService:
         provider_message_id = str(
             sent.get("messageId") or sent.get("message_id") or sent.get("id") or f"local:{uuid4()}"
         )
-        thread_id = (
-            str(sent.get("threadId") or sent.get("thread_id") or reply_target.provider_thread_id)
-            if (sent.get("threadId") or sent.get("thread_id") or reply_target)
-            else None
-        )
+        thread_source = sent.get("threadId") or sent.get("thread_id")
+        if thread_source:
+            thread_id: str | None = str(thread_source)
+        elif reply_target is not None:
+            thread_id = reply_target.provider_thread_id
+        else:
+            thread_id = None
         linker = EmailLinker(self.session)
         supplier_id = await linker.supplier_for(to_emails)
         linked_tender = await linker.tender_for(

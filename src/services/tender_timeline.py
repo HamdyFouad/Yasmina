@@ -8,7 +8,7 @@ present.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import UTC, date, datetime, time
 from zoneinfo import ZoneInfo
 
@@ -252,14 +252,15 @@ def extract_milestones_from_text(text: str) -> dict[str, datetime]:
 
 def merge_missing_milestones(
     structured: dict[str, datetime | None],
-    extracted: dict[str, datetime],
+    extracted: Mapping[str, datetime | None],
 ) -> dict[str, datetime | None]:
     """Keep structured timestamps and fill only missing fields from text."""
 
     merged: dict[str, datetime | None] = dict(structured)
     for field_name in MILESTONE_FIELDS:
-        if merged.get(field_name) is None and field_name in extracted:
-            merged[field_name] = extracted[field_name].astimezone(UTC)
+        candidate = extracted.get(field_name)
+        if merged.get(field_name) is None and candidate is not None:
+            merged[field_name] = candidate.astimezone(UTC)
     return merged
 
 

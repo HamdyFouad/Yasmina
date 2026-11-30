@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.enums import EmailAccountStatus, EmailDirection, EmailProvider
@@ -417,7 +417,7 @@ class EmailMessageRepository:
         supplier_replies: bool = False,
         linked_only: bool = False,
         message_id: UUID | None = None,
-    ):
+    ) -> Select[Any]:
         statement = (
             select(
                 EmailMessage,
@@ -446,7 +446,7 @@ class EmailMessageRepository:
             )
         if linked_only:
             statement = statement.where(EmailMessage.matched_tender_id.is_not(None))
-        return statement
+        return cast(Select[Any], statement)
 
     async def list_messages(
         self,

@@ -1251,17 +1251,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.command == "email-sync":
             account_id = UUID(args.account_id) if args.account_id else None
-            result = asyncio.run(
+            sync_result = asyncio.run(
                 run_email_sync_once(settings, account_id=account_id, actor="worker:email_sync")
             )
             if args.as_json:
-                print(json.dumps(result, ensure_ascii=False))
+                print(json.dumps(sync_result, ensure_ascii=False))
             else:
                 print(
-                    f"synced {result['synced']}/{result['accounts']} account(s), "
-                    f"stored {result['stored']} message(s), errors {len(result['errors'])}"
+                    f"synced {sync_result['synced']}/{sync_result['accounts']} account(s), "
+                    f"stored {sync_result['stored']} message(s), errors {len(sync_result['errors'])}"
                 )
-            return 0 if not result["errors"] else 1
+            return 0 if not sync_result["errors"] else 1
 
         runs = asyncio.run(
             _run_with_shutdown(

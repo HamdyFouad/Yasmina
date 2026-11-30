@@ -488,8 +488,9 @@ def parse_ted_notice_xml(xml: str | bytes) -> TEDNoticeData:
         if _local_name(element) != "CallForTendersDocumentReference":
             continue
         for child in element.iter():
-            if _local_name(child) == "URI" and (child.text or "").strip():
-                documents_url = child.text.strip()
+            text = (child.text or "").strip()
+            if _local_name(child) == "URI" and text:
+                documents_url = text
                 break
         if documents_url:
             break

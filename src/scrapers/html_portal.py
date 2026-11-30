@@ -627,7 +627,7 @@ class HTMLPortalScraper(BaseScraper):
             raw_object=detail.raw_object or card.raw_object,
             text=card.text if len(card.text) >= len(detail.text) else detail.text,
             documents_url=card.documents_url or detail.documents_url,
-            milestones={**dict(detail.milestones), **dict(card.milestones)},
+            milestones=tuple({**dict(detail.milestones), **dict(card.milestones)}.items()),
         )
 
     def _needs_detail(self, card: _ParsedCard) -> bool:
