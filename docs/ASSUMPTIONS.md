@@ -1898,5 +1898,24 @@ zeros persist; it is not the default pass criterion.
   unexpected failures without a login wall set `error`. The API response and the
   `TENDER_DOCUMENTS_FETCHED` audit payload carry the same reason, and the
   dashboard shows it under the Important Links card so the operator can open
-  `Procurement documents` directly.
+  `Procurement documents` directly. `documents_url` also stays populated for the
+  Hamburg eVergabe adapter (the public details page).
+- **Hamburg eVergabe (Healy Hudson).** `fbhh-evergabe.web.hamburg.de` renders a
+  JS shell, so the generic HTML harvest finds nothing. A dedicated adapter reads
+  the anonymous anti-forgery token and session cookie from the shell and calls
+  the public JSON endpoint
+  `/evergabe.bieter/api/supplier/subproject/<uuid>/details/<tenant>` with
+  `__RequestVerificationToken`. The JSON `projectAttachments` tree is mapped in
+  order (`publication` → `announcement`, `tenderDocuments`,
+  `attachmentToSpecificationOfServices`, `furtherDocuments` → `further
+  documents`); public file IDs download from
+  `/api/supplier/subproject/<uuid>/attachment/<fileId>` and the notice from
+  `/attachment/contractnotice`, all through the robots-checked, throttled
+  scraper and the normal ClamAV/ZIP ingestion pipeline. Synthetic names such as
+  `Core.ContractNoticeFileName` become
+  `Bekanntmachung-<projectNumber>.pdf`. External `externalLink` shares are
+  fetched as public pages and their direct file links harvested; NDA-gated
+  entries and 401/403 responses are reported as `portal_login_required` and are
+  never bypassed. The 10-attachment cap applies, ordered so notice and tender
+  documents are ingested first.
 

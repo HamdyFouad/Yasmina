@@ -367,14 +367,25 @@ quarantine state, retention jobs and object/artifact ownership.
   `tenders.document_access_reason` (migration `0028`) and set
   `document_access_status` to `portal_login_required` (with status and reason
   reported) or `error`. Publicly retrievable notice files are still ingested
-  before any later hop fails. All endpoints are authenticated, tender-scoped and
-  audited; downloads, views and previews refuse quarantined or unscanned rows.
-  The tender workspace opens the in-app viewer on double-click or through the
-  explicit, keyboard-activatable `View` button (PDF via the browser's native
-  embed when `navigator.pdfViewerEnabled`, otherwise a pdf.js canvas fallback so
-  the file is never silently downloaded; images inline; office, spreadsheet and
-  GAEB files as extracted text) with zoom, page and open-in-new-tab controls
-  while single-file download and `Download all as ZIP` stay unchanged.
+  before any later hop fails. Hamburg's Healy Hudson eVergabe
+  (`fbhh-evergabe.web.hamburg.de/.../subproject/<uuid>/details`) has a dedicated
+  adapter: the public SPA shell exposes an anonymous anti-forgery token, which is
+  sent as `__RequestVerificationToken` (with the session cookie) to
+  `/evergabe.bieter/api/supplier/subproject/<uuid>/details/<tenant>`; the
+  `projectAttachments` categories map `publication` to `announcement` and
+  tender/further documents to `further_documents`, file IDs download from
+  `/api/supplier/subproject/<uuid>/attachment/<fileId>` (notice via
+  `/attachment/contractnotice`), and external share links are followed through
+  the normal public-page harvest. NDA-gated files yield
+  `portal_login_required`, never an authenticated bypass. All endpoints are
+  authenticated, tender-scoped and audited; downloads, views and previews refuse
+  quarantined or unscanned rows. The tender workspace opens the in-app viewer on
+  double-click or through the explicit, keyboard-activatable `View` button (PDF
+  via the browser's native embed when `navigator.pdfViewerEnabled`, otherwise a
+  pdf.js canvas fallback so the file is never silently downloaded; images
+  inline; office, spreadsheet and GAEB files as extracted text) with zoom, page
+  and open-in-new-tab controls while single-file download and
+  `Download all as ZIP` stay unchanged.
 - `connected_email_accounts` stores one OAuth mailbox per provider account id:
   address, provider, region domains, granted scopes, Fernet-sealed access/refresh
   tokens, expiry, sync cursor, status and default-sender flag. Tokens and the

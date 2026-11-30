@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -215,29 +215,40 @@ class BaseScraper:
         delay = max(self._request_delay, crawl_delay or 0.0)
         await self._rate_limiter.wait(host, delay)
 
-    async def _send(self, url: str, user_agent: str) -> httpx.Response:
-        headers = {
+    async def _send(
+        self,
+        url: str,
+        user_agent: str,
+        headers: Mapping[str, str] | None = None,
+    ) -> httpx.Response:
+        request_headers = {
             "User-Agent": user_agent,
             "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
             "Accept-Language": "de-DE,de;q=0.9,en;q=0.5",
             "Cache-Control": "no-cache",
         }
+        if headers:
+            request_headers.update(headers)
         if self._client is not None:
-            return await self._client.get(url, headers=headers, follow_redirects=True)
+            return await self._client.get(url, headers=request_headers, follow_redirects=True)
         async with httpx.AsyncClient(
             timeout=self.settings.scraper_timeout_seconds,
             follow_redirects=True,
         ) as client:
-            return await client.get(url, headers=headers)
+            return await client.get(url, headers=request_headers)
 
     async def _get_response(
-        self, url: str, user_agent: str, crawl_delay: float | None = None
+        self,
+        url: str,
+        user_agent: str,
+        crawl_delay: float | None = None,
+        headers: Mapping[str, str] | None = None,
     ) -> httpx.Response:
         last_error: str | None = None
         for attempt in range(self.settings.scraper_max_retries + 1):
             await self._throttle(url, crawl_delay)
             try:
-                response = await self._send(url, user_agent)
+                response = await self._send(url, user_agent, headers)
             except httpx.HTTPError as exc:
                 last_error = str(exc)
                 if attempt >= self.settings.scraper_max_retries:
@@ -302,7 +313,12 @@ class BaseScraper:
         except Exception as exc:
             raise ScraperArchiveError(f"cannot archive {page.url}: {exc}") from exc
 
-    async def fetch_response(self, url: str) -> httpx.Response:
+    async def fetch_response(
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+    ) -> httpx.Response:
         """Perform one robots-checked, throttled request with the shared session."""
 
         user_agent = self.next_user_agent()
@@ -310,7 +326,7 @@ class BaseScraper:
         if not robots.parser.can_fetch(user_agent, url):
             raise RobotsDeniedError(f"robots.txt disallows {url}")
 
-        response = await self._get_response(url, user_agent, robots.crawl_delay)
+        response = await self._get_response(url, user_agent, robots.crawl_delay, headers)
         if not 200 <= response.status_code < 300:
             raise ScraperHTTPError(
                 f"portal returned {response.status_code} for {url}",

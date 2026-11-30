@@ -33,8 +33,22 @@ from src.models.enums import (
 from src.models.orm import TenderDocument
 from src.repositories.tender_repository import StoredTender, TenderRepository
 from src.scrapers.api_feeds import TEDNoticeData, parse_ted_notice_xml
-from src.scrapers.base_scraper import BaseScraper, ScraperHTTPError, ScraperRobotsError
+from src.scrapers.base_scraper import (
+    BaseScraper,
+    RobotsDeniedError,
+    ScraperError,
+    ScraperHTTPError,
+    ScraperRobotsError,
+)
 from src.services.audit_service import AuditService, AuditServiceError
+from src.services.hamburg_evergabe import (
+    EvaAttachment,
+    collect_public_attachments,
+    details_api_url,
+    extract_antiforgery_token,
+    is_hamburg_evergabe_url,
+    parse_hamburg_subproject,
+)
 from src.services.portal_documents import (
     DocumentCandidate,
     extract_document_candidates,
@@ -55,6 +69,7 @@ from src.services.tender_timeline import (
 
 __all__ = [
     "CosinexVmpSatelliteAdapter",
+    "HamburgEvergabeAdapter",
     "OeffentlicheVergabeAdapter",
     "PortalDocumentFetcher",
     "PortalFetchResult",
@@ -228,7 +243,7 @@ class PortalDocumentFetcher:
             access_status = DocumentAccessStatus.PORTAL_LOGIN_REQUIRED
         elif fetched_rows:
             access_status = DocumentAccessStatus.DOWNLOADED
-        elif errors or documents_url is not None:
+        elif errors:
             access_status = DocumentAccessStatus.ERROR
         else:
             access_status = DocumentAccessStatus.NO_ATTACHMENTS
@@ -298,6 +313,12 @@ class PortalDocumentFetcher:
         portal_url = self._portal_url(stored)
         if portal_url is None:
             raise ValueError("tender has no portal URL to fetch documents from")
+        if is_hamburg_evergabe_url(portal_url):
+            return await HamburgEvergabeAdapter(self, stored, portal_url, actor=actor).fetch()
+        hamburg_documents_url = stored.tender.documents_url
+        if is_hamburg_evergabe_url(hamburg_documents_url):
+            assert hamburg_documents_url is not None
+            return await HamburgEvergabeAdapter(self, stored, hamburg_documents_url, actor=actor).fetch()
         if (
             _is_oeffentlichevergabe_url(portal_url)
             or str((stored.tender.metadata or {}).get("portal_code") or "").casefold() == "ov"
@@ -477,6 +498,280 @@ class PortalDocumentFetcher:
             errors=errors,
             actor=actor,
         )
+
+
+_EVA_MIME_SUFFIX = {
+    "application/pdf": ".pdf",
+    "application/zip": ".zip",
+    "application/x-zip-compressed": ".zip",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.ms-excel": ".xls",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "text/csv": ".csv",
+    "application/xml": ".x84",
+}
+
+
+class _EvaLoginRequired(RuntimeError):
+    """Raised when an eVergabe attachment/share needs an authenticated session."""
+
+
+class HamburgEvergabeAdapter:
+    """Harvest public documents from a Hamburg eVergabe supplier subproject.
+
+    The detail page is a JS app, but it exposes the anonymous anti-forgery token
+    that unlocks its public details JSON. Public file IDs then download through
+    the same subproject attachment endpoint; NDA-gated entries and login walls
+    are reported, never bypassed.
+    """
+
+    def __init__(
+        self,
+        owner: PortalDocumentFetcher,
+        stored: StoredTender,
+        portal_url: str,
+        *,
+        actor: str = "system:evergabe",
+        scraper: BaseScraper | None = None,
+    ) -> None:
+        self.owner = owner
+        self.stored = stored
+        self.portal_url = portal_url
+        self.actor = actor
+        if scraper is not None:
+            self.scraper = scraper
+            self._client: httpx.AsyncClient | None = None
+            self._owns_client = False
+            return
+        self._client = httpx.AsyncClient(
+            timeout=owner.settings.scraper_timeout_seconds,
+            follow_redirects=True,
+            cookies=httpx.Cookies(),
+        )
+        self._owns_client = True
+        scraper_cls = type(
+            "HamburgEvergabeScraper",
+            (BaseScraper,),
+            {"portal_name": "Hamburg eVergabe", "portal_code": "EVERGABE"},
+        )
+        self.scraper = scraper_cls(owner.settings, owner.storage, client=self._client)
+
+    async def fetch(self) -> PortalFetchResult:
+        try:
+            return await self._fetch()
+        finally:
+            if self._owns_client and self._client is not None:
+                await self._client.aclose()
+
+    async def _fetch(self) -> PortalFetchResult:
+        stored = self.stored
+        details_url = self.portal_url
+        documents_url = stored.tender.documents_url or details_url
+        timeline = self.owner._timeline_values(stored)
+        scraper = self.scraper
+        parsed = parse_hamburg_subproject(details_url)
+        if parsed is None:
+            raise ValueError(f"unsupported eVergabe subproject URL: {details_url}")
+        tenant, identifier = parsed
+
+        errors: list[str] = []
+        login_signal = False
+        page = None
+        try:
+            page = await scraper.fetch(details_url)
+        except RobotsDeniedError as exc:
+            errors.append(f"eVergabe details page blocked by robots.txt: {exc}")
+        except ScraperHTTPError as exc:
+            if exc.status_code in {401, 403}:
+                login_signal = True
+                errors.append("eVergabe subproject requires login")
+            else:
+                errors.append(f"eVergabe details page failed: HTTP {exc.status_code}")
+        except ScraperError as exc:
+            errors.append(f"eVergabe details page failed: {exc}")
+
+        payload: object | None = None
+        if page is not None:
+            if is_login_wall(
+                page.text,
+                status_code=page.status_code,
+                final_url=page.final_url,
+            ):
+                login_signal = True
+                errors.append("eVergabe subproject requires login")
+            else:
+                token = extract_antiforgery_token(page.text)
+                if token is None:
+                    errors.append("eVergabe public page exposed no anti-forgery token")
+                else:
+                    api_url = details_api_url(page.final_url, tenant, identifier)
+                    try:
+                        response = await scraper.fetch_response(
+                            api_url,
+                            headers={
+                                "__RequestVerificationToken": token,
+                                "Accept": "application/json",
+                            },
+                        )
+                    except RobotsDeniedError as exc:
+                        errors.append(f"eVergabe details API blocked by robots.txt: {exc}")
+                    except ScraperHTTPError as exc:
+                        if exc.status_code in {401, 403}:
+                            login_signal = True
+                            errors.append("eVergabe details API requires login")
+                        else:
+                            errors.append(f"eVergabe details API failed: HTTP {exc.status_code}")
+                    except ScraperError as exc:
+                        errors.append(f"eVergabe details API failed: {exc}")
+                    else:
+                        try:
+                            payload = response.json()
+                        except ValueError:
+                            errors.append("eVergabe details API returned invalid JSON")
+
+        attachments = (
+            collect_public_attachments(
+                payload,
+                page_url=details_url,
+                identifier=identifier,
+                reference=stored.tender.tender_number,
+            )
+            if payload is not None
+            else []
+        )
+        public = [item for item in attachments if not item.requires_nda]
+        skipped = len(attachments) - len(public)
+        if attachments and not public:
+            login_signal = True
+            errors.append("eVergabe attachments require NDA acceptance / login")
+
+        limit = self.owner.settings.scraper_max_attachments
+        if len(public) > limit:
+            skipped += len(public) - limit
+
+        fetched_rows: list[TenderDocument] = []
+        text_chunks: list[str] = []
+        for attachment in public[:limit]:
+            try:
+                if attachment.external:
+                    rows = await self._external_rows(scraper, attachment)
+                else:
+                    rows = await self._ingest(
+                        scraper,
+                        url=attachment.url,
+                        filename=attachment.filename,
+                        group=attachment.document_group,
+                    )
+            except _EvaLoginRequired:
+                login_signal = True
+                skipped += 1
+                errors.append(f"{attachment.filename}: requires login / NDA acceptance")
+                continue
+            except RobotsDeniedError:
+                skipped += 1
+                errors.append(f"{attachment.filename}: blocked by robots.txt")
+                continue
+            except ScraperHTTPError as exc:
+                skipped += 1
+                if exc.status_code in {401, 403}:
+                    login_signal = True
+                    errors.append(f"{attachment.filename}: requires login / NDA acceptance")
+                else:
+                    errors.append(f"{attachment.filename}: download failed: HTTP {exc.status_code}")
+                continue
+            except ScraperError as exc:
+                skipped += 1
+                errors.append(f"{attachment.filename}: {exc}")
+                continue
+            except Exception as exc:
+                skipped += 1
+                errors.append(f"{attachment.filename}: document ingestion failed: {exc}")
+                continue
+            for row in rows:
+                if row not in fetched_rows:
+                    fetched_rows.append(row)
+                if row.extracted_text:
+                    text_chunks.append(row.extracted_text)
+
+        timeline = timeline_from_documents(
+            timeline,
+            text_chunks,
+            publication_date=stored.tender.publication_date,
+        )
+        return await self.owner._persist_result(
+            stored.tender.id,
+            stored,
+            documents_url=documents_url,
+            timeline=timeline,
+            fetched_rows=fetched_rows,
+            skipped=skipped,
+            login_required=login_signal and not fetched_rows,
+            errors=errors,
+            actor=self.actor,
+        )
+
+    async def _ingest(
+        self,
+        scraper: BaseScraper,
+        *,
+        url: str,
+        filename: str,
+        group: DocumentGroup,
+    ) -> list[TenderDocument]:
+        artifact = await scraper.download_attachment(url, filename=filename)
+        return await self.owner.ingestor.ingest(
+            tender_id=self.stored.tender.id,
+            filename=artifact.filename,
+            data=artifact.content,
+            source=DocumentSource.PORTAL_AUTO,
+            document_group=group,
+            relative_path=None,
+        )
+
+    async def _external_rows(
+        self,
+        scraper: BaseScraper,
+        attachment: EvaAttachment,
+    ) -> list[TenderDocument]:
+        if Path(urlsplit(attachment.url).path).suffix.casefold() in SUPPORTED_SUFFIXES:
+            return await self._ingest(
+                scraper,
+                url=attachment.url,
+                filename=attachment.filename,
+                group=attachment.document_group,
+            )
+        page = await scraper.fetch(attachment.url)
+        if is_login_wall(
+            page.text,
+            status_code=page.status_code,
+            final_url=page.final_url,
+        ):
+            raise _EvaLoginRequired
+        content_type = page.content_type.split(";", 1)[0].strip().casefold()
+        mime_suffix = _EVA_MIME_SUFFIX.get(content_type)
+        if mime_suffix is not None:
+            filename = attachment.filename
+            if Path(filename).suffix.casefold() not in SUPPORTED_SUFFIXES:
+                filename = f"{filename}{mime_suffix}"
+            return await self.owner.ingestor.ingest(
+                tender_id=self.stored.tender.id,
+                filename=filename,
+                data=page.content,
+                source=DocumentSource.PORTAL_AUTO,
+                document_group=attachment.document_group,
+                relative_path=None,
+            )
+        rows: list[TenderDocument] = []
+        for candidate in extract_document_candidates(page.text, page.final_url)[:3]:
+            rows.extend(
+                await self._ingest(
+                    scraper,
+                    url=candidate.url,
+                    filename=candidate.filename,
+                    group=candidate.document_group,
+                )
+            )
+        return rows
 
 
 _COSINEX_PROJECT_RE = re.compile(
