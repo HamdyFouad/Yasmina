@@ -339,3 +339,16 @@ def test_billing_event_and_credit_note_shape() -> None:
     }
     assert "uq_credit_note_year_sequence" in {constraint.name for constraint in notes.constraints}
     assert sequences.c.year.primary_key is True
+
+
+def test_email_quote_and_draft_offer_shape() -> None:
+    messages = Base.metadata.tables["email_messages"]
+
+    assert messages.c.parsed_quote_json.nullable is True
+    assert messages.c.quote_parse_status.type.length == 32
+    assert messages.c.draft_offer_id.nullable is True
+    constraint_names = {constraint.name for constraint in messages.constraints}
+    assert "ck_email_messages_email_quote_parse_status_valid" in constraint_names
+    assert "uq_email_messages_draft_offer_id" in constraint_names
+    foreign_keys = {constraint.name: constraint for constraint in messages.constraints}
+    assert foreign_keys["fk_email_messages_draft_offer_id"].ondelete == "SET NULL"

@@ -1765,3 +1765,62 @@ zeros persist; it is not the default pass criterion.
   credentials. The migration test asserts the 0025 schema and the sync test
   exercises duplicate suppression, cursor advance, linking and notification
   counts against PostgreSQL.
+
+## Mailbox sync, attachment and draft-offer assumptions (2026-11)
+
+- **One account-wide message request.** Zoho's `/messages/view` accepts
+  `includesent=true` without a folder id and returns Inbox and Sent in one
+  newest-first stream. Yasmina uses that path so an existing connection does not
+  need the separate `ZohoMail.folders.READ` scope. Message content, attachment
+  info and attachment downloads still use the folder-scoped Zoho endpoints with
+  the `folderId` returned by the list. Messages without a folder id keep their
+  preview instead of failing sync.
+- **Defensive Zoho coercions.** `receivedTime`/`sentDateInGMT` may be integer or
+  string epoch milliseconds; both are converted to UTC. `hasAttachment`,
+  `status` and explicit unread flags are normalized from `0/1`, `true/false`,
+  `read/unread` and `Not Provided`. `ccAddress: "Not Provided"` and empty
+  `toAddress` values become empty recipient tuples. Display names are recovered
+  from `Name <email>` when no dedicated name field exists.
+- **Token refresh and error contract.** Access tokens refresh when they are
+  within the expiry window. A Zoho 401 on any mailbox call forces one refresh
+  and retries the call once; a second failure is wrapped as
+  `Mailbox sync failed: …`, persisted to `connected_email_accounts.last_error`
+  and returned by the API as a structured `502`. Per-message failures roll back
+  the database transaction and are logged without aborting the whole sync.
+- **Cursor and linking.** The cursor is the newest processed `received_at`.
+  Rows are deduplicated by `(account_id, provider_message_id)`; `threadId`,
+  in-reply subject/body and normalized supplier e-mail/domain match the same
+  deterministic linker used for sent RFQs.
+- **Attachment boundary.** Only `.pdf`, `.xlsx`, `.xls`, `.csv` and `.docx` are
+  downloaded. Files above `EMAIL_SYNC_ATTACHMENT_MAX_BYTES` are skipped, every
+  accepted byte is scanned with ClamAV before extraction, and infected or
+  scanner-error files are ignored (never parsed). Extracted text is bounded by
+  `EMAIL_SYNC_ATTACHMENT_TEXT_LIMIT`; attachment binaries are not persisted.
+- **Quote extraction.** HTML tables and pipe-delimited spreadsheet/CSV text are
+  parsed deterministically for position, description, quantity, unit, unit
+  price, total, MOQ and lead time. Metadata regexes extract quote reference,
+  payment terms and validity. The parser tolerates German/English decimal
+  formats. `quote_parse_status=extracted` requires at least one unit/total price;
+  otherwise it is `no_quote_found` and no draft is created. DeepSeek enrichment
+  is optional, only runs when `DEEPSEEK_API_KEY` is configured and deterministic
+  fields are missing, and never overrides deterministic prices.
+- **Draft offers.** One deterministic `DRAFT-<message-id>` customer offer is
+  created per extracted inbound message linked to a tender. Supplier unit prices
+  become zero-margin customer prices for review. Quantities use the extracted
+  value, then the matching tender item, then `1` with an explicit review warning
+  in the offer notes. Validity uses the extracted date or the configured offer
+  validity window. The message stores `draft_offer_id` (unique), and an
+  `OFFER_DRAFT_CREATED_FROM_EMAIL` audit entry records the source message,
+  supplier, tender, line count, total and confidence.
+- **Manual re-parse.** `POST /email-accounts/messages/{id}/reparse` re-fetches
+  content/attachments when possible, falls back to stored text, updates the
+  parsed JSON/status and reuses or creates the same draft offer. It never creates
+  a second offer for the same message.
+- **Freshness and UI.** Opening `/email-accounts` or a tender e-mail thread as
+  admin/sales checks `/email-accounts/sync-status`; active accounts whose
+  `last_synced_at` is absent or older than two minutes are synced once, with a
+  per-account two-minute `sessionStorage` throttle. Manual **Sync Now** and the
+  manual re-parse action remain available. Quote cards show confidence, total,
+  lead time, MOQ, payment terms, validity and evidence, and link to the draft
+  offer in `/offers?offer=<id>`.
+

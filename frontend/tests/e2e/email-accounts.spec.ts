@@ -43,6 +43,11 @@ const message = {
   received_at: '2026-11-28T10:15:00Z',
   is_unread: true,
   has_attachments: false,
+  parsed_quote: null,
+  quote_parse_status: null,
+  draft_offer_id: null,
+  draft_offer_number: null,
+  draft_offer_status: null,
   matched_supplier_id: '77777777-7777-4777-8777-777777777777',
   matched_supplier_name: 'Supplier GmbH',
   matched_tender_id: TENDER_ID,
@@ -79,6 +84,12 @@ test('connects Zoho, shows synced replies and sends an inline reply', async ({ p
         scopes: ['ZohoMail.accounts.READ', 'ZohoMail.messages.ALL'],
         region_domain: 'eu',
       },
+    })
+  })
+  await page.route('**/api/v1/email-accounts/sync-status', async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: { sync_due_after_seconds: 120, accounts: [] },
     })
   })
   await page.route('**/api/v1/email-accounts/messages?*', async (route) => {

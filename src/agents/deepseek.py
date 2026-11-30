@@ -11,10 +11,12 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.config import Settings
+from src.models.email_quotes import ExtractedSupplierQuote
 
 __all__ = [
     "DeepSeekClient",
     "DeepSeekUnavailable",
+    "ExtractedSupplierQuote",
     "QualificationAssessment",
     "QualificationFinding",
     "RawItemSpecs",
@@ -113,6 +115,19 @@ Rules:
   7-8 good fit, 9-10 excellent fit.
 - A hard blocker must also be reflected as verdict=SKIP and fit_score <= 4."""
 
+_QUOTE_PROMPT = """You extract supplier quotations from German or English
+supplier e-mails and attachments for a B2B trading company.
+
+Rules:
+- Return only values explicitly present in the supplied text/tables.
+- Unit prices and totals are net EUR unless the source explicitly says otherwise.
+- Keep quantities and prices as decimal strings with a dot decimal separator.
+- Capture each table/position row as a line item. Preserve the source position
+  number when present.
+- Extract MOQ, lead time, payment terms and quotation validity when stated.
+- Set confidence between 0 and 1 based on how completely the quote was parsed.
+- Add short verbatim source evidence snippets. Never invent values or arithmetic."""
+
 
 class DeepSeekClient:
     """Thin structured-output wrapper around DeepSeek-Chat."""
@@ -149,6 +164,7 @@ class DeepSeekClient:
         self._structured = chat.with_structured_output(RawItemSpecs)
         self._triage_structured = chat.with_structured_output(TenderTriage)
         self._qualification_structured = chat.with_structured_output(QualificationAssessment)
+        self._quote_structured = chat.with_structured_output(ExtractedSupplierQuote)
 
     @classmethod
     def from_settings(
@@ -222,6 +238,26 @@ class DeepSeekClient:
         if isinstance(result, dict):
             return QualificationAssessment.model_validate(result)
         return QualificationAssessment.model_validate(result.model_dump())
+
+    def extract_supplier_quote(
+        self,
+        *,
+        content: str,
+        context: str,
+    ) -> ExtractedSupplierQuote:
+        """Extract a structured supplier quotation without inventing values."""
+
+        result = self._quote_structured.invoke(
+            [
+                ("system", _QUOTE_PROMPT),
+                ("human", f"CONTEXT:\n{context}\n\nSUPPLIER QUOTE CONTENT:\n{content}"),
+            ]
+        )
+        if isinstance(result, ExtractedSupplierQuote):
+            return result
+        if isinstance(result, dict):
+            return ExtractedSupplierQuote.model_validate(result)
+        return ExtractedSupplierQuote.model_validate(result.model_dump())
 
     def summarize(self, text: str, *, max_words: int = 120) -> str:
         """Summarize tender text without changing any business data."""

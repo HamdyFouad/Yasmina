@@ -2132,6 +2132,13 @@ class EmailMessage(Base):
     has_attachments: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
+    parsed_quote_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    quote_parse_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    draft_offer_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("customer_offers.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     matched_supplier_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
         ForeignKey("suppliers.id", ondelete="SET NULL"),
@@ -2157,6 +2164,14 @@ class EmailMessage(Base):
         CheckConstraint(
             "direction IN ('inbound', 'outbound')",
             name="email_direction_valid",
+        ),
+        CheckConstraint(
+            "quote_parse_status IS NULL OR quote_parse_status IN ('extracted', 'no_quote_found')",
+            name="email_quote_parse_status_valid",
+        ),
+        UniqueConstraint(
+            "draft_offer_id",
+            name="uq_email_messages_draft_offer_id",
         ),
         Index("ix_email_messages_account_received", "account_id", "received_at"),
         Index(

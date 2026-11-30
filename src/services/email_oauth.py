@@ -17,6 +17,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from email.utils import parseaddr
 from typing import Any, Protocol
 from urllib.parse import urlencode
 
@@ -33,6 +34,7 @@ __all__ = [
     "OAuthToken",
     "RedisOAuthStateStore",
     "ZohoAccount",
+    "ZohoAttachment",
     "ZohoFolder",
     "ZohoMailClient",
     "ZohoMailError",
@@ -65,9 +67,16 @@ class ZohoOAuthError(RuntimeError):
 class ZohoMailError(RuntimeError):
     """Raised when the Zoho Mail REST API returns an error."""
 
-    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        error_code: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.error_code = error_code
 
 
 class EmailTokenCipher:
@@ -223,6 +232,14 @@ class ZohoFolder:
 
 
 @dataclass(frozen=True, slots=True)
+class ZohoAttachment:
+    attachment_id: str
+    name: str
+    size: int | None = None
+    inline: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class ZohoMessageSummary:
     message_id: str
     thread_id: str | None
@@ -260,11 +277,36 @@ def _as_datetime(value: Any) -> datetime:
             seconds /= 1000.0
         return datetime.fromtimestamp(seconds, tz=UTC)
     if isinstance(value, str) and value.strip():
+        raw = value.strip()
         try:
-            return datetime.fromisoformat(value.strip().replace("Z", "+00:00")).astimezone(UTC)
+            numeric = float(raw)
+        except ValueError:
+            pass
+        else:
+            if numeric > 10_000_000_000:
+                numeric /= 1000.0
+            return datetime.fromtimestamp(numeric, tz=UTC)
+        try:
+            return datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone(UTC)
         except ValueError:
             pass
     return datetime.now(UTC)
+
+
+def _as_bool(value: Any, *, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        normalized = value.strip().casefold()
+        if normalized in {"1", "true", "yes", "y", "unread"}:
+            return True
+        if normalized in {"0", "false", "no", "n", "read", "not provided", ""}:
+            return False
+    return default
 
 
 def _first(mapping: dict[str, Any], *keys: str) -> Any:
@@ -279,9 +321,7 @@ def _address_list(value: Any) -> tuple[str, ...]:
         return ()
     if isinstance(value, str):
         matches = re.findall(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", value, re.IGNORECASE)
-        if matches:
-            return tuple(dict.fromkeys(matches))
-        return tuple(part.strip() for part in value.replace(";", ",").split(",") if part.strip())
+        return tuple(dict.fromkeys(matches))
     if isinstance(value, list):
         result: list[str] = []
         for item in value:
@@ -293,6 +333,43 @@ def _address_list(value: Any) -> tuple[str, ...]:
                     result.append(str(address))
         return tuple(dict.fromkeys(result))
     return ()
+
+
+def _display_name(value: Any) -> str | None:
+    if not isinstance(value, str) or "@" not in value:
+        return None
+    name, _address = parseaddr(value)
+    return name.strip() or None
+
+
+def _response_error(response: httpx.Response) -> ZohoMailError:
+    error_code: str | None = None
+    description: str | None = None
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+    if isinstance(payload, list):
+        for item in payload:
+            if isinstance(item, dict):
+                error_code = str(item.get("errorCode") or "") or error_code
+                description = str(item.get("msg") or item.get("message") or "") or description
+    elif isinstance(payload, dict):
+        status = payload.get("status")
+        if isinstance(status, dict):
+            description = str(status.get("description") or "") or description
+        data = payload.get("data")
+        if isinstance(data, dict):
+            error_code = str(data.get("errorCode") or "") or error_code
+            description = str(data.get("moreInfo") or data.get("message") or "") or description
+        error_code = str(payload.get("errorCode") or "") or error_code
+        description = str(payload.get("message") or "") or description
+    message = f"Zoho Mail API returned {response.status_code}"
+    if error_code:
+        message += f" ({error_code})"
+    if description:
+        message += f": {description[:300]}"
+    return ZohoMailError(message, status_code=response.status_code, error_code=error_code or None)
 
 
 class ZohoOAuthClient:
@@ -442,16 +519,39 @@ class ZohoMailClient:
         except httpx.HTTPError as exc:
             raise ZohoMailError(f"Zoho Mail API unavailable: {exc}") from exc
         if not 200 <= response.status_code < 300:
-            raise ZohoMailError(
-                f"Zoho Mail API returned {response.status_code}",
-                status_code=response.status_code,
-            )
+            raise _response_error(response)
         if not response.content:
             return {}
         try:
             return response.json()
         except ValueError as exc:
             raise ZohoMailError("Zoho Mail API returned invalid JSON") from exc
+
+    async def _request_bytes(
+        self,
+        method: str,
+        path: str,
+        access_token: str,
+        *,
+        params: dict[str, Any] | None = None,
+    ) -> bytes:
+        headers = {
+            "Authorization": f"Zoho-oauthtoken {access_token}",
+            "Accept": "application/octet-stream",
+        }
+        try:
+            response = await self._client.request(
+                method,
+                self._url(path),
+                headers=headers,
+                params=params,
+                follow_redirects=True,
+            )
+        except httpx.HTTPError as exc:
+            raise ZohoMailError(f"Zoho Mail API unavailable: {exc}") from exc
+        if not 200 <= response.status_code < 300:
+            raise _response_error(response)
+        return response.content
 
     @staticmethod
     def _data(payload: Any) -> Any:
@@ -514,10 +614,19 @@ class ZohoMailClient:
         folder_id: str | None = None,
         limit: int = 50,
         start: int = 1,
+        include_sent: bool = True,
+        include_to: bool = True,
+        include_archive: bool = False,
     ) -> list[ZohoMessageSummary]:
         params: dict[str, Any] = {"limit": limit, "start": start}
         if folder_id:
             params["folderId"] = folder_id
+        if include_sent:
+            params["includesent"] = "true"
+        if include_to:
+            params["includeto"] = "true"
+        if include_archive:
+            params["includearchive"] = "true"
         payload = self._data(
             await self._request(
                 "GET",
@@ -536,6 +645,15 @@ class ZohoMailClient:
                 continue
             raw_from = str(_first(item, "fromAddress", "from_address", "fromEmail", "from") or "")
             parsed_from = _address_list(raw_from)
+            is_unread_raw = _first(item, "isUnread", "is_unread", "unread")
+            if is_unread_raw is None:
+                is_unread = str(_first(item, "status", "read") or "").strip().casefold() in {
+                    "0",
+                    "unread",
+                    "false",
+                }
+            else:
+                is_unread = _as_bool(is_unread_raw)
             result.append(
                 ZohoMessageSummary(
                     message_id=str(message_id),
@@ -551,22 +669,28 @@ class ZohoMailClient:
                     ),
                     from_email=parsed_from[0] if parsed_from else raw_from,
                     from_name=(
-                        str(_first(item, "fromName", "from_name", "senderName"))
-                        if _first(item, "fromName", "from_name", "senderName")
-                        else None
+                        str(_first(item, "fromName", "from_name", "senderName", "sender"))
+                        if _first(item, "fromName", "from_name", "senderName", "sender") is not None
+                        else _display_name(raw_from)
                     ),
                     to_emails=_address_list(_first(item, "toAddress", "to_address", "to", "toEmails")),
                     cc_emails=_address_list(_first(item, "ccAddress", "cc_address", "cc", "ccEmails")),
                     subject=str(_first(item, "subject", "messageSubject") or ""),
                     summary=str(_first(item, "summary", "snippet", "preview") or ""),
                     received_at=_as_datetime(
-                        _first(item, "receivedTime", "received_time", "receivedAt", "date")
+                        _first(
+                            item,
+                            "receivedTime",
+                            "received_time",
+                            "receivedAt",
+                            "sentDateInGMT",
+                            "date",
+                        )
                     ),
-                    is_unread=bool(
-                        _first(item, "isUnread", "is_unread", "unread")
-                        or str(_first(item, "status", "read") or "").casefold() in {"unread", "false"}
+                    is_unread=is_unread,
+                    has_attachments=_as_bool(
+                        _first(item, "hasAttachment", "has_attachments", "hasAttachments")
                     ),
-                    has_attachments=bool(_first(item, "hasAttachment", "has_attachments", "hasAttachments")),
                 )
             )
         return result
@@ -576,11 +700,18 @@ class ZohoMailClient:
         access_token: str,
         account_id: str,
         message_id: str,
+        *,
+        folder_id: str | None = None,
     ) -> ZohoMessageContent:
+        path = (
+            f"accounts/{account_id}/folders/{folder_id}/messages/{message_id}/content"
+            if folder_id
+            else f"accounts/{account_id}/messages/{message_id}/content"
+        )
         payload = self._data(
             await self._request(
                 "GET",
-                f"accounts/{account_id}/messages/{message_id}/content",
+                path,
                 access_token,
                 params={"includeBlockContent": "true"},
             )
@@ -603,6 +734,63 @@ class ZohoMailClient:
                 if _first(item, "subject", "messageSubject")
                 else None
             ),
+        )
+
+    async def attachment_info(
+        self,
+        access_token: str,
+        account_id: str,
+        folder_id: str,
+        message_id: str,
+        *,
+        include_inline: bool = False,
+    ) -> list[ZohoAttachment]:
+        payload = self._data(
+            await self._request(
+                "GET",
+                f"accounts/{account_id}/folders/{folder_id}/messages/{message_id}/attachmentinfo",
+                access_token,
+                params={"includeInline": "true" if include_inline else "false"},
+            )
+        )
+        data = payload if isinstance(payload, dict) else {}
+        rows = data.get("attachments")
+        if not isinstance(rows, list):
+            return []
+        result: list[ZohoAttachment] = []
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            attachment_id = _first(item, "attachmentId", "attachment_id", "id")
+            name = _first(item, "attachmentName", "attachment_name", "name")
+            if attachment_id is None or name is None:
+                continue
+            size_raw = _first(item, "attachmentSize", "attachment_size", "size")
+            try:
+                size = int(size_raw) if size_raw is not None else None
+            except (TypeError, ValueError):
+                size = None
+            result.append(
+                ZohoAttachment(
+                    attachment_id=str(attachment_id),
+                    name=str(name),
+                    size=size,
+                )
+            )
+        return result
+
+    async def download_attachment(
+        self,
+        access_token: str,
+        account_id: str,
+        folder_id: str,
+        message_id: str,
+        attachment_id: str,
+    ) -> bytes:
+        return await self._request_bytes(
+            "GET",
+            f"accounts/{account_id}/folders/{folder_id}/messages/{message_id}/attachments/{attachment_id}",
+            access_token,
         )
 
     async def send(

@@ -225,16 +225,37 @@ the public health surface.
   address, then domain) and by tender number/thread in the subject or body;
   every match stores `supplier_id`, `tender_id` or both without AI.
 - `python -m src.worker email-sync [--account-id ID] [--json]` and the daily
-  scheduler sync Inbox and Sent through the Zoho REST API, page at most
+  scheduler sync Inbox and Sent through one account-wide
+  `messages/view?includesent=true` call, page at most
   `EMAIL_SYNC_PAGE_SIZE` messages up to `EMAIL_SYNC_MAX_MESSAGES`, deduplicate
   by provider message id and advance the cursor to the newest `received_at`.
-  The sync worker writes `EMAIL_SYNCED`; unread inbound supplier replies linked
-  to tenders raise the live `supplier-replies` notification count.
+  Zoho epoch-millisecond strings, string booleans, missing folder ids and empty
+  recipient fields are normalized defensively; message content and attachments
+  use the folder-scoped endpoint. A 401 triggers one token refresh and retry;
+  any remaining Zoho error persists `last_error` and returns a structured 502
+  instead of an unhandled 500.
+- Attachment syncing fetches `.pdf`, `.xlsx`, `.xls`, `.csv` and `.docx` from
+  Zoho, rejects oversized files, scans every byte with ClamAV and extracts
+  bounded text/tables. The deterministic supplier-quote parser combines the
+  e-mail body and attachment text, extracts line items, net EUR unit/total
+  prices, lead time, MOQ, payment terms, validity and confidence/evidence, and
+  optionally enriches missing fields through DeepSeek structured output when
+  `DEEPSEEK_API_KEY` is configured. Results are stored in
+  `email_messages.parsed_quote_json`/`quote_parse_status`.
+- Every extracted inbound quote linked to a tender creates one `DRAFT` customer
+  offer (zero-margin, review required) with a deterministic
+  `DRAFT-<message>` number, source notes and an
+  `OFFER_DRAFT_CREATED_FROM_EMAIL` audit event. Re-sync and manual re-parse
+  reuse the same offer; messages without quantities use tender quantities where
+  possible and otherwise set quantity 1 with a review warning.
 - The `/email-accounts` admin page has no password fields. It shows a setup
   guide when OAuth client settings are missing, account cards with status,
-  default-sender and sync controls, message filters and a reply drawer; the
-  tender workspace renders its linked e-mail thread. All dialogs are native
-  `<dialog>` elements with labelled controls and focus restoration.
+  default-sender and sync controls, throttled auto-sync on open when
+  `last_synced_at` is older than two minutes, message filters, extracted-quote
+  summary cards, draft-offer deep links, re-parse actions and a reply drawer;
+  the tender workspace renders its linked e-mail thread and quote/draft cards.
+  All dialogs are native `<dialog>` elements with labelled controls and focus
+  restoration.
 
 **Authoritative code:** `src/api/security.py`, `src/api/deps.py`,
 `src/api/schemas.py`, `src/api/routes/*.py`, `src/repositories/procurement_repository.py`,
@@ -244,7 +265,8 @@ the public health surface.
 `src/services/tender_qualification.py`, `src/services/tender_documents.py`,
 `src/repositories/tender_qualification_repository.py`,
 `src/repositories/email_repository.py`, `src/services/email_oauth.py`,
-`src/services/email_accounts.py`, `src/workers/email_sync.py`,
+`src/services/email_accounts.py`, `src/services/email_quote_parser.py`,
+`src/services/email_quote_drafts.py`, `src/workers/email_sync.py`,
 `src/api/routes/email_accounts.py`,
 `frontend/src/lib/api-client.ts`,
 `frontend/src/lib/ops-api.ts`, `frontend/src/lib/procurement-api.ts`,
@@ -332,7 +354,11 @@ quarantine state, retention jobs and object/artifact ownership.
   sender/recipient JSONB, preview/body, received/sent timestamps, read and reply
   flags and optional supplier/tender links. `(account_id, provider_message_id)`
   is unique for idempotent sync; direction is a 32-character enum and indexes
-  cover account/date, tender/date and supplier replies.
+  cover account/date, tender/date and supplier replies. Migration `0026` adds
+  `parsed_quote_json`, `quote_parse_status`
+  (`extracted|no_quote_found|null`) and a unique nullable
+  `draft_offer_id` FK to `customer_offers` (`SET NULL`), guaranteeing one draft
+  offer per source message.
 - OAuth `state` is an HMAC-SHA256-signed nonce with a 600-second TTL and
   one-time consumption. Production requires a dedicated
   `EMAIL_TOKEN_ENCRYPTION_KEY`; local development derives a key from

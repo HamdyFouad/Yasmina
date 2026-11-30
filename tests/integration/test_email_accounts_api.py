@@ -22,7 +22,7 @@ from src.repositories.email_repository import (
     ConnectedEmailAccountView,
     EmailMessageView,
 )
-from src.services.email_accounts import EmailSyncResult
+from src.services.email_accounts import EmailAccountServiceError, EmailSyncResult
 from src.services.email_oauth import (
     InMemoryOAuthStateStore,
     build_state_nonce,
@@ -84,6 +84,26 @@ MESSAGE = EmailMessageView(
     received_at=NOW,
     is_unread=True,
     has_attachments=False,
+    parsed_quote_json={
+        "line_items": [
+            {
+                "position_number": "1",
+                "description": "Toilettenpapier",
+                "quantity": "10",
+                "unit": "Karton",
+                "unit_price_net": "25.60",
+                "total_net": "256.00",
+                "source": "email_html",
+            }
+        ],
+        "total_amount_net": "256.00",
+        "confidence": 0.9,
+        "source_evidence": ["email_html: row"],
+    },
+    quote_parse_status="extracted",
+    draft_offer_id=uuid4(),
+    draft_offer_number="DRAFT-ABC123",
+    draft_offer_status="DRAFT",
     matched_supplier_id=uuid4(),
     matched_supplier_name="Supplier GmbH",
     matched_tender_id=uuid4(),
@@ -123,6 +143,7 @@ class FakeService:
         self.synced: list[object] = []
         self.sent: list[dict[str, object]] = []
         self.disconnected: list[object] = []
+        self.reparsed: list[tuple[object, str]] = []
 
     async def connect_code(self, code: str, *, actor: str, region_domain: str):
         self.connected.append((code, actor, region_domain))
@@ -143,9 +164,18 @@ class FakeService:
         self.sent.append({"account_id": account_id, **kwargs})
         return MESSAGE
 
+    async def reparse_message(self, message_id, *, actor: str):
+        self.reparsed.append((message_id, actor))
+        return MESSAGE, True, True
+
     async def disconnect(self, account_id, *, actor: str):
         self.disconnected.append((account_id, actor))
         return ACCOUNT
+
+
+class FailingSyncService(FakeService):
+    async def sync_account(self, account_id, *, actor: str):
+        raise EmailAccountServiceError("Mailbox sync failed: Zoho Mail API returned 403 (FORBIDDEN)")
 
 
 def make_client() -> tuple[TestClient, FakeMessageRepository, FakeService, Settings, InMemoryOAuthStateStore]:
@@ -274,6 +304,9 @@ def test_sync_send_messages_and_disconnect() -> None:
     assert synced.json()["stored"] == 1
     assert listed.status_code == 200
     assert listed.json()["messages"][0]["matched_tender_number"] == "TENDER-1"
+    assert listed.json()["messages"][0]["quote_parse_status"] == "extracted"
+    assert listed.json()["messages"][0]["draft_offer_number"] == "DRAFT-ABC123"
+    assert listed.json()["messages"][0]["parsed_quote"]["line_items"][0]["unit_price_net"] == "25.60"
     assert messages.filters["direction"] is EmailDirection.INBOUND
     assert messages.filters["supplier_replies"] is True
     assert sent.status_code == 200
@@ -281,3 +314,35 @@ def test_sync_send_messages_and_disconnect() -> None:
     assert service.sent[0]["to_emails"] == ("supplier@example.de",)
     assert disconnected.status_code == 200
     assert disconnected.json()["status"] == "disconnected"
+
+
+def test_sync_status_and_manual_reparse_for_sales() -> None:
+    client, _, service, settings, _ = make_client()
+    headers = auth(settings, Role.SALES)
+    with client:
+        status = client.get("/api/v1/email-accounts/sync-status", headers=headers)
+        reparsed = client.post(
+            f"/api/v1/email-accounts/messages/{MESSAGE.id}/reparse",
+            headers=headers,
+        )
+    assert status.status_code == 200, status.text
+    assert status.json()["sync_due_after_seconds"] == 120
+    assert status.json()["accounts"][0]["email_address"] == "sales@oneeuro.net"
+    assert reparsed.status_code == 200, reparsed.text
+    assert reparsed.json()["status"] == "extracted"
+    assert reparsed.json()["draft_offer_created"] is True
+    assert reparsed.json()["message"]["draft_offer_id"] == str(MESSAGE.draft_offer_id)
+    assert service.reparsed == [(MESSAGE.id, "admin-user")]
+
+
+def test_sync_failure_returns_structured_502_detail() -> None:
+    client, _, _, settings, _ = make_client()
+    client.app.dependency_overrides[get_email_account_service] = lambda: FailingSyncService()
+    with client:
+        response = client.post(
+            f"/api/v1/email-accounts/{ACCOUNT_ID}/sync",
+            headers=auth(settings),
+        )
+    assert response.status_code == 502, response.text
+    assert "Mailbox sync failed" in response.json()["detail"]
+    assert "Zoho Mail API returned 403" in response.json()["detail"]

@@ -427,6 +427,7 @@ def get_email_account_service(
     oauth: ZohoOAuthClient = Depends(get_zoho_oauth_client),
     mail: ZohoMailClient = Depends(get_zoho_mail_client),
     audit: AuditService = Depends(get_audit_service),
+    scanner: ClamAVScanner = Depends(get_clamav_scanner),
 ) -> EmailAccountService:
     return EmailAccountService(
         session,
@@ -435,4 +436,5 @@ def get_email_account_service(
         mail=mail,
         cipher=EmailTokenCipher.from_settings(settings),
         audit=audit,
+        scanner=scanner,
     )

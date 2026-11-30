@@ -69,7 +69,9 @@ in the Procurement workspace; `tests/e2e/reporting.spec.ts` checks the
 notification panel, Reporting sections, audit filtering/detail and both export
 downloads; `email-accounts.spec.ts` covers the unconfigured OAuth setup guide,
 connected account cards, message filters and the native reply dialog against a
-mocked email API. The golden path selects a saved customer to prefill the e-invoice. It also verifies that a sales user and an approver have no
+mocked email API; `email-quote-draft.spec.ts` verifies stale-account auto-sync,
+the extracted-quote summary, the re-parse action and the deep link to the
+auto-created draft offer in Offers. The golden path selects a saved customer to prefill the e-invoice. It also verifies that a sales user and an approver have no
 nav link and are redirected away from `/ops/workers`. The
 mock relay (`mock-n8n-server.mjs`) verifies the outbound HMAC and returns a
 signed supplier-quote callback; the deployable production equivalent is
@@ -97,7 +99,7 @@ Reports and traces land in `playwright-report/` and `test-results/`.
 | `/procurement` | Sales/admin procurement workspace: container-query KPI grid, accepted-quote → draft PO dialog, PO lifecycle actions (send/confirm/deliver/cancel), delivery progress, supplier-invoice recording with PO-prefilled line quantities/prices, deterministic matching and re-match, an exception queue for total/delivery/quantity/price deviations, and quoted vs actual invoice margin with variance and coverage. Read-only for approvers/viewers. |
 | `/reporting` | Commercial reporting: KPI cards, pipeline bars, accessible win/loss donut, tender conversion cards, quoted margin by customer/supplier/tender and paid-vs-overdue invoice aging. Uses a container-query metric grid. Sales users see their own data. |
 | `/audit` | Admin-only GoBD audit viewer: event-type/actor/entity/payload/date filters, hash-chain columns, event-detail dialog, and streaming CSV/XLSX export downloads. |
-| `/email-accounts` | Admin-only Zoho Mail integration: OAuth setup guide when `ZOHO_OAUTH_CLIENT_ID`/`SECRET` are missing, **Connect Zoho Mail** consent redirect, account cards (address, status, default sender, scopes, sync cursor, message count) with sync/default-sender/disconnect actions, account/direction/supplier-reply/linked filters, a responsive message list and a native reply dialog. There are no password fields; tokens never reach the browser. |
+| `/email-accounts` | Admin-only Zoho Mail integration: OAuth setup guide when `ZOHO_OAUTH_CLIENT_ID`/`SECRET` are missing, **Connect Zoho Mail** consent redirect, account cards (address, status, attached quote count, default sender, scopes, sync cursor, message count) with sync/default-sender/disconnect actions, automatic throttled sync when a mailbox is older than two minutes, account/direction/supplier-reply/linked filters, a responsive message list, extracted supplier-quote cards (confidence, totals, lead time, MOQ, payment terms, validity, evidence), draft-offer deep links, a manual **Re-parse & Create Draft Offer** action and a native reply dialog. There are no password fields; tokens never reach the browser. |
 | Header notification center | Bell popover with live counts/links for procurement exceptions, ClamAV quarantines, dead-letter/outbox failures, overdue invoices and unread supplier e-mail replies linked to tenders. Available to admin/approver/viewer. |
 | `/ops/outbox` | Operations console for quotation_sync_jobs: status filter, attempts/retry budget, next attempt, last ERPNext error, a Retry action for failed jobs (admin/approver) and a link to the linked offer. |
 | `/ops/workers` | Admin-only Workers & Ingestion console: queue-health KPIs, durable worker-command lifecycle with cancel-run, server-paginated/filterable worker-run history with a JSON detail drawer, server-paginated ingestion queue, malware-quarantine and dead-letter tables, manual scrape/ingestion/release-lock dialogs, a read-only portal Probe dialog (portal, 1–5 pages, HTML position counts, warnings/errors, zero-result diagnostics) and Retry/Discard confirmations with cancel-first focus and audit events. |
@@ -159,8 +161,9 @@ Reports and traces land in `playwright-report/` and `test-results/`.
 - `GET /audit/event-types`, `GET /audit/logs`,
   `GET /audit/logs/export?format=csv|xlsx`
 - `GET /email-accounts`, `POST /email-accounts/zoho/authorize`,
-  `GET /email-accounts/zoho/callback`,
+  `GET /email-accounts/zoho/callback`, `GET /email-accounts/sync-status`,
   `GET /email-accounts/messages` (account_id/tender_id/direction/supplier_replies/linked),
+  `POST /email-accounts/messages/{id}/reparse`,
   `POST /email-accounts/{id}/sync`, `POST /email-accounts/{id}/send`,
   `DELETE /email-accounts/{id}`
 - `POST /integrations/rfq/dispatch` with an `Idempotency-Key`
@@ -240,8 +243,12 @@ Reports and traces land in `playwright-report/` and `test-results/`.
 - [x] Admin credit-note dialog with amount/reason validation, cancel-first focus and in-place status refresh
 - [x] GoBD hash-chain event timeline with verified/broken chain state and per-event hashes
 - [x] Admin `/email-accounts` Zoho OAuth page (setup guide, account cards, sync/default sender/disconnect, message filters, reply drawer) with no password fields
+- [x] Throttled auto-sync on `/email-accounts` and tender e-mail threads when a mailbox is stale
+- [x] Extracted supplier-quote cards with confidence, commercial terms, evidence and manual re-parse
+- [x] One-click review of the auto-created draft offer in Offers
 - [x] Linked tender e-mail thread panel and unread supplier-reply notification count
 - [x] Playwright email-accounts coverage against a mocked API
+- [x] Playwright quote extraction → draft-offer navigation coverage
 
 ## Production edge
 

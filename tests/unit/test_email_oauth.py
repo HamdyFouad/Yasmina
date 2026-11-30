@@ -16,6 +16,7 @@ from src.services.email_oauth import (
     InMemoryOAuthStateStore,
     RedisOAuthStateStore,
     ZohoMailClient,
+    ZohoMailError,
     ZohoOAuthClient,
     build_state_nonce,
     verify_oauth_state,
@@ -178,22 +179,41 @@ async def test_zoho_mail_client_parses_accounts_messages_and_send_reply() -> Non
                         {
                             "messageId": "m-1",
                             "threadId": "t-1",
+                            "folderId": "inbox",
                             "fromAddress": "Supplier Name <supplier@example.de>",
                             "toAddress": "sales@oneeuro.net",
+                            "ccAddress": "Not Provided",
                             "subject": "RFQ TENDER-1",
                             "summary": "Our offer",
-                            "receivedTime": 1760000000000,
+                            "receivedTime": "1760000000000",
                             "status": "unread",
-                            "hasAttachment": True,
+                            "hasAttachment": "0",
                         }
                     ]
                 },
             )
-        if path == "/api/accounts/42/messages/m-1/content":
+        if path == "/api/accounts/42/folders/inbox/messages/m-1/content":
             return httpx.Response(
                 200,
                 json={"data": {"content": "<p>Hello <b>offer</b></p>", "subject": "RFQ TENDER-1"}},
             )
+        if path == "/api/accounts/42/folders/inbox/messages/m-1/attachmentinfo":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "attachments": [
+                            {
+                                "attachmentId": "a-1",
+                                "attachmentName": "quote.pdf",
+                                "attachmentSize": 12,
+                            }
+                        ]
+                    }
+                },
+            )
+        if path == "/api/accounts/42/folders/inbox/messages/m-1/attachments/a-1":
+            return httpx.Response(200, content=b"%PDF-1.4 test")
         if request.method == "POST":
             sent.append(json.loads(request.content))
             return httpx.Response(200, json={"data": {"messageId": "sent-1"}})
@@ -211,11 +231,21 @@ async def test_zoho_mail_client_parses_accounts_messages_and_send_reply() -> Non
         messages = await mail.messages("access-1", "42", folder_id="inbox")
         assert messages[0].message_id == "m-1"
         assert messages[0].to_emails == ("sales@oneeuro.net",)
+        assert messages[0].cc_emails == ()
         assert messages[0].from_email == "supplier@example.de"
+        assert messages[0].from_name == "Supplier Name"
+        assert messages[0].received_at == datetime(2025, 10, 9, 8, 53, 20, tzinfo=UTC)
         assert messages[0].is_unread is True
+        assert messages[0].has_attachments is False
 
-        content = await mail.message_content("access-1", "42", "m-1")
+        content = await mail.message_content("access-1", "42", "m-1", folder_id="inbox")
         assert content.html == "<p>Hello <b>offer</b></p>"
+
+        attachments = await mail.attachment_info("access-1", "42", "inbox", "m-1")
+        assert [(item.attachment_id, item.name, item.size) for item in attachments] == [
+            ("a-1", "quote.pdf", 12)
+        ]
+        assert await mail.download_attachment("access-1", "42", "inbox", "m-1", "a-1") == (b"%PDF-1.4 test")
 
         await mail.send(
             "access-1",
@@ -238,3 +268,23 @@ async def test_zoho_mail_client_parses_accounts_messages_and_send_reply() -> Non
             content="<p>Reply</p>",
         )
         assert sent[-1]["action"] == "reply"
+
+
+@pytest.mark.asyncio
+async def test_zoho_mail_error_includes_api_error_code() -> None:
+    config = settings()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            401,
+            json=[2, {"msg": "Error while processing!", "errorCode": "INVALID_OAUTHSCOPE"}],
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        mail = ZohoMailClient(config, client=client)
+        with pytest.raises(ZohoMailError) as raised:
+            await mail.messages("access-1", "42")
+
+    assert raised.value.status_code == 401
+    assert raised.value.error_code == "INVALID_OAUTHSCOPE"
+    assert "INVALID_OAUTHSCOPE" in str(raised.value)

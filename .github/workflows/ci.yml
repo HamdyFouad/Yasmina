@@ -104,6 +104,9 @@ jobs:
           grep -q "ALTER TABLE tender_documents ADD COLUMN document_group" migration.sql
           grep -q "CREATE TABLE connected_email_accounts" migration.sql
           grep -q "CREATE TABLE email_messages" migration.sql
+          grep -q "ALTER TABLE email_messages ADD COLUMN parsed_quote_json" migration.sql
+          grep -q "ALTER TABLE email_messages ADD COLUMN quote_parse_status" migration.sql
+          grep -q "ALTER TABLE email_messages ADD COLUMN draft_offer_id" migration.sql
           grep -q "INSERT INTO alembic_version" migration.sql
 
       - name: Ensure .env is not tracked

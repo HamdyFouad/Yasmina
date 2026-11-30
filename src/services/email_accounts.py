@@ -6,19 +6,24 @@ import html
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
 from bs4 import BeautifulSoup
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from src.config import Settings
+from src.integrations.clamav_client import ClamAVError, ClamAVScanner
+from src.models.email_quotes import ExtractedSupplierQuote
 from src.models.enums import (
     AuditEventType,
     EmailAccountStatus,
     EmailDirection,
     EmailProvider,
+    EmailQuoteParseStatus,
 )
 from src.models.orm import ConnectedEmailAccount, Supplier, SupplierContact, Tender
 from src.repositories.email_repository import (
@@ -39,6 +44,13 @@ from src.services.email_oauth import (
     ZohoOAuthError,
     is_expiring,
 )
+from src.services.email_quote_drafts import create_draft_offer_from_quote
+from src.services.email_quote_parser import (
+    EmailQuoteParser,
+    ParsedEmailQuote,
+    QuoteAttachmentText,
+)
+from src.services.tender_documents import extract_document_text
 
 __all__ = [
     "EmailAccountService",
@@ -72,6 +84,9 @@ class EmailSyncResult:
     supplier_linked: int
     tender_linked: int
     last_received_at: datetime | None
+    attachments_scanned: int = 0
+    quotes_extracted: int = 0
+    draft_offers_created: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -81,6 +96,9 @@ class EmailSyncResult:
             "supplier_linked": self.supplier_linked,
             "tender_linked": self.tender_linked,
             "last_received_at": (self.last_received_at.isoformat() if self.last_received_at else None),
+            "attachments_scanned": self.attachments_scanned,
+            "quotes_extracted": self.quotes_extracted,
+            "draft_offers_created": self.draft_offers_created,
         }
 
 
@@ -90,6 +108,14 @@ def strip_html(value: str | None) -> str:
     soup = BeautifulSoup(value, "html.parser")
     for node in soup(["script", "style", "noscript"]):
         node.decompose()
+    for table in reversed(soup.find_all("table")):
+        rows: list[str] = []
+        for row in table.find_all("tr"):
+            cells = [" ".join(cell.get_text(" ", strip=True).split()) for cell in row.find_all(["th", "td"])]
+            if any(cells):
+                rows.append(" | ".join(cells))
+        if rows:
+            table.replace_with("\n" + "\n".join(rows) + "\n")
     text = soup.get_text("\n", strip=True)
     return "\n".join(line.strip() for line in text.splitlines() if line.strip())[:200_000]
 
@@ -203,6 +229,8 @@ class EmailAccountService:
         mail: ZohoMailClient,
         cipher: EmailTokenCipher | None = None,
         audit: AuditService | None = None,
+        scanner: ClamAVScanner | None = None,
+        quote_parser: EmailQuoteParser | None = None,
     ) -> None:
         self.session = session
         self.settings = settings
@@ -210,6 +238,8 @@ class EmailAccountService:
         self.mail = mail
         self.cipher = cipher or EmailTokenCipher.from_settings(settings)
         self.audit = audit or AuditService(session)
+        self.scanner = scanner
+        self.quote_parser = quote_parser or EmailQuoteParser(settings)
         self.accounts = EmailAccountRepository(session)
         self.messages = EmailMessageRepository(session)
 
@@ -298,15 +328,29 @@ class EmailAccountService:
             await self.session.rollback()
             logger.warning("email account audit append failed", exc_info=True)
 
-    async def access_token(self, account: ConnectedEmailAccount, *, actor: str) -> str:
+    async def access_token(
+        self,
+        account: ConnectedEmailAccount,
+        *,
+        actor: str,
+        force: bool = False,
+    ) -> str:
         encrypted = account.encrypted_access_token
         try:
             access = self.cipher.decrypt(encrypted)
         except ValueError as exc:
             await self.accounts.mark_reauth_required(account.id, "stored access token is invalid")
             raise EmailReauthRequired("stored access token is invalid") from exc
-        if not is_expiring(account.token_expires_at):
+        if not force and not is_expiring(account.token_expires_at):
             return access
+        return await self._refresh_access_token(account, actor=actor)
+
+    async def _refresh_access_token(
+        self,
+        account: ConnectedEmailAccount,
+        *,
+        actor: str,
+    ) -> str:
         if not account.encrypted_refresh_token:
             await self.accounts.mark_reauth_required(account.id, "refresh token is missing")
             raise EmailReauthRequired("refresh token is missing")
@@ -337,6 +381,21 @@ class EmailAccountService:
         )
         return token.access_token
 
+    async def _with_fresh_token(
+        self,
+        account: ConnectedEmailAccount,
+        actor: str,
+        call: Any,
+    ) -> Any:
+        token = await self.access_token(account, actor=actor)
+        try:
+            return await call(token)
+        except ZohoMailError as exc:
+            if exc.status_code != 401:
+                raise
+            fresh = await self.access_token(account, actor=actor, force=True)
+            return await call(fresh)
+
     async def sync_account(
         self,
         account_id: UUID,
@@ -350,98 +409,127 @@ class EmailAccountService:
             raise EmailAccountServiceError("connected email account is disconnected")
         if not account.provider_account_id:
             raise EmailAccountServiceError("connected account is missing the Zoho accountId")
-        token = await self.access_token(account, actor=actor)
-        linker = EmailLinker(self.session)
-        folders = await self.mail.folders(token, account.provider_account_id)
-        if folders:
-            selected_folders = [
-                folder
-                for folder in folders
-                if "inbox" in f"{folder.name} {folder.folder_type}".casefold()
-                or "sent" in f"{folder.name} {folder.folder_type}".casefold()
-            ]
-            folders = selected_folders or folders
-        if not folders:
-            folders = [None]  # type: ignore[list-item]
         cursor = self._cursor(account.sync_cursor)
-        max_messages = self.settings.email_sync_max_messages
-        page_size = self.settings.email_sync_page_size
+        try:
+            return await self._sync_account(account, actor=actor, cursor=cursor)
+        except (EmailReauthRequired, EmailNotFoundError):
+            raise
+        except Exception as exc:
+            message = f"Mailbox sync failed: {exc}"
+            await self.session.rollback()
+            logger.exception("mailbox sync failed account=%s", account_id)
+            try:
+                await self.accounts.mark_error(account_id, message)
+            except Exception:
+                logger.exception("could not persist mailbox sync error account=%s", account_id)
+            raise EmailAccountServiceError(message) from exc
+
+    async def _sync_account(
+        self,
+        account: ConnectedEmailAccount,
+        *,
+        actor: str,
+        cursor: datetime | None,
+    ) -> EmailSyncResult:
+        linker = EmailLinker(self.session)
+        summaries = await self._fetch_summaries(account, actor=actor)
         fetched = 0
         stored = 0
         supplier_links = 0
         tender_links = 0
+        attachments_scanned = 0
+        quotes_extracted = 0
+        draft_offers_created = 0
         last_received = cursor
         seen: set[str] = set()
-        for folder in folders:
-            if fetched >= max_messages:
-                break
-            direction = self._folder_direction(folder)
-            start = 1
-            while fetched < max_messages:
-                batch = await self.mail.messages(
-                    token,
-                    account.provider_account_id,
-                    folder_id=folder.folder_id if folder is not None else None,
-                    limit=min(page_size, max_messages - fetched),
-                    start=start,
+        for summary in summaries:
+            try:
+                if summary.message_id in seen:
+                    continue
+                seen.add(summary.message_id)
+                if cursor is not None and summary.received_at <= cursor:
+                    continue
+                fetched += 1
+                direction = (
+                    EmailDirection.OUTBOUND
+                    if summary.from_email.strip().casefold() == account.email_address.strip().casefold()
+                    else EmailDirection.INBOUND
                 )
-                if not batch:
-                    break
-                for summary in batch:
-                    if summary.message_id in seen:
-                        continue
-                    seen.add(summary.message_id)
-                    if cursor is not None and summary.received_at <= cursor:
-                        continue
-                    fetched += 1
-                    content = await self._content(token, account, summary)
-                    body = content.text or strip_html(content.html) or summary.summary
-                    subject = summary.subject or content.subject or "(no subject)"
-                    emails = tuple(
-                        dict.fromkeys(
-                            (
-                                summary.from_email,
-                                *summary.to_emails,
-                                *summary.cc_emails,
-                            )
+                content = await self._content(account, actor, summary)
+                body = content.text or strip_html(content.html) or summary.summary
+                subject = summary.subject or content.subject or "(no subject)"
+                attachment_texts: tuple[QuoteAttachmentText, ...] = ()
+                if direction is EmailDirection.INBOUND and summary.has_attachments and summary.folder_id:
+                    attachment_texts, scanned = await self._attachment_texts(
+                        account, actor=actor, summary=summary
+                    )
+                    attachments_scanned += scanned
+                attachment_body = "\n".join(item.text for item in attachment_texts)
+                link_body = f"{body}\n{attachment_body}".strip()
+                emails = tuple(
+                    dict.fromkeys(
+                        (
+                            summary.from_email,
+                            *summary.to_emails,
+                            *summary.cc_emails,
                         )
                     )
-                    supplier_id, tender_id = await linker.link(
-                        emails=emails,
+                )
+                supplier_id, tender_id = await linker.link(
+                    emails=emails,
+                    subject=subject,
+                    body=link_body,
+                    thread_id=summary.thread_id,
+                    account_id=account.id,
+                )
+                if supplier_id is not None:
+                    supplier_links += 1
+                if tender_id is not None:
+                    tender_links += 1
+                row = await self.messages.upsert_message(
+                    account_id=account.id,
+                    provider_message_id=summary.message_id,
+                    provider_thread_id=summary.thread_id,
+                    folder_id=summary.folder_id,
+                    direction=direction,
+                    from_email=summary.from_email,
+                    from_name=summary.from_name,
+                    to_emails=summary.to_emails,
+                    cc_emails=summary.cc_emails,
+                    subject=subject,
+                    snippet=summary.summary or body[:280],
+                    body_text=body,
+                    received_at=summary.received_at,
+                    is_unread=summary.is_unread,
+                    has_attachments=summary.has_attachments,
+                    matched_supplier_id=supplier_id,
+                    matched_tender_id=tender_id,
+                )
+                stored += 1
+                if last_received is None or summary.received_at > last_received:
+                    last_received = summary.received_at
+                if direction is EmailDirection.INBOUND and tender_id is not None:
+                    parsed, created = await self._parse_and_create_draft(
+                        account,
+                        row=row,
+                        actor=actor,
                         subject=subject,
-                        body=body,
-                        thread_id=summary.thread_id,
-                        account_id=account.id,
-                    )
-                    if supplier_id is not None:
-                        supplier_links += 1
-                    if tender_id is not None:
-                        tender_links += 1
-                    await self.messages.upsert_message(
-                        account_id=account.id,
-                        provider_message_id=summary.message_id,
-                        provider_thread_id=summary.thread_id,
-                        folder_id=summary.folder_id,
-                        direction=direction,
-                        from_email=summary.from_email,
-                        from_name=summary.from_name,
-                        to_emails=summary.to_emails,
-                        cc_emails=summary.cc_emails,
-                        subject=subject,
-                        snippet=summary.summary or body[:280],
                         body_text=body,
-                        received_at=summary.received_at,
-                        is_unread=summary.is_unread,
-                        has_attachments=summary.has_attachments,
-                        matched_supplier_id=supplier_id,
-                        matched_tender_id=tender_id,
+                        body_html=content.html,
+                        attachments=attachment_texts,
                     )
-                    stored += 1
-                    if last_received is None or summary.received_at > last_received:
-                        last_received = summary.received_at
-                start += len(batch)
-                if len(batch) < page_size:
-                    break
+                    if parsed.status is EmailQuoteParseStatus.EXTRACTED:
+                        quotes_extracted += 1
+                    if created:
+                        draft_offers_created += 1
+            except (EmailReauthRequired, EmailNotFoundError):
+                raise
+            except Exception:
+                await self.session.rollback()
+                logger.exception(
+                    "mailbox message sync failed account=%s message=%s", account.id, summary.message_id
+                )
+                continue
         synced_at = datetime.now(UTC)
         await self.accounts.mark_synced(
             account.id,
@@ -458,6 +546,9 @@ class EmailAccountService:
                 "stored": stored,
                 "supplier_linked": supplier_links,
                 "tender_linked": tender_links,
+                "attachments_scanned": attachments_scanned,
+                "quotes_extracted": quotes_extracted,
+                "draft_offers_created": draft_offers_created,
                 "last_received_at": last_received.isoformat() if last_received else None,
             },
         )
@@ -468,7 +559,264 @@ class EmailAccountService:
             supplier_linked=supplier_links,
             tender_linked=tender_links,
             last_received_at=last_received,
+            attachments_scanned=attachments_scanned,
+            quotes_extracted=quotes_extracted,
+            draft_offers_created=draft_offers_created,
         )
+
+    async def _fetch_summaries(
+        self,
+        account: ConnectedEmailAccount,
+        *,
+        actor: str,
+    ) -> list[ZohoMessageSummary]:
+        account_id = account.provider_account_id or ""
+        max_messages = self.settings.email_sync_max_messages
+        page_size = self.settings.email_sync_page_size
+        summaries: list[ZohoMessageSummary] = []
+        start = 1
+        while len(summaries) < max_messages:
+            batch = await self._with_fresh_token(
+                account,
+                actor,
+                lambda token, start=start: self.mail.messages(
+                    token,
+                    account_id,
+                    include_sent=True,
+                    include_to=True,
+                    limit=min(page_size, max_messages - len(summaries)),
+                    start=start,
+                ),
+            )
+            if not batch:
+                break
+            summaries.extend(batch)
+            if len(batch) < page_size:
+                break
+            start += len(batch)
+        return summaries[:max_messages]
+
+    async def _attachment_texts(
+        self,
+        account: ConnectedEmailAccount,
+        *,
+        actor: str,
+        summary: ZohoMessageSummary,
+    ) -> tuple[tuple[QuoteAttachmentText, ...], int]:
+        if self.scanner is None or not summary.folder_id:
+            return (), 0
+        account_id = account.provider_account_id or ""
+        try:
+            attachments = await self._with_fresh_token(
+                account,
+                actor,
+                lambda token: self.mail.attachment_info(
+                    token,
+                    account_id,
+                    summary.folder_id or "",
+                    summary.message_id,
+                ),
+            )
+        except ZohoMailError as exc:
+            logger.warning("attachment info failed message=%s: %s", summary.message_id, exc)
+            return (), 0
+        extracted: list[QuoteAttachmentText] = []
+        scanned = 0
+        supported = {".pdf", ".xlsx", ".xls", ".csv", ".docx"}
+        for attachment in attachments:
+            suffix = Path(attachment.name).suffix.casefold()
+            if suffix not in supported:
+                continue
+            if (
+                attachment.size is not None
+                and attachment.size > self.settings.email_sync_attachment_max_bytes
+            ):
+                logger.warning("attachment too large message=%s name=%s", summary.message_id, attachment.name)
+                continue
+            try:
+                data = await self._with_fresh_token(
+                    account,
+                    actor,
+                    lambda token, attachment_id=attachment.attachment_id: self.mail.download_attachment(
+                        token,
+                        account_id,
+                        summary.folder_id or "",
+                        summary.message_id,
+                        attachment_id,
+                    ),
+                )
+            except ZohoMailError as exc:
+                logger.warning("attachment download failed message=%s: %s", summary.message_id, exc)
+                continue
+            if len(data) > self.settings.email_sync_attachment_max_bytes:
+                continue
+            scanned += 1
+            try:
+                verdict = await self.scanner.scan_bytes(data)
+            except ClamAVError as exc:
+                logger.warning(
+                    "attachment scan failed message=%s name=%s: %s", summary.message_id, attachment.name, exc
+                )
+                continue
+            if not verdict.clean:
+                logger.warning(
+                    "attachment quarantined message=%s name=%s signature=%s",
+                    summary.message_id,
+                    attachment.name,
+                    verdict.signature,
+                )
+                continue
+            result = await run_in_threadpool(
+                extract_document_text,
+                attachment.name,
+                data,
+                text_limit=self.settings.email_sync_attachment_text_limit,
+            )
+            if result.text:
+                extracted.append(QuoteAttachmentText(filename=attachment.name, text=result.text))
+        return tuple(extracted), scanned
+
+    async def _parse_and_create_draft(
+        self,
+        account: ConnectedEmailAccount,
+        *,
+        row: Any,
+        actor: str,
+        subject: str,
+        body_text: str,
+        body_html: str | None,
+        attachments: tuple[QuoteAttachmentText, ...],
+    ) -> tuple[ParsedEmailQuote, bool]:
+        if row.quote_parse_status == EmailQuoteParseStatus.EXTRACTED.value and row.draft_offer_id is not None:
+            parsed = ParsedEmailQuote(
+                status=EmailQuoteParseStatus.EXTRACTED,
+                quote=ExtractedSupplierQuote.model_validate(row.parsed_quote_json or {}),
+            )
+            return parsed, False
+        context = (
+            f"Supplier mailbox: {account.email_address}\n"
+            f"From: {row.from_name or ''} <{row.from_email}>\n"
+            f"Subject: {subject}"
+        )
+        parsed = await self.quote_parser.parse(
+            subject=subject,
+            body_text=body_text,
+            body_html=body_html,
+            attachments=attachments,
+            context=context,
+        )
+        await self.messages.update_quote_parse(
+            row.id,
+            parsed_quote_json=parsed.as_json(),
+            quote_parse_status=parsed.status.value,
+            draft_offer_id=row.draft_offer_id,
+        )
+        draft_offer_id = row.draft_offer_id
+        created = False
+        if parsed.status is EmailQuoteParseStatus.EXTRACTED:
+            draft_offer_id, created = await create_draft_offer_from_quote(
+                self.session,
+                message=row,
+                quote=parsed.quote,
+                settings=self.settings,
+                actor=actor,
+                audit=self.audit,
+            )
+            if draft_offer_id is not None and draft_offer_id != row.draft_offer_id:
+                await self.messages.update_quote_parse(
+                    row.id,
+                    parsed_quote_json=parsed.as_json(),
+                    quote_parse_status=parsed.status.value,
+                    draft_offer_id=draft_offer_id,
+                )
+        return parsed, created
+
+    async def reparse_message(
+        self,
+        message_id: UUID,
+        *,
+        actor: str,
+    ) -> tuple[EmailMessageView, bool, bool]:
+        row = await self.messages.get(message_id)
+        if row is None:
+            raise EmailNotFoundError("email message not found")
+        account = await self.accounts.get(row.account_id)
+        if account is None:
+            raise EmailNotFoundError("connected email account not found")
+        attachments: tuple[QuoteAttachmentText, ...] = ()
+        body_html: str | None = None
+        if account.provider_account_id and account.status is EmailAccountStatus.ACTIVE:
+            try:
+                summary = ZohoMessageSummary(
+                    message_id=row.provider_message_id,
+                    thread_id=row.provider_thread_id,
+                    folder_id=row.folder_id,
+                    from_email=row.from_email,
+                    from_name=row.from_name,
+                    to_emails=tuple(row.to_emails or ()),
+                    cc_emails=tuple(row.cc_emails or ()),
+                    subject=row.subject,
+                    summary=row.snippet,
+                    received_at=row.received_at,
+                    is_unread=row.is_unread,
+                    has_attachments=row.has_attachments,
+                )
+                content = await self._content(account, actor, summary)
+                body_html = content.html
+                if row.has_attachments and row.folder_id:
+                    attachments, _ = await self._attachment_texts(account, actor=actor, summary=summary)
+            except (ZohoMailError, EmailAccountServiceError) as exc:
+                logger.warning("reparse refresh failed message=%s: %s", message_id, exc)
+        context = (
+            f"Supplier mailbox: {account.email_address}\n"
+            f"From: {row.from_name or ''} <{row.from_email}>\n"
+            f"Subject: {row.subject}"
+        )
+        parsed = await self.quote_parser.parse(
+            subject=row.subject,
+            body_text=row.body_text or "",
+            body_html=body_html,
+            attachments=attachments,
+            context=context,
+        )
+        await self.messages.update_quote_parse(
+            row.id,
+            parsed_quote_json=parsed.as_json(),
+            quote_parse_status=parsed.status.value,
+            draft_offer_id=row.draft_offer_id,
+        )
+        draft_offer_id = row.draft_offer_id
+        created = False
+        if parsed.status is EmailQuoteParseStatus.EXTRACTED:
+            draft_offer_id, created = await create_draft_offer_from_quote(
+                self.session,
+                message=row,
+                quote=parsed.quote,
+                settings=self.settings,
+                actor=actor,
+                audit=self.audit,
+            )
+            if draft_offer_id is not None and draft_offer_id != row.draft_offer_id:
+                await self.messages.update_quote_parse(
+                    row.id,
+                    parsed_quote_json=parsed.as_json(),
+                    quote_parse_status=parsed.status.value,
+                    draft_offer_id=draft_offer_id,
+                )
+        await self.audit.append(
+            event_type=AuditEventType.EMAIL_SYNCED,
+            actor=actor,
+            entity_type="email_message",
+            entity_id=str(row.id),
+            payload={
+                "action": "reparse",
+                "quote_parse_status": parsed.status.value,
+                "draft_offer_id": str(draft_offer_id) if draft_offer_id else None,
+            },
+        )
+        views = await self.messages.list_messages(message_id=row.id, limit=1)
+        view = views[0] if views else self._fallback_view(row)
+        return view, created, parsed.status is EmailQuoteParseStatus.EXTRACTED
 
     @staticmethod
     def _cursor(raw: str | None) -> datetime | None:
@@ -480,24 +828,22 @@ class EmailAccountService:
         except ValueError:
             return None
 
-    @staticmethod
-    def _folder_direction(folder: Any) -> EmailDirection:
-        if folder is None:
-            return EmailDirection.INBOUND
-        label = f"{getattr(folder, 'name', '')} {getattr(folder, 'folder_type', '')}".casefold()
-        return EmailDirection.OUTBOUND if "sent" in label else EmailDirection.INBOUND
-
     async def _content(
         self,
-        token: str,
         account: ConnectedEmailAccount,
+        actor: str,
         summary: ZohoMessageSummary,
     ) -> ZohoMessageContent:
         try:
-            return await self.mail.message_content(
-                token,
-                account.provider_account_id or "",
-                summary.message_id,
+            return await self._with_fresh_token(
+                account,
+                actor,
+                lambda token: self.mail.message_content(
+                    token,
+                    account.provider_account_id or "",
+                    summary.message_id,
+                    folder_id=summary.folder_id,
+                ),
             )
         except ZohoMailError:
             return ZohoMessageContent(
@@ -630,6 +976,11 @@ class EmailAccountService:
             received_at=row.received_at,
             is_unread=row.is_unread,
             has_attachments=row.has_attachments,
+            parsed_quote_json=row.parsed_quote_json,
+            quote_parse_status=row.quote_parse_status,
+            draft_offer_id=row.draft_offer_id,
+            draft_offer_number=None,
+            draft_offer_status=None,
             matched_supplier_id=row.matched_supplier_id,
             matched_supplier_name=None,
             matched_tender_id=row.matched_tender_id,

@@ -223,6 +223,8 @@ class Settings(BaseSettings):
     email_oauth_state_ttl_seconds: int = Field(default=600, ge=60, le=3600)
     email_sync_page_size: int = Field(default=50, ge=1, le=200)
     email_sync_max_messages: int = Field(default=200, ge=1, le=2000)
+    email_sync_attachment_max_bytes: int = Field(default=10_000_000, ge=1, le=100_000_000)
+    email_sync_attachment_text_limit: int = Field(default=50_000, ge=1_000, le=200_000)
     zoho_mail_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
 
     # --- Automated dunning -------------------------------------------------

@@ -3,29 +3,43 @@
 from __future__ import annotations
 
 import os
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 from src.config import Settings
 from src.db import dispose_engine, get_session_factory
+from src.integrations.clamav_client import ClamAVResult
 from src.models.enums import (
+    AuditEventType,
     Currency,
+    CustomerOfferStatus,
     EmailAccountStatus,
     ProcurementProcedure,
     TenderSourceFormat,
     TenderStatus,
+    UnitOfMeasure,
 )
-from src.models.orm import Supplier, Tender
+from src.models.orm import (
+    AuditLog,
+    CustomerOffer,
+    Supplier,
+    Tender,
+    TenderItem,
+)
 from src.repositories.email_repository import EmailAccountRepository
 from src.repositories.notification_repository import NotificationRepository
-from src.services.email_accounts import EmailAccountService
+from src.repositories.offer_repository import OfferRepository
+from src.services.email_accounts import EmailAccountService, EmailAccountServiceError
 from src.services.email_oauth import (
     EmailTokenCipher,
+    OAuthToken,
+    ZohoAttachment,
     ZohoFolder,
+    ZohoMailError,
     ZohoMessageContent,
     ZohoMessageSummary,
 )
@@ -74,8 +88,11 @@ class FakeMail:
         folder_id: str | None = None,
         limit: int = 50,
         start: int = 1,
+        include_sent: bool = True,
+        include_to: bool = True,
+        include_archive: bool = False,
     ):
-        if folder_id != "inbox":
+        if start > 1:
             return []
         return [
             ZohoMessageSummary(
@@ -95,7 +112,12 @@ class FakeMail:
         ]
 
     async def message_content(  # type: ignore[no-untyped-def]
-        self, token: str, account_id: str, message_id: str
+        self,
+        token: str,
+        account_id: str,
+        message_id: str,
+        *,
+        folder_id: str | None = None,
     ):
         return ZohoMessageContent(
             message_id=message_id,
@@ -103,6 +125,12 @@ class FakeMail:
             text=None,
             subject=f"RFQ {self.tender_number}",
         )
+
+    async def attachment_info(self, *args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+        return []
+
+    async def download_attachment(self, *args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+        raise AssertionError("no attachment expected")
 
     async def send(self, *args: object, **kwargs: object):  # type: ignore[no-untyped-def]
         self.sent.append({"kind": "send", **kwargs})
@@ -210,5 +238,484 @@ async def test_email_sync_send_and_linking() -> None:
                 await EmailAccountRepository(session).delete(account_id)
                 await session.execute(delete(Tender).where(Tender.id == tender_id))
                 await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
+                await session.commit()
+        await dispose_engine()
+
+
+class QuoteFakeMail(FakeMail):
+    def __init__(self, tender_number: str) -> None:
+        super().__init__(tender_number)
+        self.started_at = datetime.now(UTC)
+        self.calls = 0
+
+    async def messages(  # type: ignore[no-untyped-def]
+        self,
+        token: str,
+        account_id: str,
+        *,
+        folder_id: str | None = None,
+        limit: int = 50,
+        start: int = 1,
+        include_sent: bool = True,
+        include_to: bool = True,
+        include_archive: bool = False,
+    ):
+        if start > 1:
+            return []
+        self.calls += 1
+        return [
+            ZohoMessageSummary(
+                message_id="quote-in-1",
+                thread_id="quote-thread-1",
+                folder_id="inbox",
+                from_email="supplier@example.de",
+                from_name="Supplier",
+                to_emails=("sales@oneeuro.net",),
+                cc_emails=(),
+                subject=f"Re: RFQ {self.tender_number}",
+                summary="Please find our quotation.",
+                received_at=self.started_at + timedelta(seconds=self.calls),
+                is_unread=True,
+                has_attachments=False,
+            )
+        ]
+
+    async def message_content(  # type: ignore[no-untyped-def]
+        self,
+        token: str,
+        account_id: str,
+        message_id: str,
+        *,
+        folder_id: str | None = None,
+    ):
+        return ZohoMessageContent(
+            message_id=message_id,
+            html=(
+                "<div><p>Guten Tag,</p>"
+                "<p>Angebotsnummer: Q-4711</p>"
+                "<table><tr><th>Pos.</th><th>Artikel</th><th>Verkaufseinheit (VE)</th>"
+                "<th>Preis je VE</th><th>MOQ</th><th>Lieferzeit</th></tr>"
+                "<tr><td>1</td><td>Toilettenpapier 3-lagig</td><td>Karton</td>"
+                "<td>25,60 €</td><td>5 Kartons</td><td>5–7 Werktage</td></tr></table>"
+                "<p>Zahlungsbedingungen: 14 Tage netto.</p>"
+                "<p>Angebotsgültigkeit: 14.12.2026.</p></div>"
+            ),
+            text=None,
+            subject=f"Re: RFQ {self.tender_number}",
+        )
+
+
+async def test_email_sync_creates_one_draft_offer_for_extracted_quote() -> None:
+    suffix = datetime.now(UTC).strftime("%H%M%S%f")
+    config = settings()
+    factory = get_session_factory(config)
+    supplier_id = uuid4()
+    tender_id = uuid4()
+    account_id = None
+    try:
+        async with factory() as session:
+            supplier = Supplier(
+                id=supplier_id,
+                name=f"QUOTE-SUP-{suffix}",
+                email="supplier@example.de",
+                country_code="DE",
+            )
+            tender = Tender(
+                id=tender_id,
+                tender_number=f"TENDER-QUOTE-{suffix}",
+                title="Hygiene paper",
+                client_name="Stadt Muster",
+                procedure=ProcurementProcedure.OPEN_PROCEDURE,
+                source_format=TenderSourceFormat.PORTAL,
+                submission_deadline=datetime.now(UTC) + timedelta(days=10),
+                currency=Currency.EUR,
+                status=TenderStatus.PUBLISHED,
+                vat_rate=Decimal("0.1900"),
+                cpv_codes=["33760000"],
+                metadata_json={},
+            )
+            item = TenderItem(
+                tender_id=tender_id,
+                position_number="1",
+                short_text="Toilettenpapier 3-lagig",
+                quantity=Decimal("10.0000"),
+                unit=UnitOfMeasure.KARTON,
+            )
+            session.add_all([supplier, tender, item])
+            await session.commit()
+
+            cipher = EmailTokenCipher.from_settings(config)
+            accounts = EmailAccountRepository(session)
+            account = await accounts.upsert_connected(
+                email_address="sales@oneeuro.net",
+                display_name="Sales",
+                provider_account_id="42",
+                scopes=("ZohoMail.accounts.READ", "ZohoMail.messages.ALL"),
+                encrypted_access_token=cipher.encrypt("access-1"),
+                encrypted_refresh_token=cipher.encrypt("refresh-1"),
+                token_expires_at=datetime.now(UTC) + timedelta(hours=1),
+                connected_by="admin",
+            )
+            account_id = account.id
+            mail = QuoteFakeMail(tender.tender_number)
+            service = EmailAccountService(
+                session,
+                config,
+                oauth=FakeOAuth(),  # type: ignore[arg-type]
+                mail=mail,  # type: ignore[arg-type]
+                cipher=cipher,
+            )
+
+            first = await service.sync_account(account.id, actor="test")
+            assert first.quotes_extracted == 1
+            assert first.draft_offers_created == 1
+
+            messages = await service.messages.list_messages(tender_id=tender_id)
+            assert len(messages) == 1
+            message = messages[0]
+            assert message.quote_parse_status == "extracted"
+            assert message.parsed_quote_json is not None
+            assert message.parsed_quote_json["line_items"][0]["unit_price_net"] == "25.6"
+            assert message.draft_offer_id is not None
+            assert message.draft_offer_number is not None
+            assert message.draft_offer_number.startswith("DRAFT-")
+
+            offers = OfferRepository(session)
+            stored = await offers.get_by_number(message.draft_offer_number)
+            assert stored is not None
+            offer = stored.offer
+            assert offer.status is CustomerOfferStatus.DRAFT
+            assert offer.tender_id == tender_id
+            assert offer.total_net == Decimal("256.00")
+            assert offer.lines[0].quantity == Decimal("10.0000")
+            assert offer.lines[0].unit is UnitOfMeasure.KARTON
+            assert offer.lines[0].unit_price_net == Decimal("25.6000")
+            assert offer.valid_until == date(2026, 12, 14)
+            assert offer.payment_terms == "14 Tage netto."
+            assert "Email message ID" in (offer.notes or "")
+            assert "5–7 Werktage" in (offer.notes or "")
+            assert "14.12.2026" in (offer.notes or "")
+
+            audit_rows = (
+                (
+                    await session.execute(
+                        select(AuditLog).where(
+                            AuditLog.event_type == AuditEventType.OFFER_DRAFT_CREATED_FROM_EMAIL,
+                            AuditLog.entity_id == str(offer.id),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert len(audit_rows) == 1
+
+            second = await service.sync_account(account.id, actor="test")
+            assert second.quotes_extracted == 1
+            assert second.draft_offers_created == 0
+            offers_after = (
+                (await session.execute(select(CustomerOffer).where(CustomerOffer.tender_id == tender_id)))
+                .scalars()
+                .all()
+            )
+            assert len(offers_after) == 1
+
+            await accounts.delete(account.id)
+            account_id = None
+            await session.execute(delete(CustomerOffer).where(CustomerOffer.tender_id == tender_id))
+            await session.execute(delete(Tender).where(Tender.id == tender_id))
+            await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
+            await session.commit()
+    finally:
+        if account_id is not None:
+            async with factory() as session:
+                await EmailAccountRepository(session).delete(account_id)
+                await session.execute(delete(CustomerOffer).where(CustomerOffer.tender_id == tender_id))
+                await session.execute(delete(Tender).where(Tender.id == tender_id))
+                await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
+                await session.commit()
+        await dispose_engine()
+
+
+class FailingMail:
+    async def messages(self, *args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+        raise ZohoMailError(
+            "Zoho Mail API returned 403 (FORBIDDEN): scope denied",
+            status_code=403,
+            error_code="FORBIDDEN",
+        )
+
+
+async def test_email_sync_persists_last_error_and_raises_service_error() -> None:
+    suffix = datetime.now(UTC).strftime("%H%M%S%f")
+    config = settings()
+    factory = get_session_factory(config)
+    account_id = None
+    try:
+        async with factory() as session:
+            cipher = EmailTokenCipher.from_settings(config)
+            accounts = EmailAccountRepository(session)
+            account = await accounts.upsert_connected(
+                email_address=f"sales+fail-{suffix}@oneeuro.net",
+                display_name="Sales fail",
+                provider_account_id="fail-42",
+                scopes=("ZohoMail.accounts.READ", "ZohoMail.messages.ALL"),
+                encrypted_access_token=cipher.encrypt("access-1"),
+                encrypted_refresh_token=cipher.encrypt("refresh-1"),
+                token_expires_at=datetime.now(UTC) + timedelta(hours=1),
+                connected_by="admin",
+            )
+            account_id = account.id
+            service = EmailAccountService(
+                session,
+                config,
+                oauth=FakeOAuth(),  # type: ignore[arg-type]
+                mail=FailingMail(),  # type: ignore[arg-type]
+                cipher=cipher,
+            )
+            with pytest.raises(EmailAccountServiceError, match="Mailbox sync failed"):
+                await service.sync_account(account.id, actor="test")
+            refreshed = await accounts.get(account.id)
+            assert refreshed is not None
+            assert refreshed.last_error is not None
+            assert "403" in refreshed.last_error
+            assert "FORBIDDEN" in refreshed.last_error
+            await accounts.delete(account.id)
+            account_id = None
+    finally:
+        if account_id is not None:
+            async with factory() as session:
+                await EmailAccountRepository(session).delete(account_id)
+                await session.commit()
+        await dispose_engine()
+
+
+class AttachmentMail(QuoteFakeMail):
+    def __init__(self, tender_number: str) -> None:
+        super().__init__(tender_number)
+        self.downloaded = 0
+
+    async def messages(  # type: ignore[no-untyped-def]
+        self,
+        token: str,
+        account_id: str,
+        *,
+        folder_id: str | None = None,
+        limit: int = 50,
+        start: int = 1,
+        include_sent: bool = True,
+        include_to: bool = True,
+        include_archive: bool = False,
+    ):
+        rows = await super().messages(
+            token,
+            account_id,
+            folder_id=folder_id,
+            limit=limit,
+            start=start,
+            include_sent=include_sent,
+            include_to=include_to,
+            include_archive=include_archive,
+        )
+        return [
+            ZohoMessageSummary(
+                message_id=row.message_id,
+                thread_id=row.thread_id,
+                folder_id=row.folder_id,
+                from_email=row.from_email,
+                from_name=row.from_name,
+                to_emails=row.to_emails,
+                cc_emails=row.cc_emails,
+                subject=row.subject,
+                summary=row.summary,
+                received_at=row.received_at,
+                is_unread=row.is_unread,
+                has_attachments=True,
+            )
+            for row in rows
+        ]
+
+    async def message_content(  # type: ignore[no-untyped-def]
+        self,
+        token: str,
+        account_id: str,
+        message_id: str,
+        *,
+        folder_id: str | None = None,
+    ):
+        return ZohoMessageContent(
+            message_id=message_id,
+            html=None,
+            text="Please see the attached quotation.",
+            subject=f"Re: RFQ {self.tender_number}",
+        )
+
+    async def attachment_info(self, *args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+        return [ZohoAttachment(attachment_id="a-1", name="quote.csv", size=120)]
+
+    async def download_attachment(self, *args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+        self.downloaded += 1
+        return b'Pos.,Artikel,Menge,VE,Preis je VE\n1,Toilettenpapier 3-lagig,10,Karton,"12,50"\n'
+
+
+class FakeScanner:
+    async def scan_bytes(self, data: bytes) -> ClamAVResult:
+        assert data
+        return ClamAVResult(clean=True, signature=None, raw="OK")
+
+
+async def test_email_sync_scans_attachment_and_extracts_quote() -> None:
+    suffix = datetime.now(UTC).strftime("%H%M%S%f")
+    config = settings()
+    factory = get_session_factory(config)
+    supplier_id = uuid4()
+    tender_id = uuid4()
+    account_id = None
+    try:
+        async with factory() as session:
+            supplier = Supplier(
+                id=supplier_id,
+                name=f"ATTACH-SUP-{suffix}",
+                email="supplier@example.de",
+                country_code="DE",
+            )
+            tender = Tender(
+                id=tender_id,
+                tender_number=f"TENDER-ATTACH-{suffix}",
+                title="Hygiene paper",
+                client_name="Stadt Muster",
+                procedure=ProcurementProcedure.OPEN_PROCEDURE,
+                source_format=TenderSourceFormat.PORTAL,
+                submission_deadline=datetime.now(UTC) + timedelta(days=10),
+                currency=Currency.EUR,
+                status=TenderStatus.PUBLISHED,
+                vat_rate=Decimal("0.1900"),
+                cpv_codes=["33760000"],
+                metadata_json={},
+            )
+            session.add_all([supplier, tender])
+            await session.commit()
+
+            cipher = EmailTokenCipher.from_settings(config)
+            accounts = EmailAccountRepository(session)
+            account = await accounts.upsert_connected(
+                email_address=f"sales+attach-{suffix}@oneeuro.net",
+                display_name="Sales attach",
+                provider_account_id="attach-42",
+                scopes=("ZohoMail.accounts.READ", "ZohoMail.messages.ALL"),
+                encrypted_access_token=cipher.encrypt("access-1"),
+                encrypted_refresh_token=cipher.encrypt("refresh-1"),
+                token_expires_at=datetime.now(UTC) + timedelta(hours=1),
+                connected_by="admin",
+            )
+            account_id = account.id
+            mail = AttachmentMail(tender.tender_number)
+            service = EmailAccountService(
+                session,
+                config,
+                oauth=FakeOAuth(),  # type: ignore[arg-type]
+                mail=mail,  # type: ignore[arg-type]
+                cipher=cipher,
+                scanner=FakeScanner(),  # type: ignore[arg-type]
+            )
+            result = await service.sync_account(account.id, actor="test")
+            assert result.attachments_scanned == 1
+            assert result.quotes_extracted == 1
+            assert result.draft_offers_created == 1
+            assert mail.downloaded == 1
+
+            messages = await service.messages.list_messages(tender_id=tender_id)
+            assert len(messages) == 1
+            parsed = messages[0].parsed_quote_json
+            assert parsed is not None
+            assert parsed["line_items"][0]["quantity"] == "10"
+            assert parsed["line_items"][0]["unit_price_net"] == "12.5"
+            assert messages[0].draft_offer_id is not None
+
+            await accounts.delete(account.id)
+            account_id = None
+            await session.execute(delete(CustomerOffer).where(CustomerOffer.tender_id == tender_id))
+            await session.execute(delete(Tender).where(Tender.id == tender_id))
+            await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
+            await session.commit()
+    finally:
+        if account_id is not None:
+            async with factory() as session:
+                await EmailAccountRepository(session).delete(account_id)
+                await session.execute(delete(CustomerOffer).where(CustomerOffer.tender_id == tender_id))
+                await session.execute(delete(Tender).where(Tender.id == tender_id))
+                await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
+                await session.commit()
+        await dispose_engine()
+
+
+class RefreshingOAuth:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def refresh(self, refresh_token: str):  # type: ignore[no-untyped-def]
+        self.calls += 1
+        return OAuthToken(
+            access_token="access-2",
+            refresh_token="refresh-2",
+            expires_at=datetime.now(UTC) + timedelta(hours=1),
+            scopes=("ZohoMail.accounts.READ", "ZohoMail.messages.ALL"),
+        )
+
+
+class RetryAfter401Mail:
+    def __init__(self) -> None:
+        self.attempts = 0
+
+    async def messages(self, *args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+        self.attempts += 1
+        if self.attempts == 1:
+            raise ZohoMailError("Zoho Mail API returned 401 (INVALID_TOKEN)", status_code=401)
+        return []
+
+
+async def test_email_sync_refreshes_after_a_401_and_retries() -> None:
+    suffix = datetime.now(UTC).strftime("%H%M%S%f")
+    config = settings()
+    factory = get_session_factory(config)
+    account_id = None
+    try:
+        async with factory() as session:
+            cipher = EmailTokenCipher.from_settings(config)
+            accounts = EmailAccountRepository(session)
+            account = await accounts.upsert_connected(
+                email_address=f"sales+retry-{suffix}@oneeuro.net",
+                display_name="Sales retry",
+                provider_account_id="retry-42",
+                scopes=("ZohoMail.accounts.READ", "ZohoMail.messages.ALL"),
+                encrypted_access_token=cipher.encrypt("access-1"),
+                encrypted_refresh_token=cipher.encrypt("refresh-1"),
+                token_expires_at=datetime.now(UTC) + timedelta(hours=1),
+                connected_by="admin",
+            )
+            account_id = account.id
+            oauth = RefreshingOAuth()
+            mail = RetryAfter401Mail()
+            service = EmailAccountService(
+                session,
+                config,
+                oauth=oauth,  # type: ignore[arg-type]
+                mail=mail,  # type: ignore[arg-type]
+                cipher=cipher,
+            )
+            result = await service.sync_account(account.id, actor="test")
+            assert result.fetched == 0
+            assert oauth.calls == 1
+            assert mail.attempts == 2
+            refreshed = await accounts.get(account.id)
+            assert refreshed is not None
+            assert cipher.decrypt(refreshed.encrypted_access_token) == "access-2"
+            assert refreshed.last_error is None
+            await accounts.delete(account.id)
+            account_id = None
+    finally:
+        if account_id is not None:
+            async with factory() as session:
+                await EmailAccountRepository(session).delete(account_id)
                 await session.commit()
         await dispose_engine()

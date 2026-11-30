@@ -5,9 +5,11 @@ import type {
   EmailMessage,
   EmailMessagesResponse,
   EmailOAuthAuthorizeResponse,
+  EmailReparseResponse,
   EmailSendInput,
   EmailSendResponse,
   EmailSyncResult,
+  EmailSyncStatusResponse,
 } from '@/types/email'
 
 export async function fetchEmailAccounts(): Promise<EmailAccountsResponse> {
@@ -22,6 +24,18 @@ export async function authorizeZohoMail(): Promise<EmailOAuthAuthorizeResponse> 
 
 export async function syncEmailAccount(accountId: string): Promise<EmailSyncResult> {
   const response = await api.post<EmailSyncResult>(`/email-accounts/${accountId}/sync`)
+  return response.data
+}
+
+export async function fetchEmailSyncStatus(): Promise<EmailSyncStatusResponse> {
+  const response = await api.get<EmailSyncStatusResponse>('/email-accounts/sync-status')
+  return response.data
+}
+
+export async function reparseEmailMessage(messageId: string): Promise<EmailReparseResponse> {
+  const response = await api.post<EmailReparseResponse>(
+    `/email-accounts/messages/${messageId}/reparse`,
+  )
   return response.data
 }
 

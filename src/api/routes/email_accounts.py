@@ -172,6 +172,51 @@ async def list_email_messages(
     }
 
 
+@router.get("/sync-status")
+async def email_sync_status(
+    principal: Principal = Depends(require_roles(Role.ADMIN, Role.SALES)),
+    accounts: EmailAccountRepository = Depends(get_email_account_repository),
+) -> dict[str, Any]:
+    del principal
+    rows = await accounts.list_accounts()
+    return {
+        "sync_due_after_seconds": 120,
+        "accounts": [
+            {
+                "id": str(row.id),
+                "email_address": row.email_address,
+                "status": row.status,
+                "last_synced_at": (
+                    row.last_synced_at.isoformat() if row.last_synced_at is not None else None
+                ),
+            }
+            for row in rows
+        ],
+    }
+
+
+@router.post("/messages/{message_id}/reparse")
+async def reparse_email_message(
+    message_id: UUID,
+    principal: Principal = Depends(require_roles(Role.ADMIN, Role.SALES)),
+    service: EmailAccountService = Depends(get_email_account_service),
+) -> dict[str, Any]:
+    try:
+        message, draft_offer_created, extracted = await service.reparse_message(
+            message_id,
+            actor=principal.sub,
+        )
+    except EmailNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except EmailAccountServiceError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    return {
+        "status": "extracted" if extracted else "no_quote_found",
+        "draft_offer_created": draft_offer_created,
+        "message": message.as_dict(),
+    }
+
+
 @router.post("/{account_id}/sync")
 async def sync_email_account(
     account_id: UUID,

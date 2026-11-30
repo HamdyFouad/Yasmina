@@ -8,6 +8,7 @@ from uuid import UUID
 
 from src.config import Settings
 from src.db import get_session_factory
+from src.integrations.clamav_client import ClamAVScanner
 from src.models.enums import EmailAccountStatus
 from src.repositories.email_repository import EmailAccountRepository
 from src.services.email_accounts import EmailAccountService
@@ -33,6 +34,9 @@ async def run_email_sync_once(
         "stored": 0,
         "supplier_linked": 0,
         "tender_linked": 0,
+        "attachments_scanned": 0,
+        "quotes_extracted": 0,
+        "draft_offers_created": 0,
         "errors": [],
     }
     if not settings.zoho_oauth_configured:
@@ -55,6 +59,11 @@ async def run_email_sync_once(
                 oauth=oauth,
                 mail=mail,
                 cipher=EmailTokenCipher.from_settings(settings),
+                scanner=ClamAVScanner(
+                    settings.clamav_host,
+                    settings.clamav_port,
+                    timeout=settings.clamav_timeout_seconds,
+                ),
             )
             for row in rows:
                 if row is None:
@@ -82,6 +91,9 @@ async def run_email_sync_once(
                 summary["stored"] += result.stored
                 summary["supplier_linked"] += result.supplier_linked
                 summary["tender_linked"] += result.tender_linked
+                summary["attachments_scanned"] += result.attachments_scanned
+                summary["quotes_extracted"] += result.quotes_extracted
+                summary["draft_offers_created"] += result.draft_offers_created
     finally:
         await mail.close()
         await oauth.close()

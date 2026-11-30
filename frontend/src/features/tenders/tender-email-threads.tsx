@@ -9,6 +9,9 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
+import { useAuth } from '@/features/auth/auth-context'
+import { EmailQuoteCard } from '@/features/email-accounts/email-quote-card'
+import { useAutoEmailSync } from '@/features/email-accounts/use-auto-email-sync'
 import { apiErrorMessage } from '@/lib/api-error'
 import { fetchEmailMessages, sendEmail } from '@/lib/email-accounts-api'
 import type { EmailMessage } from '@/types/email'
@@ -111,6 +114,8 @@ function ReplyForm({
 
 export function TenderEmailThreads({ tenderId }: { tenderId: string }) {
   const queryClient = useQueryClient()
+  const { hasRole } = useAuth()
+  useAutoEmailSync(hasRole('admin', 'sales'))
   const query = useQuery({
     queryKey: ['email-messages', 'tender', tenderId],
     queryFn: () => fetchEmailMessages({ tenderId, limit: 50 }),
@@ -158,6 +163,7 @@ export function TenderEmailThreads({ tenderId }: { tenderId: string }) {
                   </time>
                 </div>
                 <p className="mt-2 line-clamp-2 text-sm text-muted-foreground">{message.snippet}</p>
+                <EmailQuoteCard message={message} />
                 <details className="mt-3">
                   <summary className="flex cursor-pointer list-none items-center gap-1 text-xs font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
                     <Reply className="h-3.5 w-3.5" aria-hidden="true" />

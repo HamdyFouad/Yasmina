@@ -31,7 +31,9 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
+import { EmailQuoteCard } from '@/features/email-accounts/email-quote-card'
 import { NativeEmailDialog } from '@/features/email-accounts/native-email-dialog'
+import { useAutoEmailSync } from '@/features/email-accounts/use-auto-email-sync'
 import { apiErrorMessage } from '@/lib/api-error'
 import {
   authorizeZohoMail,
@@ -512,6 +514,7 @@ function MessageList({
                   <p className="mt-2 line-clamp-2 text-sm text-muted-foreground">
                     {message.snippet || '(no preview)'}
                   </p>
+                  <EmailQuoteCard message={message} />
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     <Badge variant={message.direction === 'inbound' ? 'default' : 'secondary'}>
                       {message.direction === 'inbound' ? 'Inbound' : 'Outbound'}
@@ -546,6 +549,7 @@ function MessageList({
 export function EmailAccountsPage() {
   const [searchParams] = useSearchParams()
   const queryClient = useQueryClient()
+  useAutoEmailSync(true)
   const [selectedAccountId, setSelectedAccountId] = React.useState<string | null>(null)
   const [filter, setFilter] = React.useState<MessageFilter>('all')
   const [sendOpen, setSendOpen] = React.useState(false)

@@ -41,6 +41,34 @@ export interface EmailOAuthAuthorizeResponse {
 
 export type EmailDirection = 'inbound' | 'outbound'
 
+export type EmailQuoteParseStatus = 'extracted' | 'no_quote_found'
+
+export interface EmailQuoteLine {
+  position_number: string | null
+  description: string
+  quantity: string | null
+  unit: string | null
+  unit_price_net: string | null
+  total_net: string | null
+  minimum_order_quantity: string | null
+  lead_time_text: string | null
+  source: string
+}
+
+export interface ParsedSupplierQuote {
+  line_items: EmailQuoteLine[]
+  quote_reference: string | null
+  total_amount_net: string | null
+  lead_time_days: number | null
+  lead_time_text: string | null
+  minimum_order_quantity: string | null
+  payment_terms: string | null
+  quotation_validity: string | null
+  currency: string
+  confidence: number
+  source_evidence: string[]
+}
+
 export interface EmailMessage {
   id: string
   account_id: string
@@ -58,6 +86,11 @@ export interface EmailMessage {
   received_at: string
   is_unread: boolean
   has_attachments: boolean
+  parsed_quote: ParsedSupplierQuote | null
+  quote_parse_status: EmailQuoteParseStatus | null
+  draft_offer_id: string | null
+  draft_offer_number: string | null
+  draft_offer_status: string | null
   matched_supplier_id: string | null
   matched_supplier_name: string | null
   matched_tender_id: string | null
@@ -79,6 +112,27 @@ export interface EmailSyncResult {
   supplier_linked: number
   tender_linked: number
   last_received_at: string | null
+  attachments_scanned: number
+  quotes_extracted: number
+  draft_offers_created: number
+}
+
+export interface EmailSyncAccountStatus {
+  id: string
+  email_address: string
+  status: EmailAccountStatus
+  last_synced_at: string | null
+}
+
+export interface EmailSyncStatusResponse {
+  sync_due_after_seconds: number
+  accounts: EmailSyncAccountStatus[]
+}
+
+export interface EmailReparseResponse {
+  status: EmailQuoteParseStatus
+  draft_offer_created: boolean
+  message: EmailMessage
 }
 
 export interface EmailSendInput {

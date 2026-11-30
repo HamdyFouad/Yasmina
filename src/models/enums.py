@@ -259,6 +259,11 @@ class EmailDirection(StrEnum):
     OUTBOUND = "outbound"
 
 
+class EmailQuoteParseStatus(StrEnum):
+    EXTRACTED = "extracted"
+    NO_QUOTE_FOUND = "no_quote_found"
+
+
 class QualificationVerdict(StrEnum):
     RECOMMENDED = "RECOMMENDED"
     CONSIDER = "CONSIDER"
@@ -340,6 +345,7 @@ class AuditEventType(StrEnum):
     EMAIL_ACCOUNT_REAUTH_REQUIRED = "EMAIL_ACCOUNT_REAUTH_REQUIRED"
     EMAIL_SYNCED = "EMAIL_SYNCED"
     EMAIL_SENT = "EMAIL_SENT"
+    OFFER_DRAFT_CREATED_FROM_EMAIL = "OFFER_DRAFT_CREATED_FROM_EMAIL"
 
 
 class InvoiceStatus(StrEnum):
