@@ -72,7 +72,8 @@ const tender = {
   metadata: {},
   created_at: isoOffset(-5),
   updated_at: isoOffset(-1),
-  document_access_status: 'downloaded',
+  document_access_status: 'error',
+  document_access_reason: 'external document page blocked by robots.txt',
   document_count: 2,
   documents: [pdfDocument, sheetDocument],
   qualification: null,
@@ -155,6 +156,9 @@ test('double-click opens the in-app viewer without downloading the file', async 
   await expect(row).toBeVisible()
   await row.getByRole('button', { name: 'Open' }).click()
   const sheet = page.getByRole('dialog', { name: 'Tender workspace' })
+  await expect(
+    sheet.getByTestId('document-access-reason'),
+  ).toHaveText('external document page blocked by robots.txt')
   await expect(sheet.getByText('Bekanntmachung.pdf')).toBeVisible()
 
   await sheet.getByText('Bekanntmachung.pdf').dblclick()
@@ -176,6 +180,16 @@ test('double-click opens the in-app viewer without downloading the file', async 
   await expect(viewer).toBeHidden()
 
   const viewButton = sheet.getByRole('button', { name: 'View Bekanntmachung.pdf' })
+  await expect(viewButton).toBeVisible()
+  await viewButton.click()
+  await expect(viewer).toBeVisible()
+  await expect(
+    viewer.locator('iframe[title="Bekanntmachung.pdf preview"], canvas[aria-label="PDF page 1"]'),
+  ).toBeVisible()
+  expect(downloads).toBe(0)
+  await viewer.getByRole('button', { name: 'Close document viewer' }).click()
+  await expect(viewer).toBeHidden()
+
   await viewButton.press('Enter')
   await expect(viewer).toBeVisible()
   expect(downloads).toBe(0)

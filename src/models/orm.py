@@ -344,6 +344,7 @@ class Tender(Base, TimestampMixin):
         default=DocumentAccessStatus.NOT_CHECKED,
         server_default=text("'not_checked'"),
     )
+    document_access_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     documents: Mapped[list[TenderDocument]] = relationship(
         back_populates="tender",

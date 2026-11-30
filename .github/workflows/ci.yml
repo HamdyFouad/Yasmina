@@ -109,6 +109,7 @@ jobs:
           grep -q "ALTER TABLE email_messages ADD COLUMN draft_offer_id" migration.sql
           grep -q "ALTER TABLE customer_offers ADD COLUMN supplier_id" migration.sql
           grep -q "fk_customer_offers_supplier_id" migration.sql
+          grep -q "ALTER TABLE tenders ADD COLUMN document_access_reason" migration.sql
           grep -q "INSERT INTO alembic_version" migration.sql
 
       - name: Ensure .env is not tracked

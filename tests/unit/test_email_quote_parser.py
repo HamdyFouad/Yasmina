@@ -103,6 +103,36 @@ def test_message_without_prices_is_no_quote_found() -> None:
     assert parsed.quote.confidence == 0.0
 
 
+def test_pdf_attachment_wins_over_the_earlier_body_quote() -> None:
+    attachment = QuoteAttachmentText(
+        filename="updated-quote.pdf",
+        text=(
+            "[Page 1]\n"
+            "Pos. | Artikel | Menge | Preis je VE\n"
+            "1 | Nitrilhandschuhe blau | 10 | 12,50\n"
+            "Lieferzeit: 3 Werktage\n"
+            "Zahlungsbedingungen: 10 Tage netto.\n"
+        ),
+    )
+
+    parsed = parse_supplier_quote(
+        subject="Re: RFQ TENDER-5",
+        body_text=(
+            "Please find the updated PDF quotation attached.\n"
+            "Pos. | Artikel | Menge | Preis je VE\n"
+            "1 | Nitrilhandschuhe blau | 10 | 10,00\n"
+            "Lieferzeit: 10 Werktage\n"
+        ),
+        attachments=(attachment,),
+    )
+
+    assert parsed.status is EmailQuoteParseStatus.EXTRACTED
+    assert parsed.quote.line_items[0].source == "PDF attachment: updated-quote.pdf"
+    assert parsed.quote.line_items[0].unit_price_net == "12.5"
+    assert parsed.quote.lead_time_text == "3 Werktage"
+    assert parsed.quote.source_evidence[0].startswith("PDF attachment: updated-quote.pdf")
+
+
 def test_strip_html_preserves_table_rows_for_reparsing() -> None:
     text = strip_html(
         "<p>Offer</p><table><tr><th>Pos.</th><th>Artikel</th><th>Preis je VE</th></tr>"

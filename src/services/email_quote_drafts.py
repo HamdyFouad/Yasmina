@@ -8,11 +8,19 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import Settings
 from src.models.email_quotes import ExtractedQuoteLine, ExtractedSupplierQuote
-from src.models.enums import AuditEventType, Currency, CustomerOfferStatus, UnitOfMeasure
+from src.models.enums import (
+    AuditEventType,
+    Currency,
+    CustomerOfferStatus,
+    EmailDirection,
+    UnitOfMeasure,
+)
+from src.models.orm import CustomerOffer as CustomerOfferORM
 from src.models.orm import EmailMessage
 from src.models.schemas import (
     CustomerOffer,
@@ -169,15 +177,32 @@ def _notes(
     message: EmailMessage,
     quote: ExtractedSupplierQuote,
     defaulted_quantities: int,
+    supersedes: str | None = None,
 ) -> str:
     supplier = message.from_name or message.from_email
     evidence = "\n".join(f"- {item}" for item in quote.source_evidence[:8])
+    pdf_sources = list(
+        dict.fromkeys(line.source for line in quote.line_items if line.source.startswith("PDF attachment:"))
+    )
     parts = [
         "Automatically created from a synced supplier e-mail.",
         f"Email message ID: {message.id}",
-        f"Supplier: {supplier} <{message.from_email}>",
-        f"Subject: {message.subject}",
     ]
+    if message.provider_thread_id:
+        parts.append(f"Mail thread ID: {message.provider_thread_id}")
+    parts.extend(
+        [
+            f"Supplier: {supplier} <{message.from_email}>",
+            f"Subject: {message.subject}",
+        ]
+    )
+    if supersedes is not None:
+        parts.append(
+            f"Supersedes draft offer {supersedes} from an earlier reply in this thread; "
+            "it was kept unchanged for history."
+        )
+    if pdf_sources:
+        parts.extend(f"Quoted from {source}" for source in pdf_sources[:3])
     if defaulted_quantities:
         parts.append(
             "Review required: the supplier e-mail did not state a quantity for "
@@ -215,6 +240,7 @@ def _draft_offer(
     quote: ExtractedSupplierQuote,
     settings: Settings,
     actor: str,
+    supersedes: str | None = None,
 ) -> CustomerOffer | None:
     lines, defaulted_quantities = _offer_lines(quote, tender)
     if not lines:
@@ -246,6 +272,7 @@ def _draft_offer(
             message=message,
             quote=quote,
             defaulted_quantities=defaulted_quantities,
+            supersedes=supersedes,
         ),
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
@@ -265,6 +292,32 @@ async def _heal_supplier_link(
     healed = offer.model_copy(update={"supplier_id": supplier_id})
     stored = await offers.save(healed, commit=True)
     return stored.offer
+
+
+async def _superseded_offer_number(
+    session: AsyncSession,
+    message: EmailMessage,
+) -> str | None:
+    """Find the draft created by an earlier reply in the same mail thread."""
+
+    thread_id = message.provider_thread_id
+    if not thread_id or message.matched_tender_id is None:
+        return None
+    statement = (
+        select(CustomerOfferORM.offer_number)
+        .join(EmailMessage, EmailMessage.draft_offer_id == CustomerOfferORM.id)
+        .where(
+            EmailMessage.account_id == message.account_id,
+            EmailMessage.provider_thread_id == thread_id,
+            EmailMessage.id != message.id,
+            EmailMessage.direction == EmailDirection.INBOUND,
+            EmailMessage.matched_tender_id == message.matched_tender_id,
+            EmailMessage.received_at < message.received_at,
+        )
+        .order_by(EmailMessage.received_at.desc())
+        .limit(1)
+    )
+    return (await session.execute(statement)).scalars().first()
 
 
 async def create_draft_offer_from_quote(
@@ -311,12 +364,14 @@ async def create_draft_offer_from_quote(
     stored_tender: Any = await TenderRepository(session).get(tender_id)
     if stored_tender is None:
         return None, False
+    supersedes = await _superseded_offer_number(session, message)
     offer = _draft_offer(
         message=message,
         tender=stored_tender.tender,
         quote=quote,
         settings=settings,
         actor=actor,
+        supersedes=supersedes,
     )
     if offer is None:
         return None, False
@@ -345,6 +400,13 @@ async def create_draft_offer_from_quote(
             "line_count": len(stored.offer.lines),
             "total_net": str(stored.offer.total_net),
             "confidence": quote.confidence,
+            "thread_id": message.provider_thread_id,
+            "supersedes_offer_number": supersedes,
+            "source_attachments": list(
+                dict.fromkeys(
+                    line.source for line in quote.line_items if line.source.startswith("PDF attachment:")
+                )
+            ),
         },
         commit=False,
     )

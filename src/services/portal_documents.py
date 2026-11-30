@@ -19,6 +19,7 @@ __all__ = [
     "DocumentCandidate",
     "extract_document_candidates",
     "extract_documents_url",
+    "extract_external_document_pages",
     "is_login_wall",
     "strip_session_id",
 ]
@@ -63,6 +64,14 @@ _LOGIN_HINTS = (
     "please log in",
 )
 _LOGIN_URL_PARTS = ("login", "anmelden", "signin", "register", "registrier")
+_EXTERNAL_PAGE_HINTS = (
+    "vergabe",
+    "ausschreibung",
+    "tender",
+    "procurement",
+    "bekanntmachung",
+    "submission",
+)
 _FILE_URL_RE = re.compile(
     r"https?://[^\s\"'<>]+?(?:\.zip|\.pdf|\.xlsx|\.xls|\.docx|\.x83|\.d83|\.x84)"
     r"(?:\?[^\s\"'<>]*)?",
@@ -175,6 +184,54 @@ def extract_documents_url(html: str, page_url: str) -> str | None:
     ):
         return match.group(0)
     return None
+
+
+def extract_external_document_pages(
+    html: str,
+    page_url: str,
+    *,
+    limit: int = 3,
+) -> list[str]:
+    """Find external procurement/buyer pages referenced by a notice.
+
+    Only links on another host are returned: same-host documents pages are
+    already fetched through ``documents_url``, while external buyer portals are
+    followed one level deep so their public document listings and ZIP packages
+    can be harvested. Login/registration links and direct file links are
+    excluded; robots.txt enforcement happens in the scraper itself.
+    """
+
+    soup = BeautifulSoup(html, "html.parser")
+    base_url = str(page_url)
+    base_host = urlsplit(base_url).netloc.casefold()
+    found: list[str] = []
+    seen: set[str] = set()
+    for anchor in soup.select("a[href], [data-href], [data-url]"):
+        raw_url = str(anchor.get("href") or anchor.get("data-href") or anchor.get("data-url") or "")
+        raw_url = raw_url.strip()
+        if not raw_url or raw_url.startswith(("#", "javascript:", "mailto:")):
+            continue
+        absolute = strip_session_id(urljoin(base_url, raw_url))
+        parts = urlsplit(absolute)
+        if parts.scheme not in {"http", "https"}:
+            continue
+        if parts.netloc.casefold() == base_host:
+            continue
+        if any(part in absolute.casefold() for part in _LOGIN_URL_PARTS):
+            continue
+        label = _clean(anchor.get_text(" ", strip=True))
+        if _is_attachment(absolute, label):
+            continue
+        haystack = f"{absolute} {label}".casefold()
+        if not any(hint in haystack for hint in (*_DOCUMENT_CONTAINER_HINTS, *_EXTERNAL_PAGE_HINTS)):
+            continue
+        if absolute in seen:
+            continue
+        seen.add(absolute)
+        found.append(absolute)
+        if len(found) >= limit:
+            break
+    return found
 
 
 def is_login_wall(

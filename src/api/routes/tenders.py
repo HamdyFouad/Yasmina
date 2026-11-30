@@ -138,6 +138,7 @@ def _stored_payload(stored: StoredTender, *, include_documents: bool = False) ->
     payload["portal_url"] = portal_url
     payload["source_url"] = stored.tender.source_reference
     payload["document_access_status"] = stored.document_access_status
+    payload["document_access_reason"] = stored.document_access_reason
     payload["qualification"] = qualification_dict(stored.qualification)
     payload["document_count"] = len(stored.documents)
     if include_documents:
@@ -784,6 +785,7 @@ async def fetch_tender_documents(
         "documents_fetched": result.documents_fetched,
         "documents_skipped": result.documents_skipped,
         "login_required": result.login_required,
+        "document_access_reason": getattr(result, "document_access_reason", None),
         "milestones_filled": result.milestones_filled,
         "errors": result.errors,
         "qualification": (

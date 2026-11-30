@@ -445,7 +445,9 @@ class EmailAccountService:
         draft_offers_created = 0
         last_received = cursor
         seen: set[str] = set()
-        for summary in summaries:
+        # Oldest first: a later reply in the same thread can then supersede the
+        # draft created from the earlier message during the same sync pass.
+        for summary in sorted(summaries, key=lambda item: item.received_at):
             try:
                 if summary.message_id in seen:
                     continue

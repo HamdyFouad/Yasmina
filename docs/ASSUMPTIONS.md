@@ -1823,6 +1823,17 @@ zeros persist; it is not the default pass criterion.
   content/attachments when possible, falls back to stored text, updates the
   parsed JSON/status and reuses or creates the same draft offer. It never creates
   a second offer for the same message.
+- **Thread replies with PDF quotes.** Each inbound message is parsed from its own
+  body and attachments; a thread's earlier parse is never reused. A sync pass
+  processes messages oldest-first so an older reply's draft exists before the
+  newer reply is parsed; a later reply whose attachment yields a quote creates
+  the next deterministic draft and notes `Quoted from PDF attachment: <filename>`
+  and `Supersedes draft offer <number>`. The earlier draft is not mutated, which
+  preserves history and keeps `email_messages.draft_offer_id` (unique) as the
+  single source link. When a PDF is present its tables and metadata lead (the
+  body follows and is de-duplicated), so an updated PDF supersedes older body
+  prices; re-syncing the same `provider_message_id` and manual re-parse reuse the
+  existing draft instead of creating another.
 - **Freshness and UI.** Opening `/email-accounts` or a tender e-mail thread as
   admin/sales checks `/email-accounts/sync-status`; active accounts whose
   `last_synced_at` is absent or older than two minutes are synced once, with a
@@ -1863,5 +1874,29 @@ zeros persist; it is not the default pass criterion.
   pushed to the download shelf. Office, spreadsheet and GAEB files show the text
   extracted during ingestion (already bounded); quarantined or unscanned rows are
   refused by all three document endpoints. `TENDER_DOCUMENT_VIEWED` records the
-  inline view in the audit chain.
+  inline view in the audit chain. Every row exposes both the double-click
+  shortcut and an explicit `View <filename>` button, so keyboard users never need
+  a pointer.
+
+## External document discovery assumptions (2026-11)
+
+- **Bounded multi-hop harvest.** `POST /tenders/{id}/documents/fetch` reads the
+  tender notice, follows the discovered `documents_url` and up to three external
+  buyer/procurement pages linked from either page, then downloads the file and
+  ZIP links found there. Relative links resolve against the page that contained
+  them; same-host pages are not duplicated, login/registration links and direct
+  file links are excluded from the external-page set, and redirects are followed
+  by the scraper.
+- **Compliance.** `robots.txt` is checked for every fetched URL (including
+  external hosts) before the request; robots denials are recorded as errors and
+  never bypassed. No login wall, CAPTCHA or authenticated endpoint is circumvented.
+- **Partial success and status.** Public files retrieved before a later hop fails
+  are still stored. The known `documents_url` is always preserved (never cleared
+  by a failed hop) and the first failure is persisted in
+  `tenders.document_access_reason` (migration `0028`). A login/registration wall
+  sets `document_access_status=portal_login_required`; 404, robots, network or
+  unexpected failures without a login wall set `error`. The API response and the
+  `TENDER_DOCUMENTS_FETCHED` audit payload carry the same reason, and the
+  dashboard shows it under the Important Links card so the operator can open
+  `Procurement documents` directly.
 

@@ -679,6 +679,221 @@ async def test_email_sync_scans_attachment_and_extracts_quote() -> None:
         await dispose_engine()
 
 
+class ThreadReplyPdfMail:
+    """Thread where the first reply quotes in the body and the second attaches a PDF."""
+
+    def __init__(self, tender_number: str) -> None:
+        self.tender_number = tender_number
+        self.downloaded: list[str] = []
+        self.now = datetime.now(UTC)
+
+    def _summary(
+        self,
+        message_id: str,
+        *,
+        received_at: datetime,
+        has_attachments: bool,
+    ) -> ZohoMessageSummary:
+        return ZohoMessageSummary(
+            message_id=message_id,
+            thread_id="thread-quote-1",
+            folder_id="inbox",
+            from_email="thread-supplier@example.de",
+            from_name="Thread Supplier",
+            to_emails=("sales+thread@oneeuro.net",),
+            cc_emails=(),
+            subject=f"Re: RFQ {self.tender_number}",
+            summary="Updated quotation",
+            received_at=received_at,
+            is_unread=True,
+            has_attachments=has_attachments,
+        )
+
+    async def messages(self, *args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+        start = int(kwargs.get("start") or 1)
+        if start > 1:
+            return []
+        return [
+            self._summary(
+                "quote-reply-2",
+                received_at=self.now,
+                has_attachments=True,
+            ),
+            self._summary(
+                "quote-reply-1",
+                received_at=self.now - timedelta(hours=1),
+                has_attachments=False,
+            ),
+        ]
+
+    async def message_content(
+        self,
+        token: str,
+        account_id: str,
+        message_id: str,
+        *,
+        folder_id: str | None = None,
+    ):
+        if message_id == "quote-reply-1":
+            return ZohoMessageContent(
+                message_id=message_id,
+                html=None,
+                text=(
+                    "Pos. | Artikel | Menge | Preis je VE\n"
+                    "1 | Toilettenpapier 3-lagig | 10 | 10,00\n"
+                    "Lieferzeit: 10 Werktage\n"
+                ),
+                subject=f"Re: RFQ {self.tender_number}",
+            )
+        return ZohoMessageContent(
+            message_id=message_id,
+            html=None,
+            text="Please find our updated quotation in the attached PDF.",
+            subject=f"Re: RFQ {self.tender_number}",
+        )
+
+    async def attachment_info(
+        self,
+        token: str,
+        account_id: str,
+        folder_id: str,
+        message_id: str,
+    ):
+        if message_id != "quote-reply-2":
+            return []
+        return [ZohoAttachment(attachment_id="pdf-1", name="updated-quote.pdf", size=2048)]
+
+    async def download_attachment(
+        self,
+        token: str,
+        account_id: str,
+        folder_id: str,
+        message_id: str,
+        attachment_id: str,
+    ):
+        self.downloaded.append(f"{message_id}:{attachment_id}")
+        return _quote_pdf_bytes()
+
+
+async def test_thread_reply_pdf_is_extracted_and_supersedes_the_earlier_draft() -> None:
+    suffix = datetime.now(UTC).strftime("%H%M%S%f")
+    config = settings()
+    factory = get_session_factory(config)
+    supplier_id = uuid4()
+    tender_id = uuid4()
+    account_id = None
+    try:
+        async with factory() as session:
+            supplier = Supplier(
+                id=supplier_id,
+                name=f"THREAD-SUP-{suffix}",
+                email="thread-supplier@example.de",
+                country_code="DE",
+            )
+            tender = Tender(
+                id=tender_id,
+                tender_number=f"TENDER-THREAD-{suffix}",
+                title="Hygiene paper",
+                client_name="Stadt Muster",
+                procedure=ProcurementProcedure.OPEN_PROCEDURE,
+                source_format=TenderSourceFormat.PORTAL,
+                submission_deadline=datetime.now(UTC) + timedelta(days=10),
+                currency=Currency.EUR,
+                status=TenderStatus.PUBLISHED,
+                vat_rate=Decimal("0.1900"),
+                cpv_codes=["33760000"],
+                metadata_json={},
+            )
+            session.add_all([supplier, tender])
+            await session.commit()
+
+            cipher = EmailTokenCipher.from_settings(config)
+            accounts = EmailAccountRepository(session)
+            account = await accounts.upsert_connected(
+                email_address=f"sales+thread-{suffix}@oneeuro.net",
+                display_name="Sales thread",
+                provider_account_id="thread-42",
+                scopes=("ZohoMail.accounts.READ", "ZohoMail.messages.ALL"),
+                encrypted_access_token=cipher.encrypt("access-1"),
+                encrypted_refresh_token=cipher.encrypt("refresh-1"),
+                token_expires_at=datetime.now(UTC) + timedelta(hours=1),
+                connected_by="admin",
+            )
+            account_id = account.id
+            mail = ThreadReplyPdfMail(tender.tender_number)
+            service = EmailAccountService(
+                session,
+                config,
+                oauth=FakeOAuth(),  # type: ignore[arg-type]
+                mail=mail,  # type: ignore[arg-type]
+                cipher=cipher,
+                scanner=FakeScanner(),  # type: ignore[arg-type]
+            )
+
+            result = await service.sync_account(account.id, actor="test")
+
+            assert result.fetched == 2
+            assert result.stored == 2
+            assert result.attachments_scanned == 1
+            assert result.quotes_extracted == 2
+            assert result.draft_offers_created == 2
+            assert mail.downloaded == ["quote-reply-2:pdf-1"]
+
+            messages = await service.messages.list_messages(tender_id=tender_id)
+            by_provider = {view.provider_message_id: view for view in messages}
+            first = by_provider["quote-reply-1"]
+            second = by_provider["quote-reply-2"]
+            assert first.draft_offer_id is not None
+            assert second.draft_offer_id is not None
+            assert second.draft_offer_id != first.draft_offer_id
+
+            parsed = second.parsed_quote_json
+            assert parsed is not None
+            assert parsed["line_items"][0]["unit_price_net"] == "25.6"
+            assert any(
+                evidence.startswith("PDF attachment: updated-quote.pdf")
+                for evidence in parsed["source_evidence"]
+            )
+
+            offers = await OfferRepository(session).get(second.draft_offer_id)
+            assert offers is not None
+            updated = offers.offer
+            first_offer = await OfferRepository(session).get(first.draft_offer_id)
+            assert first_offer is not None
+            assert updated.supplier_id == supplier_id
+            assert updated.source_email_id == second.id
+            assert updated.source_email_subject == f"Re: RFQ {tender.tender_number}"
+            assert "Quoted from PDF attachment: updated-quote.pdf" in (updated.notes or "")
+            assert f"Supersedes draft offer {first_offer.offer.offer_number}" in (updated.notes or "")
+
+            reparse_view, created, extracted = await service.reparse_message(second.id, actor="test")
+            assert created is False
+            assert extracted is True
+            assert reparse_view.draft_offer_number == updated.offer_number
+            offer_ids = (
+                (await session.execute(select(CustomerOffer.id).where(CustomerOffer.tender_id == tender_id)))
+                .scalars()
+                .all()
+            )
+            assert len(offer_ids) == 2
+
+            await accounts.delete(account.id)
+            account_id = None
+            await session.execute(delete(CustomerOffer).where(CustomerOffer.tender_id == tender_id))
+            await session.execute(delete(Tender).where(Tender.id == tender_id))
+            await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
+            await session.commit()
+    finally:
+        if account_id is not None:
+            async with factory() as session:
+                await EmailAccountRepository(session).delete(account_id)
+                await session.execute(delete(CustomerOffer).where(CustomerOffer.tender_id == tender_id))
+                await session.execute(delete(Tender).where(Tender.id == tender_id))
+                await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
+                await session.commit()
+        await dispose_engine()
+
+
 class RefreshingOAuth:
     def __init__(self) -> None:
         self.calls = 0

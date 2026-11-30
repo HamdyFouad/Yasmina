@@ -307,6 +307,19 @@ export function TenderImportantLinksAndDocuments({
               Login required
             </Badge>
           ) : null}
+          {emptyStatus === 'error' && tender.document_access_reason ? (
+            <Badge variant="destructive" className="self-center">
+              Portal fetch failed
+            </Badge>
+          ) : null}
+          {tender.document_access_reason ? (
+            <p
+              data-testid="document-access-reason"
+              className="w-full text-xs text-muted-foreground"
+            >
+              {tender.document_access_reason}
+            </p>
+          ) : null}
         </CardContent>
       </Card>
 

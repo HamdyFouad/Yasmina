@@ -154,6 +154,7 @@ export interface Tender {
   created_at: string
   updated_at: string
   document_access_status?: DocumentAccessStatus
+  document_access_reason?: string | null
   document_count?: number
   documents?: TenderDocumentRecord[]
   qualification?: TenderQualification | null

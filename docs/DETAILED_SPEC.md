@@ -250,14 +250,19 @@ the public health surface.
 - Every extracted inbound quote linked to a tender creates one `DRAFT` customer
   offer (zero-margin, review required) with a deterministic
   `DRAFT-<message>` number, `supplier_id`, source notes and an
-  `OFFER_DRAFT_CREATED_FROM_EMAIL` audit event. The offer detail/list DTOs expose
-  `supplier_id`, `supplier_name`, `supplier_email`, `source_email_id` and
+  `OFFER_DRAFT_CREATED_FROM_EMAIL` audit event. Messages are parsed
+  individually and oldest-first within a sync pass, so a later thread reply with
+  an updated PDF creates the newest draft (PDF-first parsing, evidence prefixed
+  `PDF attachment: <filename>`) and records `Quoted from PDF attachment: …` plus
+  `Supersedes draft offer <earlier>` in its notes; the earlier draft stays
+  unchanged for history. The offer detail/list DTOs expose `supplier_id`,
+  `supplier_name`, `supplier_email`, `source_email_id` and
   `source_email_subject`; the source e-mail is derived from the unique
   `email_messages.draft_offer_id`, so the mailbox row stays the single owner of
   that link. Migration `0027` adds `customer_offers.supplier_id` (FK
   `suppliers.id`, `ON DELETE SET NULL`, indexed). Re-sync and manual re-parse
-  reuse the same offer; messages without quantities use tender quantities where
-  possible and otherwise set quantity 1 with a review warning.
+  reuse the same draft per message; messages without quantities use tender
+  quantities where possible and otherwise set quantity 1 with a review warning.
 - The `/email-accounts` admin page has no password fields. It shows a setup
   guide when OAuth client settings are missing, account cards with status,
   default-sender and sync controls, throttled auto-sync on open when
@@ -353,16 +358,23 @@ quarantine state, retention jobs and object/artifact ownership.
   `GET /tenders/{id}/documents/{doc_id}/preview` classifies a document as
   `pdf|image|text|binary` and returns bounded extracted text plus API paths,
   `GET /tenders/{id}/documents/download-all` streams a grouped ZIP and
-  `POST /tenders/{id}/documents/fetch` performs an on-demand public portal
-  harvest, fills missing timeline fields and refreshes qualification. All are
-  authenticated, tender-scoped and audited; downloads, views and previews refuse
-  quarantined or unscanned rows. The tender workspace opens the in-app viewer on
-  double-click or through the accessible `View` button (PDF via the browser's
-  native embed when `navigator.pdfViewerEnabled`, otherwise a pdf.js canvas
-  fallback so the file is never silently downloaded; images inline; office,
-  spreadsheet and GAEB files as extracted text) with zoom, page and
-  open-in-new-tab controls while single-file download and `Download all as ZIP`
-  stay unchanged.
+  `POST /tenders/{id}/documents/fetch` performs an on-demand multi-hop public
+  harvest: it follows the notice, `documents_url`, external buyer/procurement
+  pages linked from either page and finally the file/ZIP links, with redirects
+  followed by the scraper and `robots.txt` enforced before every request. Login
+  walls, 401/403, 404 and robots denials never bypass authentication; they keep
+  the known `documents_url`, store the first failure in
+  `tenders.document_access_reason` (migration `0028`) and set
+  `document_access_status` to `portal_login_required` (with status and reason
+  reported) or `error`. Publicly retrievable notice files are still ingested
+  before any later hop fails. All endpoints are authenticated, tender-scoped and
+  audited; downloads, views and previews refuse quarantined or unscanned rows.
+  The tender workspace opens the in-app viewer on double-click or through the
+  explicit, keyboard-activatable `View` button (PDF via the browser's native
+  embed when `navigator.pdfViewerEnabled`, otherwise a pdf.js canvas fallback so
+  the file is never silently downloaded; images inline; office, spreadsheet and
+  GAEB files as extracted text) with zoom, page and open-in-new-tab controls
+  while single-file download and `Download all as ZIP` stay unchanged.
 - `connected_email_accounts` stores one OAuth mailbox per provider account id:
   address, provider, region domains, granted scopes, Fernet-sealed access/refresh
   tokens, expiry, sync cursor, status and default-sender flag. Tokens and the

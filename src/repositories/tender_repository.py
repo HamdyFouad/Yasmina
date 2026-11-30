@@ -36,6 +36,7 @@ class StoredTender:
     source_path: Path | None = None
     source_object: str | None = None
     document_access_status: str | None = None
+    document_access_reason: str | None = None
     qualification: Any = None
     documents: tuple[Any, ...] = ()
 
@@ -368,6 +369,7 @@ class TenderRepository:
                 if getattr(orm, "document_access_status", None) is not None
                 else None
             ),
+            document_access_reason=getattr(orm, "document_access_reason", None),
             qualification=getattr(orm, "qualification", None),
             documents=tuple(getattr(orm, "documents", ()) or ()),
         )
@@ -390,6 +392,7 @@ class TenderRepository:
             "contract_start_at",
             "contract_end_at",
             "document_access_status",
+            "document_access_reason",
         }
         orm = await self.session.get(TenderORM, tender_id)
         if orm is None:

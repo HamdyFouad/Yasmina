@@ -33,12 +33,13 @@ from src.models.enums import (
 from src.models.orm import TenderDocument
 from src.repositories.tender_repository import StoredTender, TenderRepository
 from src.scrapers.api_feeds import TEDNoticeData, parse_ted_notice_xml
-from src.scrapers.base_scraper import BaseScraper, ScraperHTTPError
+from src.scrapers.base_scraper import BaseScraper, ScraperHTTPError, ScraperRobotsError
 from src.services.audit_service import AuditService, AuditServiceError
 from src.services.portal_documents import (
     DocumentCandidate,
     extract_document_candidates,
     extract_documents_url,
+    extract_external_document_pages,
     is_login_wall,
     strip_session_id,
 )
@@ -70,6 +71,7 @@ class PortalFetchResult:
     milestones_filled: int
     errors: list[str] = field(default_factory=list)
     document_rows: list[TenderDocument] = field(default_factory=list)
+    document_access_reason: str | None = None
 
 
 class PortalDocumentFetcher:
@@ -226,17 +228,25 @@ class PortalDocumentFetcher:
             access_status = DocumentAccessStatus.PORTAL_LOGIN_REQUIRED
         elif fetched_rows:
             access_status = DocumentAccessStatus.DOWNLOADED
-        elif documents_url is None:
-            access_status = DocumentAccessStatus.NO_ATTACHMENTS
-        else:
+        elif errors or documents_url is not None:
             access_status = DocumentAccessStatus.ERROR
+        else:
+            access_status = DocumentAccessStatus.NO_ATTACHMENTS
+
+        access_reason: str | None = None
+        if access_status in {
+            DocumentAccessStatus.PORTAL_LOGIN_REQUIRED,
+            DocumentAccessStatus.ERROR,
+        }:
+            access_reason = (errors[0] if errors else "no public documents were found")[:500]
 
         await self.tender_repository.update_tender_fields(
             tender_id,
             {
                 "documents_url": documents_url,
-                **timeline,
                 "document_access_status": access_status,
+                "document_access_reason": access_reason,
+                **timeline,
             },
         )
         filled = sum(
@@ -262,6 +272,8 @@ class PortalDocumentFetcher:
                     "documents_skipped": skipped,
                     "login_required": login_required,
                     "milestones_filled": filled,
+                    "document_access_status": access_status.value,
+                    "document_access_reason": access_reason,
                     "errors": errors[:20],
                 },
             )
@@ -276,6 +288,7 @@ class PortalDocumentFetcher:
             milestones_filled=filled,
             errors=errors,
             document_rows=fetched_rows,
+            document_access_reason=access_reason,
         )
 
     async def fetch(self, tender_id: UUID, *, actor: str) -> PortalFetchResult:
@@ -302,7 +315,7 @@ class PortalDocumentFetcher:
         timeline = self._timeline_values(stored)
         text_chunks: list[str] = []
         candidates: dict[str, DocumentCandidate] = {}
-
+        external_pages: list[str] = []
         visited_urls = {portal_url}
         ted_id = self._ted_notice_id(stored, portal_url)
         if ted_id is not None:
@@ -324,23 +337,35 @@ class PortalDocumentFetcher:
         else:
             try:
                 notice_page = await scraper.fetch(portal_url)
+            except ScraperRobotsError as exc:
+                errors.append(f"portal notice blocked by robots.txt: {exc}")
+            except ScraperHTTPError as exc:
+                if exc.status_code in {401, 403}:
+                    login_required = True
+                    errors.append("portal notice requires login")
+                else:
+                    errors.append(f"portal notice failed: HTTP {exc.status_code}")
             except Exception as exc:
-                raise ValueError(f"portal notice could not be fetched: {exc}") from exc
-            visited_urls.add(notice_page.final_url)
-            text_chunks.append(notice_page.text)
-            if is_login_wall(
-                notice_page.text,
-                status_code=notice_page.status_code,
-                final_url=notice_page.final_url,
-            ):
-                login_required = True
-                errors.append("portal notice requires login")
+                errors.append(f"portal notice could not be fetched: {exc}")
             else:
-                documents_url = documents_url or extract_documents_url(
-                    notice_page.text, notice_page.final_url
+                visited_urls.add(notice_page.final_url)
+                text_chunks.append(notice_page.text)
+                external_pages.extend(
+                    extract_external_document_pages(notice_page.text, notice_page.final_url)
                 )
-                for candidate in extract_document_candidates(notice_page.text, notice_page.final_url):
-                    candidates[candidate.url] = candidate
+                if is_login_wall(
+                    notice_page.text,
+                    status_code=notice_page.status_code,
+                    final_url=notice_page.final_url,
+                ):
+                    login_required = True
+                    errors.append("portal notice requires login")
+                else:
+                    documents_url = documents_url or extract_documents_url(
+                        notice_page.text, notice_page.final_url
+                    )
+                    for candidate in extract_document_candidates(notice_page.text, notice_page.final_url):
+                        candidates[candidate.url] = candidate
 
         if documents_url and documents_url not in visited_urls:
             try:
@@ -359,14 +384,56 @@ class PortalDocumentFetcher:
                         documents_page.text, documents_page.final_url
                     ):
                         candidates[candidate.url] = candidate
+                    documents_url = documents_url or extract_documents_url(
+                        documents_page.text, documents_page.final_url
+                    )
+                    external_pages.extend(
+                        extract_external_document_pages(documents_page.text, documents_page.final_url)
+                    )
+            except ScraperRobotsError as exc:
+                errors.append(f"procurement documents page blocked by robots.txt: {exc}")
             except ScraperHTTPError as exc:
                 if exc.status_code in {401, 403}:
                     login_required = True
                     errors.append("procurement documents page requires login")
                 else:
-                    errors.append(f"procurement documents page failed: {exc}")
+                    errors.append(f"procurement documents page failed: HTTP {exc.status_code}")
             except Exception as exc:
                 errors.append(f"procurement documents page failed: {exc}")
+
+        for external_url in dict.fromkeys(external_pages):
+            if external_url in visited_urls:
+                continue
+            try:
+                external_page = await scraper.fetch(external_url)
+            except ScraperRobotsError as exc:
+                errors.append(f"external document page blocked by robots.txt: {exc}")
+                continue
+            except ScraperHTTPError as exc:
+                if exc.status_code in {401, 403}:
+                    login_required = True
+                    errors.append("external document page requires login")
+                else:
+                    errors.append(f"external document page failed: HTTP {exc.status_code}")
+                continue
+            except Exception as exc:
+                errors.append(f"external document page failed: {exc}")
+                continue
+            visited_urls.add(external_page.final_url)
+            text_chunks.append(external_page.text)
+            if is_login_wall(
+                external_page.text,
+                status_code=external_page.status_code,
+                final_url=external_page.final_url,
+            ):
+                login_required = True
+                errors.append("external document page requires login")
+                continue
+            for candidate in extract_document_candidates(external_page.text, external_page.final_url):
+                candidates[candidate.url] = candidate
+            documents_url = documents_url or extract_documents_url(
+                external_page.text, external_page.final_url
+            )
 
         fetched_rows: list[TenderDocument] = []
         skipped = 0

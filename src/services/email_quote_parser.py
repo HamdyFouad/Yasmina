@@ -373,6 +373,30 @@ def _dedupe_evidence(values: list[str]) -> list[str]:
     return list(dict.fromkeys(value for value in values if value))[:30]
 
 
+def _attachment_lines(
+    attachment: QuoteAttachmentText,
+) -> tuple[list[ExtractedQuoteLine], list[str]]:
+    source = attachment_source_label(attachment.filename)
+    found, found_evidence = _text_rows(attachment.text, source)
+    if not found:
+        found, found_evidence = _regex_lines(attachment.text, source)
+    return found, found_evidence
+
+
+def _body_lines(
+    body_text: str,
+    body_html: str | None,
+) -> tuple[list[ExtractedQuoteLine], list[str]]:
+    if body_html:
+        found, found_evidence = _html_rows(body_html, "email_html")
+        if found:
+            return found, found_evidence
+    found, found_evidence = _text_rows(body_text, "email_body")
+    if found:
+        return found, found_evidence
+    return _regex_lines(body_text, "email_body")
+
+
 def parse_supplier_quote(
     *,
     subject: str,
@@ -381,34 +405,50 @@ def parse_supplier_quote(
     attachments: tuple[QuoteAttachmentText, ...] = (),
     context: str = "",
 ) -> ParsedEmailQuote:
-    """Deterministically extract a supplier quotation from mail content."""
+    """Deterministically extract a supplier quotation from mail content.
+
+    A PDF attachment is treated as the authoritative quote when present: its
+    tables are parsed first, its evidence leads, and its metadata wins over the
+    e-mail body. Replies in a thread commonly carry an updated quote PDF while
+    the body only says "see attached", and an older body may still be quoted.
+    """
 
     del context  # reserved for the optional LLM enrichment path
+    pdf_attachments = tuple(
+        attachment for attachment in attachments if attachment.filename.casefold().endswith(".pdf")
+    )
+    other_attachments = tuple(attachment for attachment in attachments if attachment not in pdf_attachments)
+    ordered_attachments = (*pdf_attachments, *other_attachments) if pdf_attachments else attachments
+
     lines: list[ExtractedQuoteLine] = []
     evidence: list[str] = []
-    if body_html:
-        found, found_evidence = _html_rows(body_html, "email_html")
-        lines.extend(found)
-        evidence.extend(found_evidence)
-    if not lines:
-        found, found_evidence = _text_rows(body_text, "email_body")
-        lines.extend(found)
-        evidence.extend(found_evidence)
-    if not lines:
-        found, found_evidence = _regex_lines(body_text, "email_body")
-        lines.extend(found)
-        evidence.extend(found_evidence)
-    for attachment in attachments:
-        source = attachment_source_label(attachment.filename)
-        found, found_evidence = _text_rows(attachment.text, source)
-        if not found:
-            found, found_evidence = _regex_lines(attachment.text, source)
-        lines.extend(found)
-        evidence.extend(found_evidence)
+    body_lines: list[ExtractedQuoteLine] = []
+    body_evidence: list[str] = []
+    attachment_lines: list[tuple[QuoteAttachmentText, list[ExtractedQuoteLine], list[str]]] = []
+    for attachment in ordered_attachments:
+        found, found_evidence = _attachment_lines(attachment)
+        attachment_lines.append((attachment, found, found_evidence))
+    if pdf_attachments:
+        for _attachment, found, found_evidence in attachment_lines:
+            lines.extend(found)
+            evidence.extend(found_evidence)
+        body_lines, body_evidence = _body_lines(body_text, body_html)
+        lines.extend(body_lines)
+        evidence.extend(body_evidence)
+    else:
+        body_lines, body_evidence = _body_lines(body_text, body_html)
+        lines.extend(body_lines)
+        evidence.extend(body_evidence)
+        for _attachment, found, found_evidence in attachment_lines:
+            lines.extend(found)
+            evidence.extend(found_evidence)
     lines = _dedupe_lines(lines)
 
     html_text = BeautifulSoup(body_html, "html.parser").get_text("\n", strip=True) if body_html else ""
-    combined = "\n".join([body_text, html_text, *(attachment.text for attachment in attachments)])
+    attachment_texts = [attachment.text for attachment in ordered_attachments]
+    body_texts = [body_text, html_text]
+    combined_parts = [*attachment_texts, *body_texts] if pdf_attachments else [*body_texts, *attachment_texts]
+    combined = "\n".join(combined_parts)
     lead_time_text = next(
         (line.lead_time_text for line in lines if line.lead_time_text),
         None,
