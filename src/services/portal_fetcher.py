@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import httpx
 from bs4 import BeautifulSoup
@@ -43,6 +44,7 @@ from src.scrapers.base_scraper import (
 from src.services.audit_service import AuditService, AuditServiceError
 from src.services.hamburg_evergabe import (
     EvaAttachment,
+    canonical_hamburg_details_url,
     collect_public_attachments,
     details_api_url,
     extract_antiforgery_token,
@@ -565,8 +567,9 @@ class HamburgEvergabeAdapter:
 
     async def _fetch(self) -> PortalFetchResult:
         stored = self.stored
-        details_url = self.portal_url
-        documents_url = stored.tender.documents_url or details_url
+        canonical = canonical_hamburg_details_url(self.portal_url)
+        details_url = canonical or self.portal_url
+        documents_url = canonical or stored.tender.documents_url or details_url
         timeline = self.owner._timeline_values(stored)
         scraper = self.scraper
         parsed = parse_hamburg_subproject(details_url)
@@ -698,6 +701,20 @@ class HamburgEvergabeAdapter:
             text_chunks,
             publication_date=stored.tender.publication_date,
         )
+        deadline = stored.tender.submission_deadline
+        if (
+            login_signal
+            and not fetched_rows
+            and isinstance(deadline, datetime)
+            and deadline.tzinfo is not None
+            and deadline < datetime.now(UTC)
+        ):
+            errors.insert(
+                0,
+                "Hamburg eVergabe requires a logged-in bidder after the submission deadline "
+                f"({deadline.astimezone(ZoneInfo('Europe/Berlin')):%d.%m.%Y %H:%M} Europe/Berlin); "
+                "open the portal, download the documents and upload them here manually.",
+            )
         return await self.owner._persist_result(
             stored.tender.id,
             stored,

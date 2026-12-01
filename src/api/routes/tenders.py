@@ -93,6 +93,7 @@ from src.repositories.tender_repository import (
 )
 from src.repositories.user_repository import UserRepository
 from src.services.audit_service import AuditService, AuditServiceError
+from src.services.hamburg_evergabe import canonical_hamburg_details_url
 from src.services.matching_service import HybridMatchingService, MatchingError, MatchResult
 from src.services.portal_fetcher import PortalDocumentFetcher
 from src.services.tender_documents import (
@@ -135,6 +136,9 @@ def _stored_payload(stored: StoredTender, *, include_documents: bool = False) ->
         candidate = (stored.tender.metadata or {}).get("detail_url")
         if isinstance(candidate, str) and candidate.startswith(("http://", "https://")):
             portal_url = candidate
+    canonical_portal_url = canonical_hamburg_details_url(portal_url)
+    if canonical_portal_url is not None:
+        portal_url = canonical_portal_url
     payload["portal_url"] = portal_url
     payload["source_url"] = stored.tender.source_reference
     payload["document_access_status"] = stored.document_access_status

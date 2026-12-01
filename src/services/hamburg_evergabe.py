@@ -25,6 +25,7 @@ __all__ = [
     "EvaAttachment",
     "HAMBURG_EVERGABE_HOST",
     "attachment_url",
+    "canonical_hamburg_details_url",
     "collect_public_attachments",
     "contract_notice_url",
     "details_api_url",
@@ -40,6 +41,13 @@ _DETAILS_RE = re.compile(
     r"(?:/details)?/?$",
     re.IGNORECASE,
 )
+_DEEPLINK_RE = re.compile(
+    r"/evergabe\.bieter/api/supplier/external/deeplink/subproject/"
+    r"(?P<identifier>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
+    r"(?:/[^/]*)?/?$",
+    re.IGNORECASE,
+)
+_DEFAULT_TENANT = "fhh"
 _TOKEN_RE = re.compile(r"auth_token\s*=\s*'([^']+)'")
 _CATEGORY_ORDER = (
     "publication",
@@ -70,22 +78,57 @@ def _origin(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
+def _subproject_parts(url: str) -> tuple[str, str] | None:
+    path = urlsplit(url).path
+    match = _DETAILS_RE.search(path)
+    if match is not None:
+        return match.group("tenant"), match.group("identifier")
+    deeplink = _DEEPLINK_RE.search(path)
+    if deeplink is not None:
+        return _DEFAULT_TENANT, deeplink.group("identifier")
+    return None
+
+
 def is_hamburg_evergabe_url(url: str | None) -> bool:
     if not url:
         return False
     parts = urlsplit(url)
     if parts.netloc.casefold() != HAMBURG_EVERGABE_HOST:
         return False
-    return _DETAILS_RE.search(parts.path) is not None
+    return _subproject_parts(url) is not None
 
 
 def parse_hamburg_subproject(url: str) -> tuple[str, str] | None:
-    """Return ``(tenant, subproject uuid)`` for a supplier-portal detail URL."""
+    """Return ``(tenant, subproject uuid)`` for a detail or deeplink URL."""
 
-    match = _DETAILS_RE.search(urlsplit(url).path)
-    if match is None:
+    return _subproject_parts(url)
+
+
+def canonical_hamburg_details_url(url: str | None) -> str | None:
+    """Resolve a Hamburg subproject deeplink to the public detail page.
+
+    The Hamburg scanner stores the supplier-portal deeplink
+    (``/api/supplier/external/deeplink/subproject/<uuid>``) as
+    ``source_reference``; that endpoint currently redirects to
+    ``ErrorMessage.aspx?ErrorMessageKey=SubProject.NotAvailable``. The public
+    detail page at ``/eva/supplierportal/<tenant>/subproject/<uuid>/details``
+    still lists and serves the documents, so both forms must be recognised.
+    """
+
+    if not url:
         return None
-    return match.group("tenant"), match.group("identifier")
+    parts = _subproject_parts(url)
+    if parts is None:
+        return None
+    tenant, identifier = parts
+    return f"{_origin(url)}/evergabe.bieter/eva/supplierportal/{tenant}/subproject/{identifier}/details"
+
+
+def subproject_identifier(url: str | None) -> str | None:
+    if not url:
+        return None
+    parts = _subproject_parts(url)
+    return parts[1] if parts is not None else None
 
 
 def extract_antiforgery_token(html: str) -> str | None:

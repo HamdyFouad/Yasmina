@@ -1918,4 +1918,18 @@ zeros persist; it is not the default pass criterion.
   entries and 401/403 responses are reported as `portal_login_required` and are
   never bypassed. The 10-attachment cap applies, ordered so notice and tender
   documents are ingested first.
+- **Hamburg deeplinks and the access window.** The Hamburg scanner persists the
+  supplier-portal deeplink
+  (`/api/supplier/external/deeplink/subproject/<uuid>`) as `source_reference`.
+  That endpoint redirects to `ErrorMessage.aspx?ErrorMessageKey=SubProject.NotAvailable`,
+  so both forms are recognised and the adapter (and the tender API's
+  `portal_url`/`documents_url`) resolve to the canonical
+  `/eva/supplierportal/<tenant>/subproject/<uuid>/details` page (`fhh` tenant
+  default for deeplinks without a tenant segment). Public access ends at the
+  submission deadline: the portal then returns 401 for the details JSON and all
+  attachment endpoints. The adapter reports `portal_login_required` with the
+  deadline in `Europe/Berlin` and a manual-upload instruction; it does not
+  attempt an authenticated fetch. Before that deadline the public flow was
+  live-verified against `08de713c-…` (15 attachments discovered, XLSX downloaded
+  through the safety pipeline).
 

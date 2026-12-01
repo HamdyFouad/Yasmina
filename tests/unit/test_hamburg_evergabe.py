@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -15,6 +16,7 @@ from src.scrapers.base_scraper import (
     ScraperHTTPError,
 )
 from src.services.hamburg_evergabe import (
+    canonical_hamburg_details_url,
     collect_public_attachments,
     contract_notice_url,
     details_api_url,
@@ -32,6 +34,10 @@ DETAILS_URL = (
 API_URL = (
     "https://fbhh-evergabe.web.hamburg.de/evergabe.bieter/api/supplier/subproject/"
     f"{SUBPROJECT_ID}/details/fhh"
+)
+DEEPLINK_URL = (
+    "https://fbhh-evergabe.web.hamburg.de/evergabe.bieter/api/supplier/external/"
+    f"deeplink/subproject/{SUBPROJECT_ID}"
 )
 CONTRACT_NOTICE = (
     "https://fbhh-evergabe.web.hamburg.de/evergabe.bieter/api/supplier/subproject/"
@@ -205,7 +211,11 @@ class FakeAudit:
         self.entries.append(kwargs)
 
 
-def make_stored(*, documents_url: str | None = None) -> SimpleNamespace:
+def make_stored(
+    *,
+    documents_url: str | None = None,
+    deadline: datetime | None = None,
+) -> SimpleNamespace:
     tender = SimpleNamespace(
         id=uuid4(),
         tender_number="SBH VOB OV 512-26 IE",
@@ -213,7 +223,7 @@ def make_stored(*, documents_url: str | None = None) -> SimpleNamespace:
         publication_date=None,
         published_at=None,
         questions_deadline_at=None,
-        submission_deadline=None,
+        submission_deadline=deadline,
         bid_opening_at=None,
         contract_start_at=None,
         contract_end_at=None,
@@ -226,6 +236,8 @@ def make_adapter(
     scraper: FakeEvaScraper,
     *,
     documents_url: str | None = None,
+    portal_url: str = DETAILS_URL,
+    deadline: datetime | None = None,
 ) -> tuple[
     HamburgEvergabeAdapter,
     FakeTenderRepository,
@@ -247,7 +259,7 @@ def make_adapter(
         None,  # type: ignore[arg-type]
         fetcher=scraper,  # type: ignore[arg-type]
     )
-    stored = make_stored(documents_url=documents_url)
+    stored = make_stored(documents_url=documents_url, deadline=deadline)
     repository = FakeTenderRepository(stored)
     ingestor = FakeIngestor()
     audit = FakeAudit()
@@ -257,7 +269,7 @@ def make_adapter(
     adapter = HamburgEvergabeAdapter(
         owner,
         stored,
-        DETAILS_URL,
+        portal_url,
         actor="tester",
         scraper=scraper,  # type: ignore[arg-type]
     )
@@ -270,10 +282,14 @@ def test_detects_hamburg_evergabe_details_urls() -> None:
         "https://fbhh-evergabe.web.hamburg.de/evergabe.bieter/eva/supplierportal/fhh/"
         f"subproject/{SUBPROJECT_ID}"
     )
+    assert is_hamburg_evergabe_url(DEEPLINK_URL) is True
     assert is_hamburg_evergabe_url("https://example.com/evergabe/details") is False
     assert parse_hamburg_subproject(DETAILS_URL) == ("fhh", SUBPROJECT_ID)
+    assert parse_hamburg_subproject(DEEPLINK_URL) == ("fhh", SUBPROJECT_ID)
     assert parse_hamburg_subproject("https://example.com/details") is None
     assert details_api_url(DETAILS_URL, "fhh", SUBPROJECT_ID) == API_URL
+    assert canonical_hamburg_details_url(DEEPLINK_URL) == DETAILS_URL
+    assert canonical_hamburg_details_url(DETAILS_URL) == DETAILS_URL
 
 
 def test_extracts_the_antiforgery_token_and_public_attachments() -> None:
@@ -338,6 +354,21 @@ async def test_public_subproject_downloads_notice_tender_and_further_documents()
     assert audit.entries[-1]["event_type"].value == "TENDER_DOCUMENTS_FETCHED"
 
 
+async def test_deeplink_portal_url_is_resolved_to_the_public_details_page() -> None:
+    scraper = FakeEvaScraper(api_payload=payload())
+    adapter, repository, ingestor, _, _ = make_adapter(scraper, portal_url=DEEPLINK_URL)
+
+    result = await adapter.fetch()
+
+    assert DETAILS_URL in scraper.fetched
+    assert DEEPLINK_URL not in scraper.fetched
+    assert result.documents_fetched > 0
+    assert repository.updated is not None
+    assert repository.updated["documents_url"] == DETAILS_URL
+    assert repository.updated["document_access_status"] is DocumentAccessStatus.DOWNLOADED
+    assert ingestor.ingested
+
+
 async def test_login_walled_subproject_keeps_documents_url_and_marks_login_required() -> None:
     login_page = make_page(
         DETAILS_URL,
@@ -382,6 +413,26 @@ async def test_json_api_401_is_reported_as_login_required() -> None:
     assert result.login_required is True
     assert repository.updated is not None
     assert repository.updated["document_access_status"] is DocumentAccessStatus.PORTAL_LOGIN_REQUIRED
+
+
+async def test_login_required_after_deadline_explains_manual_upload() -> None:
+    scraper = FakeEvaScraper(
+        api_error=ScraperHTTPError("unauthorized", status_code=401),
+    )
+    adapter, repository, _, _, _ = make_adapter(
+        scraper,
+        documents_url=DETAILS_URL,
+        deadline=datetime.now(UTC) - timedelta(hours=2),
+    )
+
+    result = await adapter.fetch()
+
+    assert result.login_required is True
+    assert repository.updated is not None
+    assert repository.updated["document_access_status"] is DocumentAccessStatus.PORTAL_LOGIN_REQUIRED
+    assert "after the submission deadline" in (result.document_access_reason or "")
+    assert "Europe/Berlin" in (result.document_access_reason or "")
+    assert "upload them here manually" in (result.document_access_reason or "")
 
 
 async def test_robots_denied_details_page_reports_error_and_keeps_url() -> None:

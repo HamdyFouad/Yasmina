@@ -376,7 +376,13 @@ quarantine state, retention jobs and object/artifact ownership.
   tender/further documents to `further_documents`, file IDs download from
   `/api/supplier/subproject/<uuid>/attachment/<fileId>` (notice via
   `/attachment/contractnotice`), and external share links are followed through
-  the normal public-page harvest. NDA-gated files yield
+  the normal public-page harvest. The scanner stores the supplier-portal
+  deeplink (`/api/supplier/external/deeplink/subproject/<uuid>`) as
+  `source_reference`; the adapter and API payload resolve it to the canonical
+  `/eva/supplierportal/<tenant>/subproject/<uuid>/details` page. After the
+  submission deadline the portal closes anonymous access (details JSON and
+  attachments return 401), reported as `portal_login_required` with a
+  deadline-aware manual-upload instruction. NDA-gated files yield
   `portal_login_required`, never an authenticated bypass. All endpoints are
   authenticated, tender-scoped and audited; downloads, views and previews refuse
   quarantined or unscanned rows. The tender workspace opens the in-app viewer on
