@@ -1935,22 +1935,31 @@ zeros persist; it is not the default pass criterion.
 
 ## Market intelligence & awarded contractors (0029)
 
-- **Source and window.** TED contract-award notices (`notice-type = can`) are the
-  first production source; `source_portal` keeps the enum open for
+- **Source and window.** TED contract-award notices are the first production
+  source; the query includes `can-standard`, `can-social` and `can-tran` (not the
+  invalid legacy alias `can`). `source_portal` keeps the enum open for
   `oeffentliche_vergabe`, `bund` and `manual` rows without a schema change. The
   default sync covers the rolling five calendar years
   (`MARKET_INTELLIGENCE_SYNC_YEARS=5`, so 2022–2026 in 2026). An explicit
   `year` fetches exactly that year and upserts additively: it never deletes or
   duplicates earlier rows, so historical backfills can be layered on the
   default window.
-- **CPV scope.** The default CPV list is `39830000`, `33760000`, `33771000`,
-  `33140000`, `39518000`, `90910000`, `39290000` and `30190000` (cleaning,
-  hygiene, medical consumables, textiles, facility and general supplies),
-  configurable as a CSV through `MARKET_INTELLIGENCE_CPV_CODES`. The optional
-  keyword narrows the same query with a title/winner match. Results are
-  normalized into the strict enums and upserted on
-  `(source_portal, source_notice_id)`; malformed notices are skipped and
-  reported in the sync result instead of aborting the whole run.
+- **Legacy TED notices.** TED's search index exposes `winner-name` for modern
+  eForms award notices (2024 onwards in practice) but many 2022/2023 legacy CAN
+  XML notices carry the contractor only inside the notice XML. Those notices are
+  counted and skipped rather than stored with an invented winner; the sync
+  response reports `skipped_missing_winner` and a per-year warning, so a zero or
+  low count is transparent. Fetching every legacy XML would add thousands of
+  per-notice requests and is deliberately out of scope.
+- **CPV scope.** The default CPV patterns are `3983*`, `3376*`, `3377*`,
+  `3314*`, `3951*`, `9091*`, `3929*` and `3019*` (cleaning, hygiene, medical
+  consumables, textiles, facility and general supplies), configurable as a CSV
+  through `MARKET_INTELLIGENCE_CPV_CODES`. TED treats a trailing `*` as the CPV
+  sub-tree, so `9091*` includes `90911200` building-cleaning services; a plain
+  code remains an exact match. The optional keyword narrows the same query with
+  a title/winner match. Results are normalized into the strict enums and
+  upserted on `(source_portal, source_notice_id)`; malformed notices are skipped
+  and reported in the sync result instead of aborting the whole run.
 - **Winner identity and geography.** `winner_normalized_key` lowercases,
   strips umlauts/diacritics, punctuation and common German legal forms
   (`GmbH`, `mbH`, `AG`, `KG`, `OHG`, `GbR`, `e.K.`, `SE`, `UG`, …) so legal-form
@@ -1971,10 +1980,19 @@ zeros persist; it is not the default pass criterion.
   `winner net value / filtered net value`, both rounded to one decimal.
 - **Award values.** Only disclosed net award values feed volume and value share;
   missing values are stored as `NULL`, never zero-filled, so an undisclosed
-  award still counts as a tender but not as volume. All money is
-  `Decimal`/`NUMERIC(14,2)`; the UI formats with `de-DE`. Rows without an award
-  date fall back to the notice's award year, and a source payload is retained
-  for auditability.
+  award still counts as a tender but not as volume. Negative TED placeholders
+  are discarded as undisclosed. All money is `Decimal`/`NUMERIC(18,2)`; the UI
+  formats with `de-DE`. The award date prefers TED's `winner-decision-date`,
+  then `contract-conclusion-date`, and falls back to the publication date;
+  over-long source strings are truncated to the column widths, and the raw
+  source payload is retained for auditability.
+- **Sync diagnostics and batching.** Each year reports `total_available`,
+  `pages`, `notices`, `skipped`, `skipped_missing_winner` and
+  `skipped_missing_id` alongside fetched/inserted/updated counts. The API also
+  returns `warnings` for zero-result or legacy-only years, and the dashboard
+  shows a warning/error toast instead of a misleading success. Upserts are
+  committed in 500-row chunks because asyncpg rejects statements above 32,767
+  bind parameters (a full year can contain thousands of notices).
 - **Promotion.** `POST /market-intelligence/{award_id}/promote-supplier` is
   admin-only and accepts `relationship_type` =
   `subcontracting_partner|supplier|competitor` (default
@@ -1994,11 +2012,20 @@ zeros persist; it is not the default pass criterion.
   Audit events: `OUTREACH_DRAFT_CREATED`, `OUTREACH_DRAFT_SENT`.
 - **TED limits.** TED is a documented JSON search API, so `robots.txt` does not
   apply; the adapter nevertheless paces pages with
-  `SCRAPER_REQUEST_DELAY_SECONDS`, caps pages at
-  `MARKET_INTELLIGENCE_MAX_PAGES`, and requires `TED_API_KEY` only when the
-  deployment protects the endpoint. It tolerates missing optional fields. If TED
-  is unavailable the sync returns its per-year errors without corrupting
+  `SCRAPER_REQUEST_DELAY_SECONDS`, requests at most 250 notices per page (TED's
+  maximum), caps pages at `MARKET_INTELLIGENCE_MAX_PAGES` (default 20), and
+  requires `TED_API_KEY` only when the deployment protects the endpoint. The
+  field list is limited to TED's supported search fields (`winner-post-code`,
+  `result-value-notice`, `buyer-name`, `contract-tender-id`,
+  `winner-decision-date`, …); unsupported field names would make TED return 400.
+  If TED is unavailable the sync returns its per-year errors without corrupting
   previously stored awards; no partial year is deleted.
+- **Live verification (2026-12-02).** The corrected query stored 5,805 awards
+  from 1,734 winners over the default 2022–2026 run (2023: 159, 2024: 1,778,
+  2025: 1,965, 2026: 1,903; 2022 returned 2,037 legacy notices without a
+  search-index winner and is reported as a warning). The top winner was Wackler
+  Service Group GmbH & Co. KG with 160 wins and €108,839,741.19 disclosed
+  volume.
 - **Migration numbering.** The originally requested `0028_awarded_contracts`
   name was already taken by `0028_document_access_reason`, so the revision is
   `0029_awarded_contracts` (down-revision `0028_document_access_reason`). The

@@ -733,12 +733,16 @@ quarantines, dead-letter/outbox failures and overdue invoices.
 ### Market intelligence and awarded contractors
 
 `python -m src.worker award-sync [--year YYYY] [--keyword TEXT] [--json]` ingests
-TED contract-award notices (`notice-type = can`) for the rolling five-year window
-(`MARKET_INTELLIGENCE_SYNC_YEARS`), filtered by the configured cleaning, hygiene,
-medical, textile, facility and general-supply CPV codes plus an optional keyword.
-Awards upsert on `(source_portal, source_notice_id)`, so an explicit year is an
-additive backfill that never deletes or duplicates earlier rows. Migration `0029`
-owns `awarded_contracts` and `suppliers.relationship_type`.
+TED contract-award notices (`can-standard`, `can-social`, `can-tran`) for the
+rolling five-year window (`MARKET_INTELLIGENCE_SYNC_YEARS`), filtered by the
+configured cleaning, hygiene, medical, textile, facility and general-supply CPV
+prefixes (`9091*`, `3376*`, …) plus an optional keyword. Awards upsert on
+`(source_portal, source_notice_id)` in bounded batches, so an explicit year is
+an additive backfill that never deletes or duplicates earlier rows. The sync
+returns per-year availability/skip diagnostics and warnings; TED exposes winners
+only for modern eForms, so legacy 2022/2023 notices without searchable winner
+data are reported as skipped instead of being stored incorrectly. Migration
+`0029` owns `awarded_contracts` and `suppliers.relationship_type`.
 
 `GET /market-intelligence/winners` and `/analytics` return awarded-tender KPIs,
 unique winners, disclosed net volume, count/value market shares, deterministic

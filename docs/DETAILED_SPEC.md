@@ -278,12 +278,20 @@ the public health surface.
   `small|medium|large` tier from all-time winner stats while the filtered scope
   drives KPIs and shares. Winners sort by wins, share, value, latest award or
   name; awarded tenders sort by date, value, winner, Bundesland or title.
-  `POST /market-intelligence/sync` (admin/sales) runs the TED CAN ingestion for
-  the rolling five-year window or an explicit additive `year`, filtered by
-  cleaning/hygiene/medical/textile/facility CPVs plus an optional keyword; the
-  same job runs through `python -m src.worker award-sync`. Upserts key on
+  `POST /market-intelligence/sync` (admin/sales) runs the TED award ingestion for
+  the rolling five-year window or an explicit additive `year`. The TED query
+  combines `can-standard`, `can-social` and `can-tran`, a publication-date range,
+  `buyer-country = DEU` and CPV prefixes such as `9091*`
+  (cleaning/hygiene/medical/textile/facility supplies), plus an optional
+  title/winner keyword; the same job runs through
+  `python -m src.worker award-sync`. Each response year reports available
+  notices, pages, parsed/skipped counts and warnings, and the structured logs
+  include the query and page totals. Upserts key on
   `(source_portal, source_notice_id)` so backfills never delete or duplicate
-  rows. `POST /market-intelligence/{award_id}/promote-supplier` (admin) creates
+  rows, and are written in bounded 500-row batches to respect asyncpg's bind
+  parameter limit. TED's search index only exposes winners for modern eForms;
+  legacy 2022/2023 notices without a searchable winner are reported as skipped
+  with a warning rather than stored with a fabricated winner. `POST /market-intelligence/{award_id}/promote-supplier` (admin) creates
   or links the winner in the supplier directory with
   `subcontracting_partner|supplier|competitor` and links all of that winner's
   awards. `POST|PUT /market-intelligence/{award_id}/draft-outreach` create and

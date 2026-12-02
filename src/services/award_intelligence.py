@@ -68,15 +68,16 @@ BUNDESLAENDER: tuple[str, ...] = (
 )
 
 DEFAULT_CPV_CODES: tuple[str, ...] = (
-    "39830000",  # cleaning products
-    "33760000",  # toilet paper / hygiene paper
-    "33771000",  # sanitary paper products
-    "33140000",  # medical consumables
-    "39518000",  # hospital linen / textiles
-    "90910000",  # cleaning services
-    "39290000",  # furnishing / general supplies
-    "30190000",  # office supplies
+    "3983*",  # cleaning products
+    "3376*",  # toilet paper / hygiene paper
+    "3377*",  # sanitary paper products
+    "3314*",  # medical consumables
+    "3951*",  # hospital linen / textiles
+    "9091*",  # cleaning services (all sub-codes)
+    "3929*",  # furnishing / general supplies
+    "3019*",  # office supplies
 )
+TED_AWARD_NOTICE_TYPES: tuple[str, ...] = ("can-standard", "can-social", "can-tran")
 
 _PLZ_STATE: dict[str, str] = {
     "01": "Sachsen",
@@ -462,6 +463,31 @@ def _ted_date(value: Any) -> date | None:
         return None
 
 
+def _ted_country(value: Any) -> str:
+    """TED returns ISO-3 country codes; the schema stores ISO-2."""
+
+    text = _ted_scalar(value)
+    if not text:
+        return "DE"
+    code = text.strip().upper()
+    mapping = {
+        "DEU": "DE",
+        "AUT": "AT",
+        "CHE": "CH",
+        "FRA": "FR",
+        "NLD": "NL",
+        "BEL": "BE",
+        "POL": "PL",
+        "CZE": "CZ",
+        "DNK": "DK",
+        "LUX": "LU",
+        "ITA": "IT",
+        "ESP": "ES",
+        "GBR": "GB",
+    }
+    return mapping.get(code, code[:2] if len(code) >= 2 else "DE")
+
+
 def parse_ted_award(notice: Mapping[str, Any]) -> AwardRecord | None:
     """Map one TED CAN search hit to an award record (tolerant field access)."""
 
@@ -471,60 +497,103 @@ def parse_ted_award(notice: Mapping[str, Any]) -> AwardRecord | None:
     notice_id = _ted_scalar(notice.get("publication-number")) or _ted_scalar(notice.get("notice-id"))
     if not notice_id:
         return None
-    award_date = _ted_date(notice.get("publication-date")) or _ted_date(notice.get("award-date"))
+    award_date = (
+        _ted_date(notice.get("winner-decision-date"))
+        or _ted_date(notice.get("contract-conclusion-date"))
+        or _ted_date(notice.get("award-date"))
+        or _ted_date(notice.get("publication-date"))
+    )
     cpv_codes = [
         re.sub(r"[^0-9]", "", value)[:8]
         for value in _ted_values(notice.get("classification-cpv"))
         if re.sub(r"[^0-9]", "", value)
     ]
     city = _ted_scalar(notice.get("winner-city"))
-    postal = _ted_scalar(notice.get("winner-postcode")) or _ted_scalar(notice.get("winner-postal-code"))
+    postal = (
+        _ted_scalar(notice.get("winner-post-code"))
+        or _ted_scalar(notice.get("winner-postcode"))
+        or _ted_scalar(notice.get("winner-postal-code"))
+    )
     value = None
-    for key in ("award-value", "contract-value", "total-value", "value-amount"):
+    for key in (
+        "result-value-notice",
+        "result-value-lot",
+        "award-value",
+        "contract-value",
+        "total-value",
+        "value-amount",
+    ):
         value = _decimal(_ted_scalar(notice.get(key)))
         if value is not None:
             break
+    buyer_city = _ted_scalar(notice.get("buyer-city"))
     return AwardRecord(
         source_portal=AwardSourcePortal.TED,
         source_notice_id=notice_id,
-        tender_reference=_ted_scalar(notice.get("tender-id")) or _ted_scalar(notice.get("procedure-id")),
-        title=_ted_scalar(notice.get("notice-title")) or _ted_scalar(notice.get("title")),
-        description=_ted_scalar(notice.get("description")),
+        tender_reference=(
+            _ted_scalar(notice.get("contract-tender-id"))
+            or _ted_scalar(notice.get("tender-id"))
+            or _ted_scalar(notice.get("procedure-identifier"))
+            or _ted_scalar(notice.get("procedure-id"))
+            or _ted_scalar(notice.get("contract-identifier"))
+        ),
+        title=_ted_scalar(notice.get("notice-title")) or _ted_scalar(notice.get("contract-title")),
+        description=_ted_scalar(notice.get("description-lot"))
+        or _ted_scalar(notice.get("description"))
+        or _ted_scalar(notice.get("description-proc")),
         winner_name=winner_name,
         winner_normalized_key=normalize_winner_key(winner_name),
         winner_street=_ted_scalar(notice.get("winner-address")),
         winner_postal_code=postal,
         winner_city=city,
         winner_bundesland=resolve_bundesland(city=city, postal_code=postal),
-        winner_country=_ted_scalar(notice.get("winner-country")) or "DE",
-        winner_website=_ted_scalar(notice.get("winner-website")),
+        winner_country=_ted_country(notice.get("winner-country")),
+        winner_website=_ted_scalar(notice.get("winner-internet-address"))
+        or _ted_scalar(notice.get("winner-website")),
         winner_email=_ted_scalar(notice.get("winner-email")),
         winner_phone=_ted_scalar(notice.get("winner-phone")),
-        contracting_authority=_ted_scalar(notice.get("contracting-authority"))
-        or _ted_scalar(notice.get("buyer-name")),
-        authority_city=_ted_scalar(notice.get("buyer-city")),
-        authority_bundesland=resolve_bundesland(city=_ted_scalar(notice.get("buyer-city"))),
+        contracting_authority=_ted_scalar(notice.get("buyer-name"))
+        or _ted_scalar(notice.get("contracting-authority")),
+        authority_city=buyer_city,
+        authority_bundesland=resolve_bundesland(city=buyer_city),
         cpv_codes=tuple(dict.fromkeys(cpv_codes)),
         category_label=_category_for_cpv(cpv_codes),
         award_date=award_date,
         award_year=award_date.year if award_date else None,
         awarded_value_net=value,
-        currency=_ted_scalar(notice.get("award-value-cur")) or "EUR",
-        notice_url=f"https://ted.europa.eu/en/notice/-/detail/{quote(notice_id)}",
+        currency=_ted_scalar(notice.get("result-value-cur-notice"))
+        or _ted_scalar(notice.get("result-value-cur-lot"))
+        or _ted_scalar(notice.get("award-value-cur"))
+        or "EUR",
+        notice_url=f"https://ted.europa.eu/de/notice/-/detail/{quote(notice_id)}",
         raw_payload=dict(notice),
     )
 
 
+def _clean_cpv_pattern(code: str) -> str | None:
+    """Normalize a configured CPV code or prefix (``9091*``) for TED."""
+
+    cleaned = re.sub(r"[^0-9*]", "", code.strip())
+    if not cleaned or cleaned.count("*") > 1 or "*" in cleaned[:-1]:
+        return None
+    base = cleaned[:-1] if cleaned.endswith("*") else cleaned
+    if not base or not base.isdigit():
+        return None
+    return cleaned
+
+
 def build_ted_query(year: int, cpv_codes: Sequence[str], keyword: str | None = None) -> str:
-    cpv_clause = " OR ".join(f'classification-cpv="{code}"' for code in cpv_codes)
+    notice_clause = " OR ".join(f"notice-type = {notice_type}" for notice_type in TED_AWARD_NOTICE_TYPES)
     query = (
-        "buyer-country = DEU AND notice-type = can "
+        f"buyer-country = DEU AND ({notice_clause}) "
         f"AND publication-date >= {year}0101 AND publication-date <= {year}1231"
     )
-    if cpv_codes:
+    cpv_patterns = [pattern for code in cpv_codes if (pattern := _clean_cpv_pattern(code))]
+    if cpv_patterns:
+        cpv_clause = " OR ".join(f"classification-cpv={pattern}" for pattern in cpv_patterns)
         query += f" AND ({cpv_clause})"
     if keyword and keyword.strip():
-        escaped = keyword.strip().replace('"', "")
+        escaped = re.sub(r'["\\\\]', "", keyword.strip())
         query += f' AND (notice-title ~ "{escaped}" OR winner-name ~ "{escaped}")'
     return query
 
@@ -535,6 +604,7 @@ class TedAwardSource:
     def __init__(self, settings: Settings, *, client: httpx.AsyncClient | None = None) -> None:
         self.settings = settings
         self._client = client
+        self.last_diagnostics: dict[str, Any] = {}
 
     async def fetch_year(
         self,
@@ -551,31 +621,51 @@ class TedAwardSource:
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
         if self.settings.ted_api_key:
             headers["X-API-KEY"] = self.settings.ted_api_key.get_secret_value()
+        query = build_ted_query(year, cpv_codes, keyword)
+        diagnostics: dict[str, Any] = {
+            "year": year,
+            "query": query,
+            "pages": 0,
+            "notices": 0,
+            "parsed": 0,
+            "skipped": 0,
+            "skipped_missing_winner": 0,
+            "skipped_missing_id": 0,
+            "total_available": 0,
+            "error": None,
+        }
+        self.last_diagnostics = diagnostics
         records: list[AwardRecord] = []
         try:
             for page in range(1, max(self.settings.market_intelligence_max_pages, 1) + 1):
                 payload = {
-                    "query": build_ted_query(year, cpv_codes, keyword),
+                    "query": query,
                     "fields": [
                         "publication-number",
                         "notice-title",
+                        "contract-title",
                         "winner-name",
-                        "winner-address",
                         "winner-city",
-                        "winner-postcode",
+                        "winner-post-code",
                         "winner-country",
                         "winner-email",
-                        "winner-phone",
-                        "winner-website",
-                        "contracting-authority",
+                        "winner-internet-address",
+                        "winner-identifier",
+                        "winner-decision-date",
                         "buyer-name",
                         "buyer-city",
+                        "buyer-post-code",
                         "classification-cpv",
                         "publication-date",
-                        "award-value",
-                        "award-value-cur",
-                        "tender-id",
-                        "procedure-id",
+                        "result-value-notice",
+                        "result-value-cur-notice",
+                        "result-value-lot",
+                        "result-value-cur-lot",
+                        "contract-identifier",
+                        "contract-tender-id",
+                        "procedure-identifier",
+                        "description-lot",
+                        "description-proc",
                     ],
                     "page": page,
                     "limit": self.settings.market_intelligence_page_size,
@@ -587,31 +677,91 @@ class TedAwardSource:
                         headers=headers,
                     )
                 except httpx.HTTPError as exc:
+                    diagnostics["error"] = f"request failed: {exc}"
                     raise AwardSourceError(f"TED award API request failed: {exc}") from exc
                 if response.status_code >= 400:
-                    raise AwardSourceError(
-                        f"TED award API returned {response.status_code}: {response.text[:200]}"
-                    )
-                body = response.json()
+                    detail = response.text[:500]
+                    diagnostics["error"] = f"HTTP {response.status_code}: {detail}"
+                    raise AwardSourceError(f"TED award API returned {response.status_code}: {detail}")
+                try:
+                    body = response.json()
+                except ValueError as exc:
+                    diagnostics["error"] = f"invalid JSON: {exc}"
+                    raise AwardSourceError(f"TED award API returned invalid JSON: {exc}") from exc
                 notices = body.get("notices") if isinstance(body, dict) else None
-                if not isinstance(notices, list) or not notices:
-                    break
-                for notice in notices:
-                    if isinstance(notice, Mapping):
-                        record = parse_ted_award(notice)
-                        if record is not None:
-                            records.append(record)
                 total = int(body.get("totalNoticeCount", 0) or 0) if isinstance(body, dict) else 0
+                diagnostics["pages"] = page
+                diagnostics["total_available"] = total
+                if not isinstance(notices, list) or not notices:
+                    logger.warning(
+                        "TED award search returned no notices year=%s page=%s total=%s query=%s",
+                        year,
+                        page,
+                        total,
+                        query,
+                    )
+                    break
+                diagnostics["notices"] += len(notices)
+                page_skipped = 0
+                for notice in notices:
+                    if not isinstance(notice, Mapping):
+                        page_skipped += 1
+                        diagnostics["skipped_missing_id"] += 1
+                        continue
+                    if not _ted_scalar(notice.get("winner-name")):
+                        # Legacy TED award notices often expose the contractor only
+                        # in the notice XML, not in the search index.
+                        page_skipped += 1
+                        diagnostics["skipped_missing_winner"] += 1
+                        continue
+                    record = parse_ted_award(notice)
+                    if record is None:
+                        page_skipped += 1
+                        diagnostics["skipped_missing_id"] += 1
+                    else:
+                        records.append(record)
+                diagnostics["skipped"] += page_skipped
+                diagnostics["parsed"] = len(records)
+                logger.info(
+                    "TED award search year=%s page=%s notices=%s parsed=%s skipped=%s total=%s",
+                    year,
+                    page,
+                    len(notices),
+                    len(records),
+                    diagnostics["skipped"],
+                    total,
+                )
                 if total and page * self.settings.market_intelligence_page_size >= total:
                     break
                 if len(notices) < self.settings.market_intelligence_page_size:
                     break
+                if page >= max(self.settings.market_intelligence_max_pages, 1):
+                    break
                 # TED enforces rate limits; pace pages with the shared scraper delay.
-                if page < max(self.settings.market_intelligence_max_pages, 1) and (
-                    self.settings.scraper_request_delay_seconds > 0
-                ):
+                if self.settings.scraper_request_delay_seconds > 0:
                     await asyncio.sleep(self.settings.scraper_request_delay_seconds)
+            if not records:
+                logger.warning(
+                    "TED award search produced no award records year=%s notices=%s skipped=%s total=%s query=%s",
+                    year,
+                    diagnostics["notices"],
+                    diagnostics["skipped"],
+                    diagnostics["total_available"],
+                    query,
+                )
+            else:
+                logger.info(
+                    "TED award search complete year=%s fetched=%s pages=%s total=%s",
+                    year,
+                    len(records),
+                    diagnostics["pages"],
+                    diagnostics["total_available"],
+                )
             return records
+        except Exception as exc:
+            diagnostics["error"] = diagnostics["error"] or str(exc)
+            logger.warning("TED award search failed year=%s: %s", year, exc)
+            raise
         finally:
             if owns_client:
                 await client.aclose()
@@ -624,6 +774,12 @@ class TedAwardSource:
 
 def _money_text(value: Decimal) -> str:
     return str(value.quantize(Decimal("0.01")))
+
+
+def _clip(value: str | None, limit: int) -> str | None:
+    """Trim optional TED text to the database column width."""
+
+    return value[:limit] if value else value
 
 
 @dataclass(slots=True)
@@ -1006,33 +1162,41 @@ class AwardIntelligenceService:
             postal_code=record.winner_postal_code,
         )
         award_year = record.award_year or (record.award_date.year if record.award_date else None)
+        if award_year is not None and not 2000 <= award_year <= 2100:
+            award_year = None
+        value = record.awarded_value_net
+        if value is not None and value < 0:
+            # TED occasionally returns -1/negative placeholders for undisclosed values.
+            value = None
         return AwardRecord(
             source_portal=record.source_portal,
-            source_notice_id=record.source_notice_id,
-            title=record.title,
-            tender_reference=record.tender_reference,
+            source_notice_id=_clip(record.source_notice_id, 256) or record.source_notice_id,
+            title=_clip(record.title, 512),
+            tender_reference=_clip(record.tender_reference, 256),
             description=record.description,
-            winner_name=record.winner_name,
-            winner_normalized_key=key,
-            winner_street=record.winner_street,
-            winner_postal_code=record.winner_postal_code,
-            winner_city=record.winner_city,
-            winner_bundesland=bundesland,
-            winner_country=record.winner_country or "DE",
-            winner_website=record.winner_website,
-            winner_email=record.winner_email,
-            winner_phone=record.winner_phone,
-            contracting_authority=record.contracting_authority,
-            authority_city=record.authority_city,
-            authority_bundesland=record.authority_bundesland
-            or resolve_bundesland(city=record.authority_city),
+            winner_name=_clip(record.winner_name, 256) or record.winner_name[:256],
+            winner_normalized_key=_clip(key, 256) or key[:256],
+            winner_street=_clip(record.winner_street, 256),
+            winner_postal_code=_clip(record.winner_postal_code, 16),
+            winner_city=_clip(record.winner_city, 128),
+            winner_bundesland=_clip(bundesland, 64),
+            winner_country=_clip(record.winner_country, 2) or "DE",
+            winner_website=_clip(record.winner_website, 500),
+            winner_email=_clip(record.winner_email, 320),
+            winner_phone=_clip(record.winner_phone, 64),
+            contracting_authority=_clip(record.contracting_authority, 256),
+            authority_city=_clip(record.authority_city, 128),
+            authority_bundesland=_clip(
+                record.authority_bundesland or resolve_bundesland(city=record.authority_city),
+                64,
+            ),
             cpv_codes=record.cpv_codes,
-            category_label=record.category_label or _category_for_cpv(record.cpv_codes),
+            category_label=_clip(record.category_label or _category_for_cpv(record.cpv_codes), 128),
             award_date=record.award_date,
             award_year=award_year,
-            awarded_value_net=record.awarded_value_net,
-            currency=record.currency or "EUR",
-            notice_url=record.notice_url,
+            awarded_value_net=value,
+            currency=_clip(record.currency, 3) or "EUR",
+            notice_url=_clip(record.notice_url, 1000),
             raw_payload=record.raw_payload,
         )
 
@@ -1049,6 +1213,7 @@ class AwardIntelligenceService:
         cpv_codes = self._cpv_codes()
         fetched = inserted = updated = 0
         errors: list[str] = []
+        warnings: list[str] = []
         per_year: list[dict[str, Any]] = []
         for target_year in years:
             try:
@@ -1058,12 +1223,26 @@ class AwardIntelligenceService:
                     keyword=keyword,
                 )
             except Exception as exc:
+                diagnostics = dict(getattr(self.source, "last_diagnostics", {}) or {})
                 logger.warning("award sync failed year=%s: %s", target_year, exc)
                 errors.append(f"{target_year}: {exc}")
                 per_year.append(
-                    {"year": target_year, "fetched": 0, "inserted": 0, "updated": 0, "error": str(exc)}
+                    {
+                        "year": target_year,
+                        "fetched": 0,
+                        "inserted": 0,
+                        "updated": 0,
+                        "error": str(exc),
+                        "total_available": diagnostics.get("total_available"),
+                        "pages": diagnostics.get("pages"),
+                        "notices": diagnostics.get("notices"),
+                        "skipped": diagnostics.get("skipped"),
+                        "skipped_missing_winner": diagnostics.get("skipped_missing_winner"),
+                        "skipped_missing_id": diagnostics.get("skipped_missing_id"),
+                    }
                 )
                 continue
+            diagnostics = dict(getattr(self.source, "last_diagnostics", {}) or {})
             prepared = []
             for record in records:
                 item = self._prepare(record)
@@ -1074,6 +1253,7 @@ class AwardIntelligenceService:
                 year_inserted, year_updated = await self.repository.upsert_many(prepared)
             except IntegrityError as exc:
                 await self.session.rollback()
+                logger.exception("award upsert failed year=%s", target_year)
                 errors.append(f"{target_year}: database upsert failed: {exc}")
                 per_year.append(
                     {
@@ -1082,12 +1262,35 @@ class AwardIntelligenceService:
                         "inserted": 0,
                         "updated": 0,
                         "error": "database upsert failed",
+                        "total_available": diagnostics.get("total_available"),
+                        "pages": diagnostics.get("pages"),
+                        "notices": diagnostics.get("notices"),
+                        "skipped": diagnostics.get("skipped"),
+                        "skipped_missing_winner": diagnostics.get("skipped_missing_winner"),
+                        "skipped_missing_id": diagnostics.get("skipped_missing_id"),
                     }
                 )
                 continue
             fetched += len(prepared)
             inserted += year_inserted
             updated += year_updated
+            warning = None
+            missing_winner = int(diagnostics.get("skipped_missing_winner") or 0)
+            if not prepared:
+                if missing_winner > 0:
+                    warning = (
+                        f"{target_year}: no award records; {missing_winner} TED notices did not "
+                        "expose a winner in the search index (legacy notices only store it in XML)"
+                    )
+                else:
+                    warning = f"{target_year}: no award notices matched the TED query"
+                warnings.append(warning)
+            elif missing_winner > len(prepared):
+                warning = (
+                    f"{target_year}: only {len(prepared)} of {diagnostics.get('notices')} notices "
+                    f"exposed a winner; {missing_winner} legacy notices were skipped"
+                )
+                warnings.append(warning)
             per_year.append(
                 {
                     "year": target_year,
@@ -1095,7 +1298,22 @@ class AwardIntelligenceService:
                     "inserted": year_inserted,
                     "updated": year_updated,
                     "error": None,
+                    "warning": warning,
+                    "total_available": diagnostics.get("total_available"),
+                    "pages": diagnostics.get("pages"),
+                    "notices": diagnostics.get("notices"),
+                    "skipped": diagnostics.get("skipped"),
+                    "skipped_missing_winner": missing_winner,
+                    "skipped_missing_id": diagnostics.get("skipped_missing_id"),
                 }
+            )
+            logger.info(
+                "award sync year=%s fetched=%s inserted=%s updated=%s total_available=%s",
+                target_year,
+                len(prepared),
+                year_inserted,
+                year_updated,
+                diagnostics.get("total_available"),
             )
         try:
             await self.audit.append(
@@ -1110,16 +1328,27 @@ class AwardIntelligenceService:
                     "inserted": inserted,
                     "updated": updated,
                     "errors": errors[:10],
+                    "warnings": warnings[:10],
                 },
             )
         except AuditServiceError:
             logger.warning("award sync audit append failed", exc_info=True)
+        logger.info(
+            "award sync complete years=%s fetched=%s inserted=%s updated=%s errors=%s warnings=%s",
+            years,
+            fetched,
+            inserted,
+            updated,
+            len(errors),
+            len(warnings),
+        )
         return {
             "years": years,
             "fetched": fetched,
             "inserted": inserted,
             "updated": updated,
             "errors": errors,
+            "warnings": warnings,
             "per_year": per_year,
         }
 

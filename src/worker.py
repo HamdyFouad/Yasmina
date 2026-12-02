@@ -1288,8 +1288,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(
                     f"award sync years={award_result['years']} fetched={award_result['fetched']} "
                     f"inserted={award_result['inserted']} updated={award_result['updated']} "
-                    f"errors={len(award_result['errors'])}"
+                    f"errors={len(award_result['errors'])} warnings={len(award_result.get('warnings', []))}"
                 )
+                for year_result in award_result.get("per_year", []):
+                    print(
+                        f"  {year_result['year']}: fetched={year_result['fetched']} "
+                        f"inserted={year_result['inserted']} updated={year_result['updated']} "
+                        f"available={year_result.get('total_available')} "
+                        f"notices={year_result.get('notices')} skipped={year_result.get('skipped')} "
+                        f"error={year_result.get('error') or '-'}"
+                    )
             return 0 if not award_result["errors"] else 1
 
         runs = asyncio.run(

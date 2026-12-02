@@ -250,11 +250,9 @@ class Settings(BaseSettings):
 
     # --- Market intelligence / awarded contracts ---------------------------
     market_intelligence_sync_years: int = Field(default=5, ge=1, le=20)
-    market_intelligence_cpv_codes: str = (
-        "39830000,33760000,33771000,33140000,39518000,90910000,39290000,30190000"
-    )
-    market_intelligence_page_size: int = Field(default=100, ge=1, le=500)
-    market_intelligence_max_pages: int = Field(default=5, ge=1, le=50)
+    market_intelligence_cpv_codes: str = "3983*,3376*,3377*,3314*,3951*,9091*,3929*,3019*"
+    market_intelligence_page_size: int = Field(default=250, ge=1, le=250)
+    market_intelligence_max_pages: int = Field(default=20, ge=1, le=50)
     market_intelligence_large_min_wins: int = Field(default=5, ge=1)
     market_intelligence_large_min_value_eur: float = Field(default=1_000_000.0, ge=0)
     market_intelligence_large_min_states: int = Field(default=3, ge=1, le=16)

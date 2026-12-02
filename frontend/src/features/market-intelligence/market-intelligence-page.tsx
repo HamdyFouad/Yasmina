@@ -219,9 +219,24 @@ export function MarketIntelligencePage() {
   const sync = useMutation({
     mutationFn: (input: { year?: number; keyword?: string }) => syncAwards(input),
     onSuccess: (result) => {
-      toast.success('Award notices synced', {
-        description: `${result.fetched} fetched, ${result.inserted} new, ${result.updated} updated.`,
-      })
+      const description = `${result.fetched} fetched, ${result.inserted} new, ${result.updated} updated.`
+      if (result.errors.length > 0) {
+        toast.error('Award sync completed with errors', {
+          description: `${description} ${result.errors.slice(0, 2).join(' · ')}`,
+        })
+      } else if (result.fetched === 0) {
+        toast.warning('No award notices returned', {
+          description:
+            result.warnings?.[0] ??
+            'TED returned no award notices for the selected filters. Check the API logs for the query diagnostics.',
+        })
+      } else if (result.warnings && result.warnings.length > 0) {
+        toast.warning('Award notices synced with warnings', {
+          description: `${description} ${result.warnings[0]}`,
+        })
+      } else {
+        toast.success('Award notices synced', { description })
+      }
       invalidate()
     },
     onError: (error) => {

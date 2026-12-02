@@ -118,6 +118,35 @@ def _values(record: AwardRecord) -> dict[str, Any]:
     }
 
 
+_UPSERT_BATCH_SIZE = 500
+_UPSERT_UPDATE_COLUMNS = (
+    "tender_reference",
+    "title",
+    "description",
+    "winner_name",
+    "winner_normalized_key",
+    "winner_street",
+    "winner_postal_code",
+    "winner_city",
+    "winner_bundesland",
+    "winner_country",
+    "winner_website",
+    "winner_email",
+    "winner_phone",
+    "contracting_authority",
+    "authority_city",
+    "authority_bundesland",
+    "cpv_codes",
+    "category_label",
+    "award_date",
+    "award_year",
+    "awarded_value_net",
+    "currency",
+    "notice_url",
+    "raw_payload",
+)
+
+
 class AwardRepository:
     """Query and upsert awarded contracts with idempotent notice keys."""
 
@@ -139,42 +168,18 @@ class AwardRepository:
             ).all()
         )
         inserted = sum(1 for key in keys if key not in existing)
-        statement = pg_insert(AwardedContract).values([_values(record) for record in records])
-        updates = {
-            column: getattr(statement.excluded, column)
-            for column in (
-                "tender_reference",
-                "title",
-                "description",
-                "winner_name",
-                "winner_normalized_key",
-                "winner_street",
-                "winner_postal_code",
-                "winner_city",
-                "winner_bundesland",
-                "winner_country",
-                "winner_website",
-                "winner_email",
-                "winner_phone",
-                "contracting_authority",
-                "authority_city",
-                "authority_bundesland",
-                "cpv_codes",
-                "category_label",
-                "award_date",
-                "award_year",
-                "awarded_value_net",
-                "currency",
-                "notice_url",
-                "raw_payload",
+        rows = [_values(record) for record in records]
+        # asyncpg rejects statements with more than 32,767 bind parameters.
+        # Each award row has 26 columns, so upsert in bounded chunks.
+        for start in range(0, len(rows), _UPSERT_BATCH_SIZE):
+            statement = pg_insert(AwardedContract).values(rows[start : start + _UPSERT_BATCH_SIZE])
+            updates = {column: getattr(statement.excluded, column) for column in _UPSERT_UPDATE_COLUMNS}
+            updates["updated_at"] = func.now()
+            statement = statement.on_conflict_do_update(
+                constraint="uq_awarded_contracts_portal_notice",
+                set_=updates,
             )
-        }
-        updates["updated_at"] = func.now()
-        statement = statement.on_conflict_do_update(
-            constraint="uq_awarded_contracts_portal_notice",
-            set_=updates,
-        )
-        await self.session.execute(statement)
+            await self.session.execute(statement)
         await self.session.commit()
         return inserted, len(records) - inserted
 

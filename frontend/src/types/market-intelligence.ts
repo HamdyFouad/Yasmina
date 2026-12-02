@@ -158,12 +158,29 @@ export interface OutreachDraft {
   zoho_error?: string | null
 }
 
+export interface AwardSyncYear {
+  year: number
+  fetched: number
+  inserted: number
+  updated: number
+  error: string | null
+  warning?: string | null
+  total_available?: number | null
+  pages?: number | null
+  notices?: number | null
+  skipped?: number | null
+  skipped_missing_winner?: number | null
+  skipped_missing_id?: number | null
+}
+
 export interface AwardSyncResult {
   years: number[]
   fetched: number
   inserted: number
   updated: number
   errors: string[]
+  warnings?: string[]
+  per_year?: AwardSyncYear[]
 }
 
 export interface PromoteResult {

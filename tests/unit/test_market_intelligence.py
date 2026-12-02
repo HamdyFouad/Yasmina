@@ -258,33 +258,87 @@ def test_parses_ted_contract_award_notice() -> None:
     notice = {
         "publication-number": "123456-2026",
         "notice-title": {"deu": "Hygienepapier für Schulen"},
-        "winner-name": {"deu": "Muster Reinigung GmbH"},
-        "winner-address": {"deu": "Musterstraße 1"},
-        "winner-city": {"deu": "München"},
-        "winner-postcode": {"deu": "80331"},
-        "contracting-authority": {"deu": "Stadt München"},
+        "winner-name": {"deu": ["Muster Reinigung GmbH"]},
+        "winner-city": ["München"],
+        "winner-post-code": ["80331"],
+        "winner-country": ["DEU"],
+        "buyer-name": {"deu": ["Stadt München"]},
+        "buyer-city": {"mul": ["München"]},
         "classification-cpv": ["39830000", "33760000-2"],
-        "publication-date": "2026-05-02+02:00",
-        "award-value": "125000.50",
-        "award-value-cur": "EUR",
+        "winner-decision-date": ["2025-12-04+01:00"],
+        "publication-date": "2026-01-02+01:00",
+        "result-value-notice": "125000.50",
+        "result-value-cur-notice": "EUR",
+        "contract-tender-id": ["TEN-0042"],
     }
     record = parse_ted_award(notice)
     assert record is not None
     assert record.source_notice_id == "123456-2026"
     assert record.winner_name == "Muster Reinigung GmbH"
     assert record.winner_bundesland == "Bayern"
-    assert record.award_year == 2026
+    assert record.winner_country == "DE"
+    assert record.award_date == date(2025, 12, 4)
+    assert record.award_year == 2025
     assert record.awarded_value_net == Decimal("125000.50")
+    assert record.tender_reference == "TEN-0042"
+    assert record.contracting_authority == "Stadt München"
     assert record.cpv_codes[0] == "39830000"
     assert record.category_label == "Hygiene- und Reinigungsprodukte"
     assert record.notice_url.endswith("/123456-2026")
 
 
 def test_ted_query_covers_year_cpv_and_keyword() -> None:
-    query = build_ted_query(2024, ("39830000", "33760000"), "reinigung")
+    query = build_ted_query(2024, ("39830000", "9091*"), "reinigung")
     assert "publication-date >= 20240101" in query
-    assert 'classification-cpv="39830000"' in query
+    assert "notice-type = can-standard" in query
+    assert "notice-type = can-social" in query
+    assert "classification-cpv=39830000" in query
+    assert "classification-cpv=9091*" in query
     assert 'notice-title ~ "reinigung"' in query
+
+
+def test_prepare_clips_columns_and_drops_negative_values() -> None:
+    record = AwardRecord(
+        source_portal=AwardSourcePortal.TED,
+        source_notice_id="notice-1",
+        winner_name="W" * 300,
+        winner_normalized_key="w",
+        title="T" * 600,
+        winner_city="C" * 200,
+        winner_postal_code="1" * 30,
+        winner_country="DEU",
+        awarded_value_net=Decimal("-1"),
+        currency="EURO",
+    )
+    prepared = AwardIntelligenceService._prepare(record)
+    assert len(prepared.winner_name) == 256
+    assert len(prepared.title) == 512
+    assert len(prepared.winner_city) == 128
+    assert len(prepared.winner_postal_code) == 16
+    assert prepared.winner_country == "DE"
+    assert prepared.awarded_value_net is None
+    assert prepared.currency == "EUR"
+
+
+async def test_sync_reports_legacy_notices_without_searchable_winners() -> None:
+    source = FakeSource({2022: []})
+    source.last_diagnostics = {
+        "year": 2022,
+        "query": "test",
+        "pages": 1,
+        "notices": 2037,
+        "parsed": 0,
+        "skipped": 2037,
+        "skipped_missing_winner": 2037,
+        "skipped_missing_id": 0,
+        "total_available": 2037,
+        "error": None,
+    }
+    service, _, _, _ = make_service(source=source)
+    result = await service.sync(year=2022, actor="tester")
+    assert result["fetched"] == 0
+    assert result["per_year"][0]["skipped_missing_winner"] == 2037
+    assert "legacy notices" in result["warnings"][0]
 
 
 async def test_sync_uses_rolling_window_and_additive_year() -> None:
