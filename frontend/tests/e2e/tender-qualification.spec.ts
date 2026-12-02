@@ -40,7 +40,9 @@ test('tender qualification: documents, hard blockers and bid-fit filtering', asy
   })
   await expect(page.getByText('Tender documents uploaded', { exact: true })).toBeVisible()
   await expect(sheet.getByText('eignungskriterien.csv', { exact: true }).first()).toBeVisible()
-  await expect(sheet.getByText('ClamAV clean').first()).toBeVisible()
+  await expect(sheet.getByText('text/csv', { exact: false })).toBeVisible()
+  // Clean documents intentionally show no scanner badge; only problems get one.
+  await expect(sheet.getByText(/^ClamAV /)).toHaveCount(0)
 
   await sheet.getByRole('button', { name: 'Re-evaluate' }).click()
   await expect(sheet.getByText('Mandatory reference requirement not met')).toBeVisible()

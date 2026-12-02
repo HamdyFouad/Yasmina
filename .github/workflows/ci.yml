@@ -379,6 +379,10 @@ jobs:
       N8N_WEBHOOK_HMAC_SECRET: e2e-n8n-secret
       N8N_CALLBACK_URL: http://127.0.0.1:8000/api/v1/integrations/n8n/supplier-quotes
       N8N_DISPATCH_PENDING_TTL_SECONDS: "2"
+      # RFQ dispatch resolves the email-account dependency even when the n8n
+      # transport is used; give it a deterministic throwaway encryption secret.
+      APP_SECRET_KEY: e2e-app-secret-key-with-at-least-32-bytes
+      EMAIL_TOKEN_ENCRYPTION_KEY: e2e-email-token-encryption-key
       COMPANY_NAME: Yasmina E2E GmbH
       COMPANY_STREET: Hauptstr. 1
       COMPANY_CITY: Berlin
