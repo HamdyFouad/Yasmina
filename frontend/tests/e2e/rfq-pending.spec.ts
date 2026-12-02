@@ -63,7 +63,9 @@ test('RFQ pending reservation returns 409 and recovers after the TTL', async ({ 
     // the API reports the still-pending reservation as a conflict.
     await openRfq()
     const retryDialog = page.getByRole('dialog', { name: 'Dispatch RFQ for E2E-RFQ' })
-    await expect(retryDialog.getByText('An identical RFQ is already pending')).toBeVisible()
+    await expect(
+      retryDialog.getByText('An identical RFQ is already pending', { exact: true }),
+    ).toBeVisible()
 
     // The reservation is reclaimable after the configured micro-TTL.
     await page.waitForTimeout((pendingTtl + 0.75) * 1000)
