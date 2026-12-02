@@ -4,6 +4,7 @@ import { Building2, FileSpreadsheet, Pencil, Plus, Search, X } from 'lucide-reac
 import { toast } from 'sonner'
 
 import { EmptyState } from '@/components/empty-state'
+import { ExportMenu } from '@/components/export-menu'
 import { PageHeader } from '@/components/page-header'
 import { StatusBadge } from '@/components/status-badge'
 import { TablePagination } from '@/components/table-pagination'
@@ -23,6 +24,8 @@ import { DeactivateDialog } from '@/features/master-data/deactivate-dialog'
 import { SupplierDialog } from '@/features/master-data/supplier-dialog'
 import { SupplierImportDialog } from '@/features/master-data/supplier-import-dialog'
 import { apiErrorMessage } from '@/lib/api-error'
+import { downloadExport } from '@/lib/export-download'
+import type { ExportFormat } from '@/lib/export-download'
 import {
   deactivateSupplier,
   fetchSupplierFacets,
@@ -56,6 +59,18 @@ export function SuppliersPage() {
   const captionId = React.useId()
 
   const active = activeFilter === 'all' ? undefined : activeFilter === 'active'
+  const handleExport = (format: ExportFormat): Promise<void> =>
+    downloadExport(
+      '/suppliers/export',
+      {
+        active,
+        search: deferredSearch.trim(),
+        country_code: countryCode,
+        category: category || undefined,
+      },
+      format,
+      'yasmina-suppliers',
+    )
   const facets = useQuery({
     queryKey: ['master-data', 'supplier-facets'],
     queryFn: fetchSupplierFacets,
@@ -150,6 +165,7 @@ export function SuppliersPage() {
         description="Supplier directory, contacts, commercial terms and RFQ address-book defaults."
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <ExportMenu onExport={handleExport} />
             <Button type="button" variant="outline" size="sm" onClick={() => setImportOpen(true)}>
               <FileSpreadsheet />
               Import Excel

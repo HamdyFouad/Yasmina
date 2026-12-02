@@ -4,6 +4,7 @@ import { Building2, Pencil, Plus, Search } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { EmptyState } from '@/components/empty-state'
+import { ExportMenu } from '@/components/export-menu'
 import { PageHeader } from '@/components/page-header'
 import { StatusBadge } from '@/components/status-badge'
 import { TablePagination } from '@/components/table-pagination'
@@ -22,6 +23,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { CustomerDialog } from '@/features/master-data/customer-dialog'
 import { DeactivateDialog } from '@/features/master-data/deactivate-dialog'
 import { apiErrorMessage } from '@/lib/api-error'
+import { downloadExport } from '@/lib/export-download'
+import type { ExportFormat } from '@/lib/export-download'
 import { deactivateCustomer, fetchCustomers } from '@/lib/master-data-api'
 import type { Customer } from '@/types/domain'
 
@@ -38,6 +41,13 @@ export function CustomersPage() {
   const captionId = React.useId()
 
   const active = activeFilter === 'all' ? undefined : activeFilter === 'active'
+  const handleExport = (format: ExportFormat): Promise<void> =>
+    downloadExport(
+      '/customers/export',
+      { active, search: deferredSearch.trim() },
+      format,
+      'yasmina-customers',
+    )
   const customersQuery = useQuery({
     queryKey: ['master-data', 'customers', { page, deferredSearch, active }],
     queryFn: () =>
@@ -71,10 +81,13 @@ export function CustomersPage() {
         title="Customers"
         description="Customer billing master data used to prefill e-invoice addresses, VAT IDs, Leitweg-IDs and terms."
         actions={
-          <Button type="button" size="sm" onClick={() => setEditing(null)}>
-            <Plus />
-            Create customer
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <ExportMenu onExport={handleExport} />
+            <Button type="button" size="sm" onClick={() => setEditing(null)}>
+              <Plus />
+              Create customer
+            </Button>
+          </div>
         }
       />
 

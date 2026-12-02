@@ -14,6 +14,7 @@ import {
 import { toast } from 'sonner'
 
 import { EmptyState } from '@/components/empty-state'
+import { ExportMenu } from '@/components/export-menu'
 import { PageHeader } from '@/components/page-header'
 import { QualificationBadge } from '@/components/qualification-badge'
 import { StatusBadge } from '@/components/status-badge'
@@ -43,6 +44,8 @@ import { OfferCreationDialog } from '@/features/tenders/offer-creation-dialog'
 import { TenderDetailSheet } from '@/features/tenders/tender-detail-sheet'
 import { UploadTenderDialog } from '@/features/tenders/upload-tender-dialog'
 import { apiErrorMessage } from '@/lib/api-error'
+import { downloadExport } from '@/lib/export-download'
+import type { ExportFormat } from '@/lib/export-download'
 import {
   fetchTenders,
   type TenderRecommendation,
@@ -127,6 +130,19 @@ export function TendersPage() {
     setPage(0)
   }
 
+  const handleExport = (format: ExportFormat): Promise<void> =>
+    downloadExport(
+      '/tenders/export',
+      {
+        status: status ?? undefined,
+        q: appliedSearch !== '' ? appliedSearch : undefined,
+        recommendation: recommendation ?? undefined,
+        sort_by: sortBy !== 'newest' ? sortBy : undefined,
+      },
+      format,
+      'yasmina-tenders',
+    )
+
   const handleRefresh = async (): Promise<void> => {
     const result = await tenders.refetch()
     if (result.isError) {
@@ -147,6 +163,7 @@ export function TendersPage() {
         description="Discovered and published tenders, their deadlines, CPV codes and attached documents."
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <ExportMenu onExport={handleExport} />
             {canIntake ? (
               <Button type="button" size="sm" onClick={() => setUploadOpen(true)}>
                 <Upload />

@@ -15,6 +15,7 @@ import {
 import { toast } from 'sonner'
 
 import { EmptyState } from '@/components/empty-state'
+import { ExportMenu } from '@/components/export-menu'
 import { PageHeader } from '@/components/page-header'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -49,6 +50,7 @@ import {
   syncAwards,
 } from '@/lib/market-intelligence-api'
 import { apiErrorMessage } from '@/lib/api-error'
+import { downloadExport } from '@/lib/export-download'
 import { formatCurrency, formatDate } from '@/lib/utils'
 import type {
   AwardSort,
@@ -278,6 +280,14 @@ export function MarketIntelligencePage() {
     setPage(0)
   }
 
+  const handleExport = (format: 'xlsx' | 'pdf'): Promise<void> =>
+    downloadExport(
+      '/market-intelligence/export',
+      { ...filters, scope: 'winners' },
+      format,
+      'yasmina-market-winners',
+    )
+
   const totalWinners = winners.data?.count ?? 0
   const totalAwards = awards.data?.count ?? 0
   const activeCount = view === 'winners' ? totalWinners : totalAwards
@@ -291,20 +301,23 @@ export function MarketIntelligencePage() {
         title="Market Winners"
         description="Official German contract-award notices, winner market share by Bundesland and size, and partnership outreach drafts."
         actions={
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={analytics.isFetching || winners.isFetching}
-            onClick={() => {
-              void analytics.refetch()
-              void winners.refetch()
-              void awards.refetch()
-            }}
-          >
-            {analytics.isFetching ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-            Refresh
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <ExportMenu onExport={handleExport} />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={analytics.isFetching || winners.isFetching}
+              onClick={() => {
+                void analytics.refetch()
+                void winners.refetch()
+                void awards.refetch()
+              }}
+            >
+              {analytics.isFetching ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+              Refresh
+            </Button>
+          </div>
         }
       />
 

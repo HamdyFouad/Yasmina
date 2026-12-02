@@ -2031,3 +2031,40 @@ zeros persist; it is not the default pass criterion.
   `0029_awarded_contracts` (down-revision `0028_document_access_reason`). The
   migration was verified both ways on `yasmina_test` and applied to the local
   main database.
+
+## Full-dataset export assumptions (2026-12)
+
+- **One query, no UI pagination.** The export routes accept the same filter
+  query parameters as their list screens but use an internal export ceiling of
+  1,000,000 rows and `offset=0`; they do not reuse the page `limit`. Market
+  Winners exports the filtered winner aggregation and all filtered awarded
+  contracts, so a 5,800-row dataset is never shortened to 25/50 rows.
+- **Market workbook layout.** `scope=winners` writes both `Winners Summary` and
+  `All Awarded Contracts`; `scope=awards` writes only the contracts sheet.
+  The PDF uses landscape pages, repeats table headers, and includes both
+  sections for `winners`. Winner address/contact fields are combined into
+  readable columns; linked suppliers are shown as `Linked` / `Not linked`.
+- **Master data fields.** Suppliers do not currently store a VAT/tax ID or a
+  separate Bundesland column, so the export derives Bundesland from the postal
+  code/city and leaves `VAT / tax ID` empty rather than inventing data. Customer
+  VAT ID and Leitweg-ID come from the existing master record. Tender estimated
+  value is read from the stored tender metadata keys (`estimated_value`,
+  `estimated_value_net`, `estimated_value_eur`, `budget`, `contract_value`);
+  absent values stay blank. Tender bid-fit/recommendation comes from the current
+  qualification row, and documents count the stored tender documents.
+- **Formula injection.** Every text cell starting with `=`, `+`, `-`, `@`, tab
+  or carriage return is prefixed with an apostrophe before it reaches
+  openpyxl. Numeric, currency, percent and date cells remain typed so Excel can
+  format them. Column widths are computed from the displayed values (capped at
+  60 characters) and dates/money are rendered in German notation in PDFs and
+  with German-friendly number formats in XLSX.
+- **Audit and transport.** Each successful export appends
+  `SYSTEM_EXPORT_GENERATED` with the format, scope, record count and filters.
+  The response uses the exact XLSX/PDF media type, a timestamped ASCII
+  `Content-Disposition`, `X-Content-Type-Options: nosniff` and
+  `Cache-Control: no-store`. CORS exposes `Content-Disposition` for separately
+  hosted dashboards.
+- **Performance.** Market Winners PDF generation for ~5,800 awards takes roughly
+  80 seconds and ~2.4 MB locally; XLSX is roughly 0.9 MB/30 seconds. The
+  dashboard shows a busy label and uses a 180-second request timeout. Smaller
+  supplier/customer/tender datasets complete in under a second.

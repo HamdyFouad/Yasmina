@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from time import perf_counter
-from typing import Any, cast
+from typing import Any, Literal, cast
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
@@ -40,6 +40,7 @@ from src.api.deps import (
     get_workflow_checkpointer,
     require_roles,
 )
+from src.api.exporting import export_response
 from src.api.metrics import observe_workflow
 from src.api.schemas import (
     MatchPayload,
@@ -93,6 +94,7 @@ from src.repositories.tender_repository import (
 )
 from src.repositories.user_repository import UserRepository
 from src.services.audit_service import AuditService, AuditServiceError
+from src.services.entity_exports import build_tender_dataset
 from src.services.hamburg_evergabe import canonical_hamburg_details_url
 from src.services.matching_service import HybridMatchingService, MatchingError, MatchResult
 from src.services.portal_fetcher import PortalDocumentFetcher
@@ -115,6 +117,7 @@ from src.services.tender_timeline import MILESTONE_FIELDS, timeline_from_documen
 __all__ = ["router"]
 
 router = APIRouter(prefix="/tenders", tags=["tenders"])
+_EXPORT_LIMIT = 1_000_000
 
 
 def _match_payload(result: MatchResult) -> dict[str, Any]:
@@ -299,6 +302,67 @@ async def list_tenders(
         "limit": limit,
         "offset": offset,
     }
+
+
+@router.get("/export")
+async def export_tenders(
+    format_name: Literal["xlsx", "pdf"] = Query(alias="format"),
+    tender_status: TenderStatus | None = Query(default=None, alias="status"),
+    q: str | None = Query(default=None, min_length=1, max_length=200),
+    recommendation: str | None = Query(
+        default=None,
+        pattern="^(recommended|consider|skip|needs_documents|unscored)$",
+    ),
+    min_score: int | None = Query(default=None, ge=1, le=10),
+    max_score: int | None = Query(default=None, ge=1, le=10),
+    hide_hard_blockers: bool = Query(default=False),
+    sort_by: str | None = Query(default=None, pattern="^(fit_score_desc|newest)$"),
+    repository: TenderRepository = Depends(get_tender_repository),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+) -> Response:
+    owner = principal.sub if _is_sales_only(principal) else None
+    rows = await repository.list_tenders(
+        owner=owner,
+        status=tender_status,
+        q=q,
+        recommendation=recommendation,
+        min_score=min_score,
+        max_score=max_score,
+        hide_hard_blockers=hide_hard_blockers,
+        sort_by=sort_by,
+        limit=_EXPORT_LIMIT,
+        offset=0,
+    )
+    dataset = build_tender_dataset(
+        rows,
+        filter_labels={
+            key: value
+            for key, value in {
+                "Status": tender_status.value if tender_status is not None else "",
+                "Search": q,
+                "Recommendation": recommendation,
+                "Min score": str(min_score) if min_score is not None else "",
+                "Max score": str(max_score) if max_score is not None else "",
+                "Hide hard blockers": "Yes" if hide_hard_blockers else "",
+                "Owner": owner or "",
+            }.items()
+            if value
+        },
+    )
+    response = await export_response(dataset, format_name)
+    await audit.append(
+        event_type=AuditEventType.SYSTEM_EXPORT_GENERATED,
+        actor=principal.sub,
+        entity_type="tender",
+        entity_id="export",
+        payload={
+            "format": format_name,
+            "records": len(rows),
+            "filters": dict(dataset.filters),
+        },
+    )
+    return response
 
 
 @router.post("/qualify-batch")

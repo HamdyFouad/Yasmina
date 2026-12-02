@@ -14,6 +14,7 @@ from src.api.deps import (
     get_supplier_repository,
     require_roles,
 )
+from src.api.exporting import export_response
 from src.api.schemas import CustomerPayload, SupplierPayload
 from src.api.security import Principal, Role
 from src.models.enums import AuditEventType, SupplierRelationshipType
@@ -28,6 +29,7 @@ from src.repositories.master_data_repository import (
     SupplierRepository,
 )
 from src.services.audit_service import AuditService
+from src.services.entity_exports import build_customer_dataset, build_supplier_dataset
 from src.services.supplier_categories import parse_category_query
 from src.services.supplier_import import (
     MAX_SUPPLIER_IMPORT_BYTES,
@@ -40,6 +42,7 @@ from src.services.supplier_import import (
 router = APIRouter(tags=["master-data"])
 
 READ_ROLES = (Role.ADMIN, Role.SALES, Role.APPROVER, Role.VIEWER)
+_EXPORT_LIMIT = 1_000_000
 
 
 def _supplier_input(payload: SupplierPayload) -> SupplierInput:
@@ -147,6 +150,65 @@ async def list_suppliers(
         "limit": limit,
         "offset": offset,
     }
+
+
+@router.get("/suppliers/export")
+async def export_suppliers(
+    format_name: Literal["xlsx", "pdf"] = Query(alias="format"),
+    active: bool | None = Query(default=None),
+    search: str | None = Query(default=None, max_length=128),
+    country_code: str | None = Query(default=None, min_length=2, max_length=2, pattern=r"^[A-Za-z]{2}$"),
+    category: list[str] | None = Query(default=None),
+    category_mode: Literal["any", "all"] = Query(default="any"),
+    city: str | None = Query(default=None, max_length=128),
+    repository: SupplierRepository = Depends(get_supplier_repository),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(*READ_ROLES)),
+) -> Response:
+    try:
+        categories = parse_category_query(category)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"invalid product category: {exc}",
+        ) from exc
+    rows = await repository.list_suppliers(
+        active=active,
+        search=search,
+        country_code=country_code,
+        categories=categories,
+        category_mode=category_mode,
+        city=city,
+        limit=_EXPORT_LIMIT,
+        offset=0,
+    )
+    dataset = build_supplier_dataset(
+        rows,
+        filter_labels={
+            key: value
+            for key, value in {
+                "Status": "Active" if active is True else "Inactive" if active is False else "",
+                "Search": search,
+                "Country": country_code,
+                "Category": ", ".join(categories),
+                "City": city,
+            }.items()
+            if value
+        },
+    )
+    response = await export_response(dataset, format_name)
+    await audit.append(
+        event_type=AuditEventType.SYSTEM_EXPORT_GENERATED,
+        actor=principal.sub,
+        entity_type="supplier",
+        entity_id="export",
+        payload={
+            "format": format_name,
+            "records": len(rows),
+            "filters": dict(dataset.filters),
+        },
+    )
+    return response
 
 
 @router.get("/suppliers/facets")
@@ -337,6 +399,47 @@ async def list_customers(
         "limit": limit,
         "offset": offset,
     }
+
+
+@router.get("/customers/export")
+async def export_customers(
+    format_name: Literal["xlsx", "pdf"] = Query(alias="format"),
+    active: bool | None = Query(default=None),
+    search: str | None = Query(default=None, max_length=128),
+    repository: CustomerRepository = Depends(get_customer_repository),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(*READ_ROLES)),
+) -> Response:
+    rows = await repository.list_customers(
+        active=active,
+        search=search,
+        limit=_EXPORT_LIMIT,
+        offset=0,
+    )
+    dataset = build_customer_dataset(
+        rows,
+        filter_labels={
+            key: value
+            for key, value in {
+                "Status": "Active" if active is True else "Inactive" if active is False else "",
+                "Search": search,
+            }.items()
+            if value
+        },
+    )
+    response = await export_response(dataset, format_name)
+    await audit.append(
+        event_type=AuditEventType.SYSTEM_EXPORT_GENERATED,
+        actor=principal.sub,
+        entity_type="customer",
+        entity_id="export",
+        payload={
+            "format": format_name,
+            "records": len(rows),
+            "filters": dict(dataset.filters),
+        },
+    )
+    return response
 
 
 @router.post("/customers", status_code=status.HTTP_201_CREATED)

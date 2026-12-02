@@ -79,7 +79,9 @@ download, plus zoom/page controls and the unchanged single-file/ZIP downloads;
 `market-winners.spec.ts` exercises the KPI strip, Bundesland/year filtering,
 winner/awarded-tender switching, independent sorting, the winner profile drawer,
 supplier promotion and the outreach draft save/send flow against a mocked market
-API. The golden path selects a saved customer to prefill the e-invoice. It also verifies that a sales user and an approver have no
+API; `exports.spec.ts` verifies the Excel/PDF export menus and timestamped
+downloads on Market Winners, Suppliers, Customers and Tenders. The golden path
+selects a saved customer to prefill the e-invoice. It also verifies that a sales user and an approver have no
 nav link and are redirected away from `/ops/workers`. The
 mock relay (`mock-n8n-server.mjs`) verifies the outbound HMAC and returns a
 signed supplier-quote callback; the deployable production equivalent is
@@ -117,6 +119,12 @@ Reports and traces land in `playwright-report/` and `test-results/`.
 | `/admin/catalog` | Admin-only catalogue override table with supplier/article filters, pin badges and a dialog to add, replace or clear pinned merge fields. |
 | `/settings` | Account security: profile summary, password change, sign-out-everywhere confirmation, TOTP enrolment (QR code, manual secret, otpauth URI), ten one-time recovery codes with mandatory acknowledgment, and a password/code-confirmed disable dialog. Bootstrap-admin accounts see an explanatory notice. |
 | `/admin/users` | Admin-only user administration: responsive container-query table (roles, MFA, active/locked status, last login), create-user dialog, role editing, one-time reset-token issuance, and lock/unlock confirmations that focus Cancel first. |
+
+The Market Winners, Suppliers, Customers and Tenders action bars include an
+**Export** menu. **Export Excel (.xlsx)** and **Export PDF** download every row
+matching the current filters, not just the current page. The button shows a
+preparation state for large Market Winners reports and the browser saves the
+timestamped server filename.
 
 ## Auth flow
 
@@ -174,6 +182,10 @@ Reports and traces land in `playwright-report/` and `test-results/`.
   `POST /market-intelligence/{award_id}/promote-supplier`,
   `POST|PUT /market-intelligence/{award_id}/draft-outreach`,
   `POST /market-intelligence/{award_id}/draft-outreach/send`
+- `GET /market-intelligence/export?format=xlsx|pdf&scope=winners|awards`,
+  `GET /suppliers/export?format=xlsx|pdf`,
+  `GET /customers/export?format=xlsx|pdf`,
+  `GET /tenders/export?format=xlsx|pdf`
 - `GET /ops/notifications`
 - `GET /audit/event-types`, `GET /audit/logs`,
   `GET /audit/logs/export?format=csv|xlsx`
@@ -272,6 +284,8 @@ Reports and traces land in `playwright-report/` and `test-results/`.
 - [x] Winner and awarded-tender views with size badges, win-share bars and a winner profile drawer
 - [x] Winner → supplier promotion and reviewable German/bilingual outreach drafts (local or Zoho Drafts, explicit send)
 - [x] Playwright Market Winners coverage against a mocked market API
+- [x] Full-dataset Excel/PDF exports with German/EUR formatting and formula-injection protection on Market Winners, Suppliers, Customers and Tenders
+- [x] Playwright export-menu/download coverage for all four screens
 
 ## Production edge
 

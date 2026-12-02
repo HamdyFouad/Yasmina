@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, EmailStr, Field
 
 from src.api.deps import (
@@ -13,11 +13,13 @@ from src.api.deps import (
     get_market_intelligence_service,
     require_roles,
 )
+from src.api.exporting import export_response
 from src.api.security import Principal, Role
-from src.models.enums import OutreachDraftStatus
+from src.models.enums import AuditEventType, OutreachDraftStatus
 from src.repositories.award_repository import AwardFilter
 from src.services.award_intelligence import AwardIntelligenceService
 from src.services.email_accounts import EmailAccountService, EmailAccountServiceError
+from src.services.entity_exports import build_market_dataset
 
 __all__ = ["router"]
 
@@ -161,6 +163,51 @@ async def award_analytics(
         _filter(year, bundesland, search),
         size_tier=_tier(size_tier),
     )
+
+
+@router.get("/export")
+async def export_market_intelligence(
+    format_name: Literal["xlsx", "pdf"] = Query(alias="format"),
+    scope: Literal["winners", "awards"] = Query(default="winners"),
+    year: int | None = Query(default=None, ge=2000, le=2100),
+    bundesland: str | None = Query(default=None, max_length=64),
+    size_tier: str | None = Query(default=None),
+    search: str | None = Query(default=None, max_length=200),
+    service: AwardIntelligenceService = Depends(get_market_intelligence_service),
+    principal: Principal = Depends(require_roles(*READ_ROLES)),
+) -> Response:
+    tier = _tier(size_tier)
+    dataset = await build_market_dataset(
+        service,
+        _filter(year, bundesland, search),
+        scope=scope,
+        size_tier=tier,
+        filter_labels={
+            key: str(value)
+            for key, value in {
+                "Year": year,
+                "Bundesland": bundesland,
+                "Size tier": tier,
+                "Search": search,
+                "Scope": scope,
+            }.items()
+            if value not in (None, "")
+        },
+    )
+    response = await export_response(dataset, format_name)
+    await service.audit.append(
+        event_type=AuditEventType.SYSTEM_EXPORT_GENERATED,
+        actor=principal.sub,
+        entity_type="awarded_contract",
+        entity_id="market-intelligence",
+        payload={
+            "format": format_name,
+            "scope": scope,
+            "records": sum(len(table.rows) for table in dataset.tables),
+            "filters": dict(dataset.filters),
+        },
+    )
+    return response
 
 
 @router.post("/sync")

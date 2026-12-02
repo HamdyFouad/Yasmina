@@ -308,6 +308,22 @@ the public health surface.
   Zoho Drafts and a two-step Send Now). The dialog is a native `<dialog>` and
   uses a native `<select>` for the language because a portaled Radix Select
   would render beneath the dialog's top layer.
+- Full-dataset exports are available at
+  `GET /market-intelligence/export?format=xlsx|pdf&scope=winners|awards`,
+  `GET /suppliers/export`, `GET /customers/export` and `GET /tenders/export`.
+  Each endpoint ignores the UI page size and queries every row matching the
+  active filters (the tender export keeps the sales owner scope). Market
+  Winners writes a `Winners Summary` + `All Awarded Contracts` workbook (or an
+  awards-only workbook) and a landscape PDF; the other screens write one
+  sheet/report. Text cells beginning `=`, `+`, `-` or `@` are apostrophe-
+  prefixed to prevent spreadsheet formula injection; money and dates use
+  German/EUR display formats; columns auto-size; and every sheet/page carries
+  the title, generation timestamp, total record count and filter summary.
+  Responses set the XLSX/PDF media type, a timestamped `Content-Disposition`,
+  `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`. Each
+  generation appends `SYSTEM_EXPORT_GENERATED` with format, scope, record count
+  and filters to the GoBD audit chain. The four action bars share an accessible
+  Export menu that shows preparation state and downloads the server filename.
 
 **Authoritative code:** `src/api/security.py`, `src/api/deps.py`,
 `src/api/schemas.py`, `src/api/routes/*.py`, `src/repositories/procurement_repository.py`,
@@ -321,6 +337,9 @@ the public health surface.
 `src/services/email_quote_drafts.py`, `src/workers/email_sync.py`,
 `src/services/award_intelligence.py`, `src/repositories/award_repository.py`,
 `src/workers/award_sync.py`, `src/api/routes/market_intelligence.py`,
+`src/services/data_exports.py`, `src/services/entity_exports.py`,
+`src/api/exporting.py`, `src/api/routes/tenders.py`,
+`src/api/routes/master_data.py`,
 `src/api/routes/email_accounts.py`,
 `frontend/src/lib/api-client.ts`,
 `frontend/src/lib/ops-api.ts`, `frontend/src/lib/procurement-api.ts`,

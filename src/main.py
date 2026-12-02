@@ -126,6 +126,7 @@ def create_app(settings: Settings | None = None, *, run_startup_checks: bool = T
                 "Retry-After",
                 "X-RateLimit-Limit",
                 "X-RateLimit-Remaining",
+                "Content-Disposition",
             ],
             max_age=600,
         )

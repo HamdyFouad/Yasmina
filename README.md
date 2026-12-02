@@ -474,6 +474,10 @@ All business routes live under `/api/v1` and require a JWT bearer token.
 | POST | `/market-intelligence/{award_id}/promote-supplier` | admin; create/link the winner in the supplier directory |
 | POST/PUT | `/market-intelligence/{award_id}/draft-outreach` | admin/sales; generate/save a German or bilingual outreach draft |
 | POST | `/market-intelligence/{award_id}/draft-outreach/send` | admin/sales; operator-confirmed send through the default Zoho mailbox |
+| GET | `/market-intelligence/export?format=xlsx\|pdf&scope=winners\|awards` | authenticated; full filtered winner/award dataset as XLSX or PDF |
+| GET | `/suppliers/export?format=xlsx\|pdf` | authenticated; all filtered suppliers as XLSX or PDF |
+| GET | `/customers/export?format=xlsx\|pdf` | authenticated; all filtered customers as XLSX or PDF |
+| GET | `/tenders/export?format=xlsx\|pdf` | sales/viewer/admin; all visible filtered tenders as XLSX or PDF |
 | GET | `/ops/notifications` | admin/approver/viewer; live critical-alert counts for the header panel |
 | GET | `/audit/event-types` | admin only; selectable audit event vocabulary |
 | GET | `/audit/logs` | admin only; paginated/filterable hash-chained audit viewer |
@@ -761,6 +765,20 @@ confirmation. Audit events are `AWARD_NOTICES_SYNCED`,
 `WINNER_PROMOTED_TO_SUPPLIER`, `OUTREACH_DRAFT_CREATED` and
 `OUTREACH_DRAFT_SENT`. See `docs/ASSUMPTIONS.md` for normalization, geography and
 tiering decisions.
+
+### Full-dataset exports
+
+The Market Winners, Suppliers, Customers and Tenders action bars expose **Export
+Excel (.xlsx)** and **Export PDF**. The server exports every row matching the
+active filters, not just the current page: Market Winners streams the filtered
+winner summary plus all awarded contracts, and the three master-data/tender
+screens export their complete filtered directories. XLSX files use clean headers,
+German/EUR number and date formats, auto-sized columns, metadata (title,
+generation time, total count, filters) and guard text cells against formula
+injection. PDFs are landscape multi-page reports with repeated table headers.
+Responses carry a timestamped `Content-Disposition`, the correct media type and
+`X-Content-Type-Options: nosniff`, and every generation appends
+`SYSTEM_EXPORT_GENERATED` to the GoBD audit chain.
 
 ### Catalogue override API
 

@@ -218,7 +218,7 @@ class AwardRepository:
             statement = statement.where(*conditions)
         return int((await self.session.execute(statement)).scalar_one())
 
-    async def all_awards(self, filters: AwardFilter, *, limit: int = 20_000) -> list[AwardedContract]:
+    async def all_awards(self, filters: AwardFilter, *, limit: int = 1_000_000) -> list[AwardedContract]:
         statement = self._statement(filters).limit(limit)
         return list((await self.session.execute(statement)).scalars().all())
 
