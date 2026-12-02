@@ -47,6 +47,17 @@ function parseRetryAfter(headers: unknown): number | null {
   return Number.isFinite(seconds) ? seconds : null
 }
 
+function statusFallback(status: number): string {
+  if (status === 401) return 'Invalid username or password.'
+  if (status === 403) return 'You do not have permission to perform this action.'
+  if (status === 404) return 'The requested resource was not found.'
+  if (status === 409) return 'The request conflicts with the current state.'
+  if (status === 422) return 'The request contains invalid values.'
+  if (status === 429) return 'Too many requests. Please wait and try again.'
+  if (status >= 500) return 'The API could not complete the request. Please try again.'
+  return `Request failed with status ${status}.`
+}
+
 export class ApiError extends Error {
   readonly status: number | null
   readonly detail: string
@@ -65,7 +76,7 @@ export class ApiError extends Error {
     super(message)
     this.name = 'ApiError'
     this.status = options.status ?? null
-    this.detail = options.detail ?? message
+    this.detail = options.detail?.trim() || message
     this.retryAfterSeconds = options.retryAfterSeconds ?? null
     this.mfaRequired = options.mfaRequired ?? false
   }
@@ -78,10 +89,10 @@ export function isApiError(value: unknown): value is ApiError {
 /** Human-readable message for a caught query/mutation error. */
 export function apiErrorMessage(value: unknown): string {
   if (isApiError(value)) {
-    return value.detail
+    return value.detail.trim() || 'Unexpected error while talking to the API.'
   }
   if (value instanceof Error) {
-    return value.message
+    return value.message.trim() || 'Unexpected error while talking to the API.'
   }
   return 'Unexpected error while talking to the API.'
 }
@@ -93,13 +104,14 @@ export function toApiError(error: unknown): ApiError {
   if (axios.isAxiosError(error)) {
     const response = error.response
     if (response) {
-      const detail = extractDetail(response.data)
+      const extracted = extractDetail(response.data)?.trim()
+      const detail = extracted || statusFallback(response.status)
       const headerValue = response.headers['x-yasmina-mfa-required']
       const mfaRequired =
         typeof headerValue === 'string' && headerValue.toLowerCase() === 'true'
-      return new ApiError(detail ?? `Request failed with status ${response.status}`, {
+      return new ApiError(detail, {
         status: response.status,
-        detail: detail ?? `Request failed with status ${response.status}`,
+        detail,
         retryAfterSeconds: parseRetryAfter(response.headers),
         mfaRequired,
       })

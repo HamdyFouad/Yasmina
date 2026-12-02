@@ -67,7 +67,7 @@ export function LoginPage() {
         setNeedsMfa(true)
         setError('This account requires a time-based one-time code (TOTP).')
       } else if (isApiError(caught)) {
-        setError(caught.detail)
+        setError(caught.detail.trim() || 'Sign-in failed. Check your username and password.')
       } else {
         setError('Unexpected error while signing in.')
       }
