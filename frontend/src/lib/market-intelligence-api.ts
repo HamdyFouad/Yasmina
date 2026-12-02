@@ -1,4 +1,5 @@
 import { api } from '@/lib/api-client'
+import { LONG_RUNNING_REQUEST_TIMEOUT_MS } from '@/lib/env'
 import type {
   AwardSyncResult,
   MarketAnalytics,
@@ -61,7 +62,9 @@ export async function fetchMarketAnalytics(filters: MarketFilters): Promise<Mark
 }
 
 export async function syncAwards(input: { year?: number; keyword?: string }): Promise<AwardSyncResult> {
-  const response = await api.post<AwardSyncResult>('/market-intelligence/sync', input)
+  const response = await api.post<AwardSyncResult>('/market-intelligence/sync', input, {
+    timeout: LONG_RUNNING_REQUEST_TIMEOUT_MS,
+  })
   return response.data
 }
 

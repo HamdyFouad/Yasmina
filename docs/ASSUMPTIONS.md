@@ -2066,5 +2066,6 @@ zeros persist; it is not the default pass criterion.
   hosted dashboards.
 - **Performance.** Market Winners PDF generation for ~5,800 awards takes roughly
   80 seconds and ~2.4 MB locally; XLSX is roughly 0.9 MB/30 seconds. The
-  dashboard shows a busy label and uses a 180-second request timeout. Smaller
+  dashboard shows a busy label and uses a 300-second timeout for the full sync
+  and export requests; the ordinary API timeout remains 30 seconds. Smaller
   supplier/customer/tender datasets complete in under a second.

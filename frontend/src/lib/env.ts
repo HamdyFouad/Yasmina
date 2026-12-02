@@ -11,3 +11,10 @@ export const API_BASE_URL = (configuredBaseUrl && configuredBaseUrl.length > 0
 ).replace(/\/+$/, '')
 
 export const API_TIMEOUT_MS = 30_000
+
+/**
+ * Award imports and full-dataset exports can legitimately run for minutes
+ * (the five-year TED sync processes ~5,800 notices). Do not use the normal
+ * request timeout for them.
+ */
+export const LONG_RUNNING_REQUEST_TIMEOUT_MS = 300_000

@@ -577,6 +577,7 @@ export function MarketIntelligencePage() {
                 type="button"
                 size="sm"
                 disabled={sync.isPending}
+                aria-busy={sync.isPending}
                 onClick={() =>
                   sync.mutate(
                     syncYear === ''
@@ -589,7 +590,11 @@ export function MarketIntelligencePage() {
                 }
               >
                 {sync.isPending ? <Loader2 className="animate-spin" /> : <DownloadCloud />}
-                {syncYear === '' ? 'Sync Last 5 Years' : `Backfill ${syncYear}`}
+                {sync.isPending
+                  ? 'Syncing…'
+                  : syncYear === ''
+                    ? 'Sync Last 5 Years'
+                    : `Backfill ${syncYear}`}
               </Button>
             </div>
           </div>

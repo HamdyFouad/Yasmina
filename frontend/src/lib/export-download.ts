@@ -1,4 +1,5 @@
 import { api } from '@/lib/api-client'
+import { LONG_RUNNING_REQUEST_TIMEOUT_MS } from '@/lib/env'
 
 export type ExportFormat = 'xlsx' | 'pdf'
 
@@ -37,7 +38,7 @@ export async function downloadExport(
   const response = await api.get<Blob>(path, {
     params: { ...params, format },
     responseType: 'blob',
-    timeout: 180_000,
+    timeout: LONG_RUNNING_REQUEST_TIMEOUT_MS,
   })
   const blob = response.data
   const filename = filenameFromDisposition(

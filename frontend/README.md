@@ -124,7 +124,8 @@ The Market Winners, Suppliers, Customers and Tenders action bars include an
 **Export** menu. **Export Excel (.xlsx)** and **Export PDF** download every row
 matching the current filters, not just the current page. The button shows a
 preparation state for large Market Winners reports and the browser saves the
-timestamped server filename.
+timestamped server filename. The five-year award sync and full-dataset exports
+use a 300-second request timeout; ordinary API calls keep the 30-second default.
 
 ## Auth flow
 
