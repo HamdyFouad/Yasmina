@@ -189,6 +189,8 @@ test('double-click opens the in-app viewer without downloading the file', async 
   expect(downloads).toBe(0)
   await viewer.getByRole('button', { name: 'Close document viewer' }).click()
   await expect(viewer).toBeHidden()
+  await viewButton.focus()
+  await expect(viewButton).toBeFocused()
 
   await viewButton.press('Enter')
   await expect(viewer).toBeVisible()
