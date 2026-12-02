@@ -264,6 +264,31 @@ class EmailQuoteParseStatus(StrEnum):
     NO_QUOTE_FOUND = "no_quote_found"
 
 
+class AwardSourcePortal(StrEnum):
+    TED = "ted"
+    OEFFENTLICHE_VERGABE = "oeffentliche_vergabe"
+    BUND = "bund"
+    MANUAL = "manual"
+
+
+class SupplierRelationshipType(StrEnum):
+    SUBCONTRACTING_PARTNER = "subcontracting_partner"
+    SUPPLIER = "supplier"
+    COMPETITOR = "competitor"
+
+
+class WinnerSizeTier(StrEnum):
+    SMALL = "small"
+    MEDIUM = "medium"
+    LARGE = "large"
+
+
+class OutreachDraftStatus(StrEnum):
+    DRAFT = "draft"
+    PENDING_REVIEW = "pending_review"
+    SENT = "sent"
+
+
 class QualificationVerdict(StrEnum):
     RECOMMENDED = "RECOMMENDED"
     CONSIDER = "CONSIDER"
@@ -347,6 +372,10 @@ class AuditEventType(StrEnum):
     EMAIL_SYNCED = "EMAIL_SYNCED"
     EMAIL_SENT = "EMAIL_SENT"
     OFFER_DRAFT_CREATED_FROM_EMAIL = "OFFER_DRAFT_CREATED_FROM_EMAIL"
+    AWARD_NOTICES_SYNCED = "AWARD_NOTICES_SYNCED"
+    WINNER_PROMOTED_TO_SUPPLIER = "WINNER_PROMOTED_TO_SUPPLIER"
+    OUTREACH_DRAFT_CREATED = "OUTREACH_DRAFT_CREATED"
+    OUTREACH_DRAFT_SENT = "OUTREACH_DRAFT_SENT"
 
 
 class InvoiceStatus(StrEnum):

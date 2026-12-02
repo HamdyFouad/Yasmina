@@ -57,6 +57,7 @@ from src.services.worker_lock import (
     PortalLocker,
     build_domain_locker,
 )
+from src.workers.award_sync import run_award_sync_once
 from src.workers.email_sync import run_email_sync_once
 
 __all__ = [
@@ -67,6 +68,7 @@ __all__ = [
     "process_jobs_once",
     "request_shutdown",
     "run_email_sync_once",
+    "run_award_sync_once",
     "run_scheduled",
     "run_scrape_once",
 ]
@@ -1101,6 +1103,14 @@ def build_parser() -> argparse.ArgumentParser:
     email_sync.add_argument("--account-id", default=None)
     email_sync.add_argument("--json", action="store_true", dest="as_json")
 
+    award_sync = subparsers.add_parser(
+        "award-sync",
+        help="ingest official contract-award notices (default: rolling five years)",
+    )
+    award_sync.add_argument("--year", type=int, default=None)
+    award_sync.add_argument("--keyword", default=None)
+    award_sync.add_argument("--json", action="store_true", dest="as_json")
+
     schedule = subparsers.add_parser("schedule", help="run the daily cron scheduler")
     schedule.add_argument("--portal", default="all", help="target id from portals.yaml, or all")
     schedule.add_argument("--cron", default=None, help="five-field cron expression")
@@ -1262,6 +1272,25 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"stored {sync_result['stored']} message(s), errors {len(sync_result['errors'])}"
                 )
             return 0 if not sync_result["errors"] else 1
+
+        if args.command == "award-sync":
+            award_result = asyncio.run(
+                run_award_sync_once(
+                    settings,
+                    year=args.year,
+                    keyword=args.keyword,
+                    actor="worker:award_sync",
+                )
+            )
+            if args.as_json:
+                print(json.dumps(award_result, ensure_ascii=False))
+            else:
+                print(
+                    f"award sync years={award_result['years']} fetched={award_result['fetched']} "
+                    f"inserted={award_result['inserted']} updated={award_result['updated']} "
+                    f"errors={len(award_result['errors'])}"
+                )
+            return 0 if not award_result["errors"] else 1
 
         runs = asyncio.run(
             _run_with_shutdown(

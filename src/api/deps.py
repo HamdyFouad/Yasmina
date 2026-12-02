@@ -43,6 +43,7 @@ from src.repositories.user_repository import (
 from src.repositories.worker_command_repository import WorkerCommandRepository
 from src.repositories.worker_run_repository import WorkerRunRepository
 from src.services.audit_service import AuditService
+from src.services.award_intelligence import AwardIntelligenceService
 from src.services.email_accounts import EmailAccountService
 from src.services.email_oauth import (
     EmailOAuthStateStore,
@@ -71,6 +72,7 @@ __all__ = [
     "get_email_oauth_state_store",
     "get_ingestion_job_repository",
     "get_integration_repository",
+    "get_market_intelligence_service",
     "get_invoice_repository",
     "get_n8n_client",
     "get_notification_repository",
@@ -438,3 +440,11 @@ def get_email_account_service(
         audit=audit,
         scanner=scanner,
     )
+
+
+def get_market_intelligence_service(
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_app_settings),
+    audit: AuditService = Depends(get_audit_service),
+) -> AwardIntelligenceService:
+    return AwardIntelligenceService(session, settings, audit=audit)

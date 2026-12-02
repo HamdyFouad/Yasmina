@@ -55,6 +55,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from src.models.enums import (
     AnalysisMode,
     AuditEventType,
+    AwardSourcePortal,
     ClamAVStatus,
     CompanyStage,
     Currency,
@@ -75,6 +76,7 @@ from src.models.enums import (
     StandardizedColor,
     SupplierInvoiceStatus,
     SupplierQuoteStatus,
+    SupplierRelationshipType,
     TenderSourceFormat,
     TenderStatus,
     UnitOfMeasure,
@@ -202,6 +204,10 @@ class Supplier(Base, TimestampMixin):
     payment_terms: Mapped[str | None] = mapped_column(String(512), nullable=True)
     delivery_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    relationship_type: Mapped[SupplierRelationshipType | None] = mapped_column(
+        _enum(SupplierRelationshipType, "supplier_relationship_type", length=32),
+        nullable=True,
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
     )
@@ -2192,6 +2198,89 @@ class EmailMessage(Base):
             "matched_supplier_id",
             "matched_tender_id",
         ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Market intelligence: awarded contracts
+# ---------------------------------------------------------------------------
+
+
+class AwardedContract(Base, TimestampMixin):
+    """One official contract-award notice used by the Market Winners module."""
+
+    __tablename__ = "awarded_contracts"
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, default=uuid4, server_default=text("gen_random_uuid()")
+    )
+    source_portal: Mapped[AwardSourcePortal] = mapped_column(
+        _enum(AwardSourcePortal, "award_source_portal", length=32),
+        nullable=False,
+        server_default=text("'ted'"),
+    )
+    source_notice_id: Mapped[str] = mapped_column(String(256), nullable=False)
+    tender_reference: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    title: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    winner_name: Mapped[str] = mapped_column(String(256), nullable=False, index=True)
+    winner_normalized_key: Mapped[str] = mapped_column(String(256), nullable=False, index=True)
+    winner_street: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    winner_postal_code: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    winner_city: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    winner_bundesland: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    winner_country: Mapped[str] = mapped_column(
+        String(2), nullable=False, default="DE", server_default=text("'DE'")
+    )
+    winner_website: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    winner_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    winner_phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+    contracting_authority: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    authority_city: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    authority_bundesland: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+    cpv_codes: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    category_label: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+    award_date: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
+    award_year: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    awarded_value_net: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    currency: Mapped[str] = mapped_column(
+        String(3), nullable=False, default="EUR", server_default=text("'EUR'")
+    )
+
+    notice_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    raw_payload: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    linked_supplier_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("suppliers.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    outreach_draft_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "source_portal",
+            "source_notice_id",
+            name="uq_awarded_contracts_portal_notice",
+        ),
+        CheckConstraint(
+            "award_year IS NULL OR award_year BETWEEN 2000 AND 2100",
+            name="awarded_contract_year_range",
+        ),
+        CheckConstraint(
+            "awarded_value_net IS NULL OR awarded_value_net >= 0",
+            name="awarded_contract_value_non_negative",
+        ),
+        Index("ix_awarded_contracts_winner_year", "winner_normalized_key", "award_year"),
+        Index("ix_awarded_contracts_bundesland_year", "winner_bundesland", "award_year"),
     )
 
 

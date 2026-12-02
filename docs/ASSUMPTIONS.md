@@ -1933,3 +1933,74 @@ zeros persist; it is not the default pass criterion.
   live-verified against `08de713c-…` (15 attachments discovered, XLSX downloaded
   through the safety pipeline).
 
+## Market intelligence & awarded contractors (0029)
+
+- **Source and window.** TED contract-award notices (`notice-type = can`) are the
+  first production source; `source_portal` keeps the enum open for
+  `oeffentliche_vergabe`, `bund` and `manual` rows without a schema change. The
+  default sync covers the rolling five calendar years
+  (`MARKET_INTELLIGENCE_SYNC_YEARS=5`, so 2022–2026 in 2026). An explicit
+  `year` fetches exactly that year and upserts additively: it never deletes or
+  duplicates earlier rows, so historical backfills can be layered on the
+  default window.
+- **CPV scope.** The default CPV list is `39830000`, `33760000`, `33771000`,
+  `33140000`, `39518000`, `90910000`, `39290000` and `30190000` (cleaning,
+  hygiene, medical consumables, textiles, facility and general supplies),
+  configurable as a CSV through `MARKET_INTELLIGENCE_CPV_CODES`. The optional
+  keyword narrows the same query with a title/winner match. Results are
+  normalized into the strict enums and upserted on
+  `(source_portal, source_notice_id)`; malformed notices are skipped and
+  reported in the sync result instead of aborting the whole run.
+- **Winner identity and geography.** `winner_normalized_key` lowercases,
+  strips umlauts/diacritics, punctuation and common German legal forms
+  (`GmbH`, `mbH`, `AG`, `KG`, `OHG`, `GbR`, `e.K.`, `SE`, `UG`, …) so legal-form
+  variants aggregate into one winner. Display names keep the most recent raw
+  spelling. Bundesland is resolved from an explicit state/alias in the city,
+  a curated city map, then the first two postal-code digits; unknown or foreign
+  addresses stay `None` rather than being guessed. These maps are deliberately
+  deterministic and can be extended without touching analytics.
+- **Tiering and scope.** Size tiers are computed from the winner's all-time
+  stats, not the active filter, so filtering to Bayern does not relabel a
+  nationwide large winner as small: large when wins ≥5, net value ≥€1,000,000
+  or ≥3 Bundesländer; medium when wins ≥2 or net value ≥€150,000; otherwise
+  small. Thresholds are settings
+  (`MARKET_INTELLIGENCE_LARGE_MIN_WINS`, `…_LARGE_MIN_VALUE_EUR`,
+  `…_LARGE_MIN_STATES`, `…_MEDIUM_MIN_WINS`, `…_MEDIUM_MIN_VALUE_EUR`). KPIs,
+  shares and Bundesland/year breakdowns use the filtered scope; count share is
+  `winner wins / filtered tenders` and value share is
+  `winner net value / filtered net value`, both rounded to one decimal.
+- **Award values.** Only disclosed net award values feed volume and value share;
+  missing values are stored as `NULL`, never zero-filled, so an undisclosed
+  award still counts as a tender but not as volume. All money is
+  `Decimal`/`NUMERIC(14,2)`; the UI formats with `de-DE`. Rows without an award
+  date fall back to the notice's award year, and a source payload is retained
+  for auditability.
+- **Promotion.** `POST /market-intelligence/{award_id}/promote-supplier` is
+  admin-only and accepts `relationship_type` =
+  `subcontracting_partner|supplier|competitor` (default
+  `subcontracting_partner` in the UI). It matches an existing supplier by the
+  same normalized winner key, otherwise creates a supplier with the award's
+  name/address/city/Bundesland/website/e-mail and a note listing won tenders and
+  the tier, then links every award of that normalized winner. The supplier
+  payload/API now carries the optional `relationship_type`.
+- **Outreach drafts.** Drafts are deterministic German text (optionally a
+  German + English block), using the award title, winner contact and `COMPANY_*`
+  values (clean OneEuro/Wolfsburg/`sales@oneeuro.net`/`+49 177 1815223`
+  fallbacks). They are stored in `outreach_draft_json` as `draft` or
+  `pending_review`; saving to Zoho Drafts is best-effort, never sends, and
+  returns the Zoho error alongside the locally saved draft. Sending is a
+  separate operator action requiring `confirm: true`; it uses the default
+  active Zoho mailbox and returns a clear conflict when none is connected.
+  Audit events: `OUTREACH_DRAFT_CREATED`, `OUTREACH_DRAFT_SENT`.
+- **TED limits.** TED is a documented JSON search API, so `robots.txt` does not
+  apply; the adapter nevertheless paces pages with
+  `SCRAPER_REQUEST_DELAY_SECONDS`, caps pages at
+  `MARKET_INTELLIGENCE_MAX_PAGES`, and requires `TED_API_KEY` only when the
+  deployment protects the endpoint. It tolerates missing optional fields. If TED
+  is unavailable the sync returns its per-year errors without corrupting
+  previously stored awards; no partial year is deleted.
+- **Migration numbering.** The originally requested `0028_awarded_contracts`
+  name was already taken by `0028_document_access_reason`, so the revision is
+  `0029_awarded_contracts` (down-revision `0028_document_access_reason`). The
+  migration was verified both ways on `yasmina_test` and applied to the local
+  main database.

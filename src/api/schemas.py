@@ -266,6 +266,10 @@ class SupplierPayload(BaseModel):
     payment_terms: str | None = Field(default=None, max_length=512)
     delivery_days: int | None = Field(default=None, ge=0, le=365)
     notes: str | None = Field(default=None, max_length=4000)
+    relationship_type: str | None = Field(
+        default=None,
+        pattern="^(subcontracting_partner|supplier|competitor)$",
+    )
     is_active: bool = True
     contacts: list[SupplierContactPayload] = Field(default_factory=list)
 

@@ -50,6 +50,7 @@ EXPECTED_TABLES = {
     "invoice_events",
     "connected_email_accounts",
     "email_messages",
+    "awarded_contracts",
 }
 
 

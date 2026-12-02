@@ -33,6 +33,15 @@ import type { Supplier } from '@/types/domain'
 
 const PAGE_SIZE = 20
 
+const RELATIONSHIP_LABELS: Record<
+  NonNullable<Supplier['relationship_type']>,
+  string
+> = {
+  subcontracting_partner: 'Subcontracting partner',
+  supplier: 'Supplier',
+  competitor: 'Competitor',
+}
+
 export function SuppliersPage() {
   const queryClient = useQueryClient()
   const [search, setSearch] = React.useState('')
@@ -344,6 +353,11 @@ export function SuppliersPage() {
                       {supplier.website ? (
                         <span className="block truncate text-xs text-muted-foreground">
                           {supplier.website.replace(/^https?:\/\//, '')}
+                        </span>
+                      ) : null}
+                      {supplier.relationship_type ? (
+                        <span className="mt-1 inline-block rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+                          {RELATIONSHIP_LABELS[supplier.relationship_type]}
                         </span>
                       ) : null}
                     </th>

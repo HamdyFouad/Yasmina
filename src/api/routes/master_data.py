@@ -16,7 +16,7 @@ from src.api.deps import (
 )
 from src.api.schemas import CustomerPayload, SupplierPayload
 from src.api.security import Principal, Role
-from src.models.enums import AuditEventType
+from src.models.enums import AuditEventType, SupplierRelationshipType
 from src.repositories.master_data_repository import (
     CustomerInput,
     CustomerRepository,
@@ -57,6 +57,10 @@ def _supplier_input(payload: SupplierPayload) -> SupplierInput:
         payment_terms=payload.payment_terms,
         delivery_days=payload.delivery_days,
         notes=payload.notes,
+        relationship_type=(
+            SupplierRelationshipType(payload.relationship_type) if payload.relationship_type else None
+        ),
+        relationship_type_provided="relationship_type" in payload.model_fields_set,
         is_active=payload.is_active,
         contacts=tuple(
             SupplierContactInput(

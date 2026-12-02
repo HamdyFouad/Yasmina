@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from src.models.enums import SupplierRelationshipType
 from src.models.orm import Customer, Supplier, SupplierContact
 
 __all__ = [
@@ -67,6 +68,9 @@ class SupplierInput:
     payment_terms: str | None = None
     delivery_days: int | None = None
     notes: str | None = None
+    relationship_type: SupplierRelationshipType | None = None
+    # Omitted relationship types preserve the stored value; explicit null clears it.
+    relationship_type_provided: bool = False
     is_active: bool = True
     contacts: tuple[SupplierContactInput, ...] = ()
 
@@ -130,6 +134,7 @@ class SupplierView:
     contacts: tuple[SupplierContactView, ...]
     created_at: datetime
     updated_at: datetime
+    relationship_type: SupplierRelationshipType | None = None
 
     @property
     def primary_contact(self) -> SupplierContactView | None:
@@ -153,6 +158,7 @@ class SupplierView:
             "payment_terms": self.payment_terms,
             "delivery_days": self.delivery_days,
             "notes": self.notes,
+            "relationship_type": self.relationship_type.value if self.relationship_type else None,
             "is_active": self.is_active,
             "contacts": [contact.as_dict() for contact in self.contacts],
             "primary_contact_name": primary.name if primary is not None else None,
@@ -234,6 +240,7 @@ def _supplier_view(row: Supplier) -> SupplierView:
         payment_terms=row.payment_terms,
         delivery_days=row.delivery_days,
         notes=row.notes,
+        relationship_type=row.relationship_type,
         is_active=row.is_active,
         contacts=contacts,
         created_at=row.created_at,
@@ -432,6 +439,7 @@ class SupplierRepository:
                 payment_terms=payload.payment_terms,
                 delivery_days=payload.delivery_days,
                 notes=payload.notes,
+                relationship_type=payload.relationship_type,
                 is_active=payload.is_active,
                 contacts=[
                     SupplierContact(
@@ -554,6 +562,7 @@ class SupplierRepository:
             payment_terms=payload.payment_terms,
             delivery_days=payload.delivery_days,
             notes=payload.notes,
+            relationship_type=payload.relationship_type,
             is_active=payload.is_active,
             contacts=[
                 SupplierContact(
@@ -594,6 +603,8 @@ class SupplierRepository:
         row.payment_terms = payload.payment_terms
         row.delivery_days = payload.delivery_days
         row.notes = payload.notes
+        if payload.relationship_type_provided:
+            row.relationship_type = payload.relationship_type
         row.is_active = payload.is_active
         # Clear the previous primary before inserting a replacement so the
         # partial unique index never sees two primary contacts in one flush.
@@ -628,6 +639,22 @@ class SupplierRepository:
                 row.contacts.remove(existing_contact)
         await self._commit(row)
         await self.session.refresh(row, attribute_names=["contacts"])
+        return _supplier_view(row)
+
+    async def set_supplier_relationship(
+        self,
+        supplier_id: UUID,
+        relationship_type: SupplierRelationshipType,
+    ) -> SupplierView:
+        row = await self.session.get(
+            Supplier,
+            supplier_id,
+            options=(selectinload(Supplier.contacts),),
+        )
+        if row is None:
+            raise MasterDataNotFound("supplier not found")
+        row.relationship_type = relationship_type
+        await self._commit(row)
         return _supplier_view(row)
 
     async def deactivate_supplier(self, supplier_id: UUID) -> SupplierView:

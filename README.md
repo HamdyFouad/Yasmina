@@ -59,7 +59,9 @@ waste bags across all thicknesses, volumes and colour standards.
 > is compared with the approved customer offer in a responsive Procurement
 > workspace and exception queue. P9.3 adds pipeline/conversion/margin/aging
 > reporting, an admin GoBD audit viewer with streaming CSV/XLSX exports,
-> scheduled SMTP dunning reminders and an in-app notification center.
+> scheduled SMTP dunning reminders and an in-app notification center. Market
+> intelligence adds TED award-notice ingestion, winner/tender market analytics,
+> supplier promotion and reviewable outreach drafts.
 
 ---
 
@@ -464,6 +466,14 @@ All business routes live under `/api/v1` and require a JWT bearer token.
 | GET | `/reporting/summary` | authenticated; KPIs, pipeline, win/loss and tender conversion (sales owner-scoped) |
 | GET | `/reporting/margins` | authenticated; quoted margin by customer, supplier and tender |
 | GET | `/reporting/aging` | authenticated; paid/outstanding/overdue invoice aging buckets |
+| GET | `/market-intelligence/years` | authenticated; stored award years for the filter |
+| GET | `/market-intelligence/winners` | authenticated; filtered winner KPIs, shares, tiers and breakdowns |
+| GET | `/market-intelligence/awards` | authenticated; paginated/sorted awarded tenders |
+| GET | `/market-intelligence/analytics` | authenticated; KPI summary and Bundesland/size distributions |
+| POST | `/market-intelligence/sync` | admin/sales; TED CAN sync for the rolling five years or an explicit additive year |
+| POST | `/market-intelligence/{award_id}/promote-supplier` | admin; create/link the winner in the supplier directory |
+| POST/PUT | `/market-intelligence/{award_id}/draft-outreach` | admin/sales; generate/save a German or bilingual outreach draft |
+| POST | `/market-intelligence/{award_id}/draft-outreach/send` | admin/sales; operator-confirmed send through the default Zoho mailbox |
 | GET | `/ops/notifications` | admin/approver/viewer; live critical-alert counts for the header panel |
 | GET | `/audit/event-types` | admin only; selectable audit event vocabulary |
 | GET | `/audit/logs` | admin only; paginated/filterable hash-chained audit viewer |
@@ -719,6 +729,34 @@ Reminder 1 fires after `DUNNING_REMINDER_1_DAYS` (default 3) and reminder 2 afte
 manual runs use `python -m src.worker dunning [--dry-run] [--json]`. The header
 notification bell polls `/ops/notifications` for procurement exceptions, ClamAV
 quarantines, dead-letter/outbox failures and overdue invoices.
+
+### Market intelligence and awarded contractors
+
+`python -m src.worker award-sync [--year YYYY] [--keyword TEXT] [--json]` ingests
+TED contract-award notices (`notice-type = can`) for the rolling five-year window
+(`MARKET_INTELLIGENCE_SYNC_YEARS`), filtered by the configured cleaning, hygiene,
+medical, textile, facility and general-supply CPV codes plus an optional keyword.
+Awards upsert on `(source_portal, source_notice_id)`, so an explicit year is an
+additive backfill that never deletes or duplicates earlier rows. Migration `0029`
+owns `awarded_contracts` and `suppliers.relationship_type`.
+
+`GET /market-intelligence/winners` and `/analytics` return awarded-tender KPIs,
+unique winners, disclosed net volume, count/value market shares, deterministic
+`small|medium|large` tiers (large: ≥5 wins or ≥€1m or ≥3 Bundesländer; medium:
+≥2 wins or ≥€150k), Bundesland/year breakdowns, top authorities and a ranked
+winner list. `GET /market-intelligence/awards` backs the tender-level view with
+date/value/winner/state/title sorting. The Market Winners page exposes the KPI
+strip, Bundesland distribution, year/Bundesland/size/search filters, award sync
+controls, both views, a winner profile drawer and promotion/outreach actions.
+Promotion creates or links a supplier with
+`subcontracting_partner|supplier|competitor` and links the winner's awards.
+Outreach drafts are generated deterministically in German (or German + English),
+saved as `draft`/`pending_review`, optionally copied to Zoho Drafts, and never
+sent automatically: `…/draft-outreach/send` requires an explicit operator
+confirmation. Audit events are `AWARD_NOTICES_SYNCED`,
+`WINNER_PROMOTED_TO_SUPPLIER`, `OUTREACH_DRAFT_CREATED` and
+`OUTREACH_DRAFT_SENT`. See `docs/ASSUMPTIONS.md` for normalization, geography and
+tiering decisions.
 
 ### Catalogue override API
 

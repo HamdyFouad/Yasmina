@@ -10,6 +10,7 @@ from sqlalchemy import delete
 
 from src.config import Settings
 from src.db import dispose_engine, get_session_factory
+from src.models.enums import SupplierRelationshipType
 from src.models.orm import Customer, Supplier
 from src.repositories.master_data_repository import (
     CustomerInput,
@@ -51,6 +52,7 @@ async def test_supplier_contacts_and_customer_crud_commit() -> None:
                     name=supplier_name,
                     email="supplier@example.de",
                     country_code="DE",
+                    relationship_type=SupplierRelationshipType.SUBCONTRACTING_PARTNER,
                     contacts=(
                         SupplierContactInput(
                             name="Primary Contact",
@@ -82,6 +84,7 @@ async def test_supplier_contacts_and_customer_crud_commit() -> None:
                 ),
             )
             assert updated.contacts[0].name == "Updated Contact"
+            assert updated.relationship_type == SupplierRelationshipType.SUBCONTRACTING_PARTNER
             assert updated.updated_at is not None
 
             customers = CustomerRepository(session)

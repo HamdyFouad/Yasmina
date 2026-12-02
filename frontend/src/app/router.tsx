@@ -52,6 +52,12 @@ const EmailAccountsPage = React.lazy(() =>
   })),
 )
 
+const MarketIntelligencePage = React.lazy(() =>
+  import('@/features/market-intelligence/market-intelligence-page').then((module) => ({
+    default: module.MarketIntelligencePage,
+  })),
+)
+
 function LazyPage({ children }: { children: React.ReactNode }) {
   return <React.Suspense fallback={<div className="p-6 text-sm text-muted-foreground">Loading…</div>}>{children}</React.Suspense>
 }
@@ -87,6 +93,14 @@ export const router = createBrowserRouter([
             ),
           },
           { path: 'offers', element: <OffersPage /> },
+          {
+            path: 'market-intelligence',
+            element: (
+              <LazyPage>
+                <MarketIntelligencePage />
+              </LazyPage>
+            ),
+          },
           {
             path: 'procurement',
             element: (

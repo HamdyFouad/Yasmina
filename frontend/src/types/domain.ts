@@ -1260,6 +1260,7 @@ export interface Supplier {
   payment_terms: string | null
   delivery_days: number | null
   notes: string | null
+  relationship_type: 'subcontracting_partner' | 'supplier' | 'competitor' | null
   is_active: boolean
   contacts: SupplierContact[]
   primary_contact_name: string | null

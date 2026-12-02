@@ -75,7 +75,11 @@ action, the deep link to the auto-created draft offer and that offer's
 supplier/provider identity in Offers; `tender-document-viewer.spec.ts` verifies
 that double-click and the keyboard-activatable `View` button open the in-app
 document viewer (PDF canvas/native embed, extracted text) without firing a
-download, plus zoom/page controls and the unchanged single-file/ZIP downloads. The golden path selects a saved customer to prefill the e-invoice. It also verifies that a sales user and an approver have no
+download, plus zoom/page controls and the unchanged single-file/ZIP downloads;
+`market-winners.spec.ts` exercises the KPI strip, Bundesland/year filtering,
+winner/awarded-tender switching, independent sorting, the winner profile drawer,
+supplier promotion and the outreach draft save/send flow against a mocked market
+API. The golden path selects a saved customer to prefill the e-invoice. It also verifies that a sales user and an approver have no
 nav link and are redirected away from `/ops/workers`. The
 mock relay (`mock-n8n-server.mjs`) verifies the outbound HMAC and returns a
 signed supplier-quote callback; the deployable production equivalent is
@@ -102,6 +106,7 @@ Reports and traces land in `playwright-report/` and `test-results/`.
 | `/invoices` | Responsive invoice table with status filter, an invoice-sender readiness warning when `COMPANY_NAME`/`COMPANY_STREET`/`COMPANY_POSTAL_CODE`/`COMPANY_CITY` are incomplete, PDF (ZUGFeRD) and XML (XRechnung) downloads, the admin-only "Mark as paid" dialog and an invoice detail sheet (authoritative totals, line items including freight/pallet surcharges, VAT breakdown, credit-note history with credit-note PDF/XML downloads, document downloads, verified GoBD event timeline, admin-only credit-note/cancel/email dialogs with inline validation). |
 | `/procurement` | Sales/admin procurement workspace: container-query KPI grid, accepted-quote → draft PO dialog, PO lifecycle actions (send/confirm/deliver/cancel), delivery progress, supplier-invoice recording with PO-prefilled line quantities/prices, deterministic matching and re-match, an exception queue for total/delivery/quantity/price deviations, and quoted vs actual invoice margin with variance and coverage. Read-only for approvers/viewers. |
 | `/reporting` | Commercial reporting: KPI cards, pipeline bars, accessible win/loss donut, tender conversion cards, quoted margin by customer/supplier/tender and paid-vs-overdue invoice aging. Uses a container-query metric grid. Sales users see their own data. |
+| `/market-intelligence` | Market Winners: awarded-tender KPI strip (tenders, unique winners, net volume, top winner), Bundesland distribution, year/Bundesland/size/search/sort filters, **Sync Last 5 Years** or explicit year/keyword backfill, **By winner company** and **By awarded tender** views with size badges and win-share bars, a winner profile drawer (state/year/authority breakdowns and its awarded tenders), one-click supplier promotion and an editable German/bilingual outreach draft dialog with Save Draft, Save to Zoho Drafts and an explicitly confirmed Send Now. |
 | `/audit` | Admin-only GoBD audit viewer: event-type/actor/entity/payload/date filters, hash-chain columns, event-detail dialog, and streaming CSV/XLSX export downloads. |
 | `/email-accounts` | Admin-only Zoho Mail integration: OAuth setup guide when `ZOHO_OAUTH_CLIENT_ID`/`SECRET` are missing, **Connect Zoho Mail** consent redirect, account cards (address, status, attached quote count, default sender, scopes, sync cursor, message count) with sync/default-sender/disconnect actions, automatic throttled sync when a mailbox is older than two minutes, account/direction/supplier-reply/linked filters, a responsive message list, extracted supplier-quote cards (confidence, totals, lead time, MOQ, payment terms, validity, evidence), draft-offer deep links, a manual **Re-parse & Create Draft Offer** action and a native reply dialog. There are no password fields; tokens never reach the browser. |
 | Header notification center | Bell popover with live counts/links for procurement exceptions, ClamAV quarantines, dead-letter/outbox failures, overdue invoices and unread supplier e-mail replies linked to tenders. Available to admin/approver/viewer. |
@@ -163,6 +168,12 @@ Reports and traces land in `playwright-report/` and `test-results/`.
   `GET /procurement/margins[/{offer_id}]`,
   `GET /procurement/health`
 - `GET /reporting/summary`, `GET /reporting/margins`, `GET /reporting/aging`
+- `GET /market-intelligence/years`, `GET /market-intelligence/winners`,
+  `GET /market-intelligence/awards`, `GET /market-intelligence/analytics`,
+  `POST /market-intelligence/sync`,
+  `POST /market-intelligence/{award_id}/promote-supplier`,
+  `POST|PUT /market-intelligence/{award_id}/draft-outreach`,
+  `POST /market-intelligence/{award_id}/draft-outreach/send`
 - `GET /ops/notifications`
 - `GET /audit/event-types`, `GET /audit/logs`,
   `GET /audit/logs/export?format=csv|xlsx`
@@ -257,6 +268,10 @@ Reports and traces land in `playwright-report/` and `test-results/`.
 - [x] Linked tender e-mail thread panel and unread supplier-reply notification count
 - [x] Playwright email-accounts coverage against a mocked API
 - [x] Playwright quote extraction → draft-offer navigation coverage
+- [x] Market Winners workspace with awarded-tender KPIs, Bundesland distribution, year/Bundesland/size/search/sort filters and a TED five-year/year backfill
+- [x] Winner and awarded-tender views with size badges, win-share bars and a winner profile drawer
+- [x] Winner → supplier promotion and reviewable German/bilingual outreach drafts (local or Zoho Drafts, explicit send)
+- [x] Playwright Market Winners coverage against a mocked market API
 
 ## Production edge
 

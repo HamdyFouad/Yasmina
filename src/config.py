@@ -247,6 +247,21 @@ class Settings(BaseSettings):
     scraper_max_attachment_mb: int = Field(default=25, ge=1, le=500)
     portal_config_file: str = "config/portals.yaml"
     scraper_max_concurrent_portals: int = Field(default=6, ge=1, le=50)
+
+    # --- Market intelligence / awarded contracts ---------------------------
+    market_intelligence_sync_years: int = Field(default=5, ge=1, le=20)
+    market_intelligence_cpv_codes: str = (
+        "39830000,33760000,33771000,33140000,39518000,90910000,39290000,30190000"
+    )
+    market_intelligence_page_size: int = Field(default=100, ge=1, le=500)
+    market_intelligence_max_pages: int = Field(default=5, ge=1, le=50)
+    market_intelligence_large_min_wins: int = Field(default=5, ge=1)
+    market_intelligence_large_min_value_eur: float = Field(default=1_000_000.0, ge=0)
+    market_intelligence_large_min_states: int = Field(default=3, ge=1, le=16)
+    market_intelligence_medium_min_wins: int = Field(default=2, ge=1)
+    market_intelligence_medium_min_value_eur: float = Field(default=150_000.0, ge=0)
+    ted_award_api_url: str = "https://api.ted.europa.eu/v3/notices/search"
+    ted_api_key: SecretStr | None = None
     scraper_domain_lock_ttl_seconds: int = Field(default=1800, ge=60, le=86400)
     scraper_prefer_api: bool = True
     worker_run_retention_days: int = Field(default=90, ge=1, le=3650)

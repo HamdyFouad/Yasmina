@@ -271,6 +271,35 @@ the public health surface.
   the tender workspace renders its linked e-mail thread and quote/draft cards.
   All dialogs are native `<dialog>` elements with labelled controls and focus
   restoration.
+- Market intelligence exposes `GET /market-intelligence/years`,
+  `/winners`, `/awards` and `/analytics` to admin/sales/approver/viewer. The
+  winner analytics compute tenders, unique winners, net volume, count/value
+  shares, top authorities, Bundesland and year breakdowns and a deterministic
+  `small|medium|large` tier from all-time winner stats while the filtered scope
+  drives KPIs and shares. Winners sort by wins, share, value, latest award or
+  name; awarded tenders sort by date, value, winner, Bundesland or title.
+  `POST /market-intelligence/sync` (admin/sales) runs the TED CAN ingestion for
+  the rolling five-year window or an explicit additive `year`, filtered by
+  cleaning/hygiene/medical/textile/facility CPVs plus an optional keyword; the
+  same job runs through `python -m src.worker award-sync`. Upserts key on
+  `(source_portal, source_notice_id)` so backfills never delete or duplicate
+  rows. `POST /market-intelligence/{award_id}/promote-supplier` (admin) creates
+  or links the winner in the supplier directory with
+  `subcontracting_partner|supplier|competitor` and links all of that winner's
+  awards. `POST|PUT /market-intelligence/{award_id}/draft-outreach` create and
+  persist a German (or `de_en`) congratulations + company-introduction +
+  partnership-invitation draft from `COMPANY_*`, optionally saving it to Zoho
+  Drafts; sending is a separate `POST …/draft-outreach/send` that requires
+  `confirm: true`. Nothing is ever sent automatically.
+- The `/market-intelligence` page renders the KPI strip and Bundesland
+  distribution, year/Bundesland/size/search/sort filters, **Sync Last 5 Years**
+  or a year/keyword backfill, **By winner company** and **By awarded tender**
+  views with size badges and count-share bars, a winner profile drawer with
+  state/year/authority breakdowns and its awarded tenders, and the outreach
+  review dialog (editable To/Subject/Body, language switch, Save Draft, Save to
+  Zoho Drafts and a two-step Send Now). The dialog is a native `<dialog>` and
+  uses a native `<select>` for the language because a portaled Radix Select
+  would render beneath the dialog's top layer.
 
 **Authoritative code:** `src/api/security.py`, `src/api/deps.py`,
 `src/api/schemas.py`, `src/api/routes/*.py`, `src/repositories/procurement_repository.py`,
@@ -282,12 +311,15 @@ the public health surface.
 `src/repositories/email_repository.py`, `src/services/email_oauth.py`,
 `src/services/email_accounts.py`, `src/services/email_quote_parser.py`,
 `src/services/email_quote_drafts.py`, `src/workers/email_sync.py`,
+`src/services/award_intelligence.py`, `src/repositories/award_repository.py`,
+`src/workers/award_sync.py`, `src/api/routes/market_intelligence.py`,
 `src/api/routes/email_accounts.py`,
 `frontend/src/lib/api-client.ts`,
 `frontend/src/lib/ops-api.ts`, `frontend/src/lib/procurement-api.ts`,
 `frontend/src/lib/reporting-api.ts`, `frontend/src/lib/audit-api.ts`,
 `frontend/src/lib/tenders-api.ts`, `frontend/src/lib/company-profile-api.ts`,
-`frontend/src/lib/email-accounts-api.ts`.
+`frontend/src/lib/email-accounts-api.ts`,
+`frontend/src/lib/market-intelligence-api.ts`.
 
 ---
 
@@ -408,6 +440,19 @@ quarantine state, retention jobs and object/artifact ownership.
   (`extracted|no_quote_found|null`) and a unique nullable
   `draft_offer_id` FK to `customer_offers` (`SET NULL`), guaranteeing one draft
   offer per source message.
+- `awarded_contracts` (migration `0029`) stores one row per official award
+  notice: source portal/notice id, tender reference/title/description, raw and
+  normalized winner identity, winner address/Bundesland/country/contact,
+  contracting authority, CPV codes/category, award date/year, net value and
+  currency, notice URL and the raw source payload. `(source_portal,
+  source_notice_id)` is unique so re-syncs and additive year backfills upsert
+  without deleting or duplicating rows; `linked_supplier_id` and
+  `outreach_draft_json` are nullable and the former is `ON DELETE SET NULL`, so
+  promoting or unlinking a winner never destroys award history. A check
+  constraint bounds the award year and rejects negative net values.
+  `suppliers.relationship_type` distinguishes promoted winners as
+  subcontracting partners, suppliers or competitors without changing the
+  existing supplier lifecycle.
 - OAuth `state` is an HMAC-SHA256-signed nonce with a 600-second TTL and
   one-time consumption. Production requires a dedicated
   `EMAIL_TOKEN_ENCRYPTION_KEY`; local development derives a key from
@@ -415,7 +460,8 @@ quarantine state, retention jobs and object/artifact ownership.
 
 **Authoritative code:** `src/models/orm.py`, `alembic/versions/*`,
 `src/services/audit_service.py`, `src/repositories/invoice_event_repository.py`,
-`src/repositories/ingestion_repository.py`, `src/admin.py`.
+`src/repositories/ingestion_repository.py`, `src/repositories/award_repository.py`,
+`src/services/award_intelligence.py`, `src/admin.py`.
 
 ---
 

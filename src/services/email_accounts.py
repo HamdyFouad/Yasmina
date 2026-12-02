@@ -972,6 +972,43 @@ class EmailAccountService:
         messages = await self.messages.list_messages(message_id=row.id, limit=1)
         return messages[0] if messages else self._fallback_view(row)
 
+    async def save_draft_to_zoho(
+        self,
+        *,
+        to_emails: tuple[str, ...],
+        subject: str,
+        body_text: str,
+        actor: str,
+    ) -> dict[str, Any]:
+        """Save a message as a Zoho draft without sending it."""
+
+        account = await self.accounts.get_default_active()
+        if account is None:
+            raise EmailAccountServiceError("No active Zoho Mail account is connected")
+        clean_subject = subject.strip()[:500] or "(no subject)"
+        content = "<p>" + html.escape(body_text).replace("\n", "<br>") + "</p>"
+        account_id = account.provider_account_id or ""
+
+        async def save(token: str) -> dict[str, Any]:
+            return await self.mail.save_draft(
+                token,
+                account_id,
+                from_address=account.email_address,
+                to_address=",".join(to_emails),
+                subject=clean_subject,
+                content=content,
+            )
+
+        try:
+            result = await self._with_fresh_token(account, actor, save)
+        except ZohoMailError as exc:
+            raise EmailAccountServiceError(f"Zoho draft save failed: {exc}") from exc
+        return {
+            "account_id": str(account.id),
+            "email_address": account.email_address,
+            "message": result,
+        }
+
     @staticmethod
     def _fallback_view(row: Any) -> EmailMessageView:
         return EmailMessageView(

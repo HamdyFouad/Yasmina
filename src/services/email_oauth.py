@@ -822,6 +822,38 @@ class ZohoMailClient:
         data = self._data(payload)
         return data if isinstance(data, dict) else {"raw": payload}
 
+    async def save_draft(
+        self,
+        access_token: str,
+        account_id: str,
+        *,
+        from_address: str,
+        to_address: str,
+        subject: str,
+        content: str,
+        cc_address: str | None = None,
+    ) -> dict[str, Any]:
+        """Best-effort Zoho draft save; never sends the message."""
+
+        body: dict[str, Any] = {
+            "mode": "draft",
+            "fromAddress": from_address,
+            "toAddress": to_address,
+            "subject": subject,
+            "content": content,
+            "mailFormat": "html",
+        }
+        if cc_address:
+            body["ccAddress"] = cc_address
+        payload = await self._request(
+            "POST",
+            f"accounts/{account_id}/messages",
+            access_token,
+            json=body,
+        )
+        data = self._data(payload)
+        return data if isinstance(data, dict) else {"raw": payload}
+
     async def reply(
         self,
         access_token: str,

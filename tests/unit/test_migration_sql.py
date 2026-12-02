@@ -91,6 +91,9 @@ def test_initial_migration_renders_offline(monkeypatch) -> None:  # type: ignore
     assert "fk_customer_offers_supplier_id" in sql
     assert "ix_customer_offers_supplier_id" in sql
     assert "ALTER TABLE tenders ADD COLUMN document_access_reason" in sql
+    assert "CREATE TABLE awarded_contracts" in sql
+    assert "uq_awarded_contracts_portal_notice" in sql
+    assert "ALTER TABLE suppliers ADD COLUMN relationship_type" in sql
     assert "ROUND(thickness_um / 1000.0, 3)" in sql
     assert "ALTER TABLE customer_offers ALTER COLUMN margin_rate TYPE NUMERIC(6, 4)" in sql
     assert "ck_tenders_source_format_valid" in sql
@@ -109,6 +112,6 @@ def test_initial_migration_renders_offline(monkeypatch) -> None:  # type: ignore
     assert sql.rstrip().endswith("COMMIT;")
 
     # Every domain table is created exactly once.
-    assert sql.count("CREATE TABLE ") == 43  # 42 domain tables + alembic_version
+    assert sql.count("CREATE TABLE ") == 44  # 43 domain tables + alembic_version
 
     reset_settings_cache()
