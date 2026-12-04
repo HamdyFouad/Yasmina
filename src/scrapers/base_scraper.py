@@ -17,7 +17,8 @@ import httpx
 
 from src.config import Settings
 from src.scrapers.domain_limits import DomainRateLimiter, InMemoryDomainRateLimiter
-from src.scrapers.models import DiscoveredTender
+from src.scrapers.models import DiscoveredTender, filter_hygiene_cpv, matches_target
+from src.services.cpv_registry import CpvSelection, default_cpv_selection
 
 __all__ = [
     "BaseScraper",
@@ -169,8 +170,10 @@ class BaseScraper:
         user_agents: Sequence[str] | None = None,
         request_delay_seconds: float | None = None,
         rate_limiter: DomainRateLimiter | None = None,
+        cpv_selection: CpvSelection | None = None,
     ) -> None:
         self.settings = settings
+        self.cpv_selection = cpv_selection or default_cpv_selection()
         self._storage = storage
         self._client = client
         self._sleep = sleep or asyncio.sleep
@@ -202,6 +205,16 @@ class BaseScraper:
 
             self._storage = MinioObjectStorage(self.settings)
         return self._storage
+
+    def filter_cpv_codes(self, values: list[str] | tuple[str, ...]) -> tuple[str, ...]:
+        """Normalize CPVs against this scraper's active selection."""
+
+        return filter_hygiene_cpv(values, self.cpv_selection)
+
+    def matches_selection(self, cpv_codes: list[str] | tuple[str, ...], *values: str | None) -> bool:
+        """True when a notice matches the active selection by CPV or keyword."""
+
+        return matches_target(cpv_codes, *values, selection=self.cpv_selection)
 
     def next_user_agent(self) -> str:
         """Rotate through the configured User-Agent pool."""

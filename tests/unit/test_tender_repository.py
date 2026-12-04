@@ -15,7 +15,12 @@ from src.models.enums import (
 )
 from src.models.orm import Tender as TenderORM
 from src.models.schemas import Tender, TenderItem
-from src.repositories.tender_repository import TenderRepository, orm_to_tender, tender_to_orm
+from src.repositories.tender_repository import (
+    TenderRepository,
+    _cpv_condition,
+    orm_to_tender,
+    tender_to_orm,
+)
 
 
 def make_tender() -> Tender:
@@ -128,3 +133,12 @@ async def test_get_by_number_loads_portal_tender() -> None:
     assert stored is not None
     assert stored.tender.tender_number == "BY-2026-001"
     assert "tender_number" in str(session.statement)
+
+
+def test_cpv_condition_uses_jsonb_array_and_prefix_matching() -> None:
+    condition = _cpv_condition(["1964", "18143000"]).compile(compile_kwargs={"literal_binds": True})
+    rendered = str(condition)
+    assert "jsonb_array_elements_text" in rendered
+    assert "regexp_replace" in rendered
+    assert "1964%" in rendered
+    assert "18143000%" in rendered

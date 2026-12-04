@@ -58,6 +58,12 @@ const MarketIntelligencePage = React.lazy(() =>
   })),
 )
 
+const PrivatePurchasesPage = React.lazy(() =>
+  import('@/features/private-purchases/private-purchases-page').then((module) => ({
+    default: module.PrivatePurchasesPage,
+  })),
+)
+
 function LazyPage({ children }: { children: React.ReactNode }) {
   return <React.Suspense fallback={<div className="p-6 text-sm text-muted-foreground">Loading…</div>}>{children}</React.Suspense>
 }
@@ -98,6 +104,14 @@ export const router = createBrowserRouter([
             element: (
               <LazyPage>
                 <MarketIntelligencePage />
+              </LazyPage>
+            ),
+          },
+          {
+            path: 'private-purchases',
+            element: (
+              <LazyPage>
+                <PrivatePurchasesPage />
               </LazyPage>
             ),
           },

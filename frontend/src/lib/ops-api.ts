@@ -13,6 +13,8 @@ import type {
   QuotationSyncJob,
   QuotationSyncStatus,
   ReleaseStaleLocksResponse,
+  SourceRegistryResponse,
+  SourceStatus,
   WorkerCommand,
   WorkerCommandResponse,
   WorkerCommandsResponse,
@@ -127,6 +129,25 @@ export async function fetchPortalTargets(): Promise<PortalsResponse> {
   return response.data
 }
 
+export async function fetchSourceRegistry(
+  params: {
+    status?: SourceStatus
+    group?: string
+    q?: string
+    enabled?: boolean
+  } = {},
+): Promise<SourceRegistryResponse> {
+  const response = await api.get<SourceRegistryResponse>('/ops/sources', {
+    params: {
+      ...(params.status !== undefined ? { status: params.status } : {}),
+      ...(params.group !== undefined ? { group: params.group } : {}),
+      ...(params.q !== undefined ? { q: params.q } : {}),
+      ...(params.enabled !== undefined ? { enabled: params.enabled } : {}),
+    },
+  })
+  return response.data
+}
+
 export async function probePortalTarget(portalId: string, maxPages = 1): Promise<ProbeReport> {
   const response = await api.post<ProbeReport>(
     `/ops/portals/${encodeURIComponent(portalId)}/probe`,
@@ -136,13 +157,33 @@ export async function probePortalTarget(portalId: string, maxPages = 1): Promise
   return response.data
 }
 
+export interface ScrapeTriggerOptions {
+  sourceIds?: string[]
+  sourceDomains?: string[]
+  sourceGroups?: string[]
+  includeUnverified?: boolean
+  cpvCategories?: string[]
+  cpvCodes?: string[]
+  cpvSelectAll?: boolean
+}
+
 export async function triggerScrapeRun(
   portal: string,
   maxPages: number,
+  options: ScrapeTriggerOptions = {},
 ): Promise<WorkerCommandResponse> {
   const response = await api.post<WorkerCommandResponse>('/ops/worker-runs/scrape', {
     portal,
     max_pages: maxPages,
+    ...(options.sourceIds !== undefined ? { source_ids: options.sourceIds } : {}),
+    ...(options.sourceDomains !== undefined ? { source_domains: options.sourceDomains } : {}),
+    ...(options.sourceGroups !== undefined ? { source_groups: options.sourceGroups } : {}),
+    ...(options.includeUnverified !== undefined
+      ? { include_unverified: options.includeUnverified }
+      : {}),
+    ...(options.cpvCategories !== undefined ? { cpv_categories: options.cpvCategories } : {}),
+    ...(options.cpvCodes !== undefined ? { cpv_codes: options.cpvCodes } : {}),
+    ...(options.cpvSelectAll !== undefined ? { cpv_select_all: options.cpvSelectAll } : {}),
   })
   return response.data
 }

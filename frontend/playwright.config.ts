@@ -19,6 +19,9 @@ export default defineConfig({
   use: {
     baseURL: 'http://127.0.0.1:5173',
     actionTimeout: 15_000,
+    // Keep the suite quiet by default; opt into a headed browser only when
+    // debugging visually.
+    headless: true,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
     video: 'retain-on-failure',

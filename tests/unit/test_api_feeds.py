@@ -15,6 +15,7 @@ from src.scrapers.api_feeds import (
     build_api_scraper,
 )
 from src.scrapers.portal_config import PortalApiConfig, PortalTarget
+from src.services.cpv_registry import resolve_cpv_selection, selection_to_metadata
 
 
 class FakeStorage:
@@ -411,3 +412,69 @@ def test_api_config_defaults_are_sane() -> None:
     assert target.api.fallback_to_html is True
     assert target.api.format == "json"
     assert target.start_url.startswith("https://")
+
+
+def test_api_factory_rewrites_ted_and_bkms_cpv_queries_from_selection() -> None:
+    selection = resolve_cpv_selection(["ppe_safety"])
+    metadata = selection_to_metadata(selection)
+    ted_target = PortalTarget(
+        id="ted",
+        name="TED",
+        start_url="https://ted.europa.eu/en/",
+        engine="standard",
+        portal_name="ted",
+        portal_code="TED",
+        country="EU",
+        enabled=True,
+        metadata=metadata,
+        api=PortalApiConfig(
+            type="ted",
+            url="https://api.ted.europa.eu/v3/notices/search",
+            format="json",
+            fallback_to_html=False,
+            query={
+                "query": (
+                    "buyer-country=DEU AND "
+                    "(classification-cpv=39830000 OR classification-cpv=19640000) "
+                    "SORT BY publication-date DESC"
+                ),
+                "limit": 100,
+            },
+        ),
+    )
+    ted_scraper = build_api_scraper(ted_target, make_settings())
+    ted_query = str(ted_scraper.api_config.query["query"])
+    assert "classification-cpv=181430*" in ted_query
+    assert "classification-cpv=181410*" in ted_query
+    assert "39830000" not in ted_query
+    assert "19640000" not in ted_query
+
+    bkms_target = PortalTarget(
+        id="bund",
+        name="Bund",
+        start_url="https://oeffentlichevergabe.de/ui/search",
+        engine="standard",
+        portal_name="bund",
+        portal_code="OV",
+        enabled=True,
+        metadata=metadata,
+        api=PortalApiConfig(
+            type="feed",
+            url="https://oeffentlichevergabe.de/bkmk/searches",
+            format="json",
+            query={
+                "WHERE": [
+                    {
+                        "fields": ["allCpvCodes"],
+                        "operator": "STARTS_WITH",
+                        "operands": ["3376", "3983"],
+                    }
+                ]
+            },
+        ),
+    )
+    bkms_scraper = build_api_scraper(bkms_target, make_settings())
+    where = bkms_scraper.api_config.query["WHERE"]
+    assert isinstance(where, list)
+    assert where[0]["operands"] == ["18143000", "18113000", "18141000"]
+    assert where[0]["operator"] == "STARTS_WITH"

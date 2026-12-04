@@ -32,6 +32,7 @@ from src.api.routes import (
     master_data,
     offers,
     ops,
+    private_purchases,
     procurement,
     reporting,
     supplier_quotes,
@@ -143,6 +144,7 @@ def create_app(settings: Settings | None = None, *, run_startup_checks: bool = T
     application.include_router(invoices.router, prefix="/api/v1")
     application.include_router(master_data.router, prefix="/api/v1")
     application.include_router(market_intelligence.router, prefix="/api/v1")
+    application.include_router(private_purchases.router, prefix="/api/v1")
     application.include_router(admin_catalog.router, prefix="/api/v1")
     application.include_router(integrations.router, prefix="/api/v1")
     application.include_router(ops.api_router, prefix="/api/v1")

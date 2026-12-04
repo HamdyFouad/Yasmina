@@ -47,6 +47,10 @@ __all__ = [
     "PasswordResetPayload",
     "PasswordResetRequestPayload",
     "PricePayload",
+    "PrivateDiscoveryPayload",
+    "PrivateOutreachGeneratePayload",
+    "PrivateOutreachSavePayload",
+    "PrivateStatusPayload",
     "PurchaseOrderCreatePayload",
     "PurchaseOrderStatusPayload",
     "QualifyBatchPayload",
@@ -334,12 +338,72 @@ class WorkerScrapeTriggerPayload(BaseModel):
 
     portal: str = Field(default="all", min_length=1, max_length=64)
     max_pages: int | None = Field(default=1, ge=1, le=5)
+    source_ids: list[str] = Field(default_factory=list)
+    source_domains: list[str] = Field(default_factory=list)
+    source_groups: list[str] = Field(default_factory=list)
+    include_unverified: bool = False
+    cpv_categories: list[str] = Field(default_factory=list)
+    cpv_codes: list[str] = Field(default_factory=list)
+    cpv_select_all: bool | None = None
+
+    @field_validator(
+        "source_ids",
+        "source_domains",
+        "source_groups",
+        "cpv_categories",
+        "cpv_codes",
+    )
+    @classmethod
+    def _clean_filter_values(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in value:
+            text = item.strip()
+            if text and text not in cleaned:
+                cleaned.append(text)
+        if len(cleaned) > 50:
+            raise ValueError("at most 50 filter values are allowed")
+        return cleaned
 
 
 class WorkerIngestionTriggerPayload(BaseModel):
     """Admin request to drain a bounded batch of ingestion jobs."""
 
     limit: int = Field(default=10, ge=1, le=50)
+
+
+class PrivateDiscoveryPayload(BaseModel):
+    """CPV-driven private-sector discovery request."""
+
+    select_all: bool = True
+    cpv_categories: list[str] = Field(default_factory=list)
+    cpv_codes: list[str] = Field(default_factory=list)
+    record_type: Literal[
+        "all",
+        "private_rfp",
+        "private_supplier",
+        "corporate_buyer_portal",
+    ] = "all"
+    bundesland: str | None = Field(default=None, max_length=64)
+    keyword: str | None = Field(default=None, max_length=200)
+    max_results: int | None = Field(default=None, ge=1, le=50)
+
+
+class PrivateOutreachGeneratePayload(BaseModel):
+    language: Literal["de", "de_en"] = "de"
+    save_to_zoho: bool = False
+
+
+class PrivateOutreachSavePayload(BaseModel):
+    recipient_email: EmailStr | None = None
+    subject: str = Field(min_length=1, max_length=500)
+    body: str = Field(min_length=1, max_length=20000)
+    language: Literal["de", "de_en"] = "de"
+    status: Literal["draft", "pending_review"] = "pending_review"
+    save_to_zoho: bool = False
+
+
+class PrivateStatusPayload(BaseModel):
+    status: Literal["new", "reviewed", "contacted", "promoted", "archived"]
 
 
 class MatchPayload(BaseModel):

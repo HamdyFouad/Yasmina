@@ -28,6 +28,9 @@ __all__ = [
     "InvoiceStatus",
     "MaterialType",
     "ProcurementProcedure",
+    "PrivateCompanyType",
+    "PrivateOpportunityStatus",
+    "PrivateRecordType",
     "PurchaseOrderStatus",
     "QualificationVerdict",
     "Role",
@@ -271,6 +274,29 @@ class AwardSourcePortal(StrEnum):
     MANUAL = "manual"
 
 
+class PrivateRecordType(StrEnum):
+    PRIVATE_RFP = "private_rfp"
+    PRIVATE_SUPPLIER = "private_supplier"
+    CORPORATE_BUYER_PORTAL = "corporate_buyer_portal"
+
+
+class PrivateCompanyType(StrEnum):
+    PRIVATE_ENTERPRISE = "private_enterprise"
+    MANUFACTURER = "manufacturer"
+    WHOLESALER = "wholesaler"
+    HOSPITALITY_HEALTHCARE = "hospitality_healthcare"
+    FACILITY_SERVICE = "facility_service"
+    OTHER = "other"
+
+
+class PrivateOpportunityStatus(StrEnum):
+    NEW = "new"
+    REVIEWED = "reviewed"
+    CONTACTED = "contacted"
+    PROMOTED = "promoted"
+    ARCHIVED = "archived"
+
+
 class SupplierRelationshipType(StrEnum):
     SUBCONTRACTING_PARTNER = "subcontracting_partner"
     SUPPLIER = "supplier"
@@ -377,6 +403,10 @@ class AuditEventType(StrEnum):
     WINNER_PROMOTED_TO_SUPPLIER = "WINNER_PROMOTED_TO_SUPPLIER"
     OUTREACH_DRAFT_CREATED = "OUTREACH_DRAFT_CREATED"
     OUTREACH_DRAFT_SENT = "OUTREACH_DRAFT_SENT"
+    PRIVATE_DISCOVERY_RUN = "PRIVATE_DISCOVERY_RUN"
+    PRIVATE_OPPORTUNITY_PROMOTED = "PRIVATE_OPPORTUNITY_PROMOTED"
+    PRIVATE_OUTREACH_DRAFT_CREATED = "PRIVATE_OUTREACH_DRAFT_CREATED"
+    PRIVATE_STATUS_CHANGED = "PRIVATE_STATUS_CHANGED"
 
 
 class InvoiceStatus(StrEnum):

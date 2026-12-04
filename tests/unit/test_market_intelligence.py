@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from datetime import date
 from decimal import Decimal
@@ -9,12 +10,15 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
+import httpx
+
 from src.config import Settings
 from src.models.enums import AwardSourcePortal, WinnerSizeTier
 from src.models.orm import AwardedContract
-from src.repositories.award_repository import AwardFilter, AwardRecord
+from src.repositories.award_repository import AwardFilter, AwardRecord, _cpv_condition
 from src.services.award_intelligence import (
     AwardIntelligenceService,
+    TedAwardSource,
     build_outreach_draft,
     build_ted_query,
     normalize_winner_key,
@@ -215,6 +219,14 @@ def make_service(
     return service, repository, suppliers, audit
 
 
+def test_award_cpv_condition_matches_base_or_prefix() -> None:
+    rendered = str(_cpv_condition(["1964", "18143000"]).compile(compile_kwargs={"literal_binds": True}))
+    assert "jsonb_array_elements_text" in rendered
+    assert "regexp_replace" in rendered
+    assert "1964%" in rendered
+    assert "18143000%" in rendered
+
+
 def test_rolling_five_year_window_and_normalization() -> None:
     assert rolling_years(current_year=2026) == [2022, 2023, 2024, 2025, 2026]
     assert rolling_years(current_year=2026, span=3) == [2024, 2025, 2026]
@@ -297,6 +309,61 @@ def test_ted_query_covers_year_cpv_and_keyword() -> None:
     assert 'notice-title ~ "reinigung"' in query
 
 
+def test_ted_query_adds_wildcards_to_partial_cpv_prefixes() -> None:
+    query = build_ted_query(2024, ("1964", "184243", "19641000", "39830000"))
+
+    assert "classification-cpv=1964*" in query
+    assert "classification-cpv=184243*" in query
+    assert "classification-cpv=39830000" in query
+    # The 1964* wildcard already covers 19641000.
+    assert "classification-cpv=19641000" not in query
+    assert "classification-cpv=1964 " not in query
+
+
+async def test_ted_source_broadens_cpv_values_rejected_by_expert_search() -> None:
+    queries: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        queries.append(payload["query"])
+        if len(queries) == 1:
+            value = "19641000"
+        elif len(queries) == 2:
+            value = "196410*"
+        else:
+            return httpx.Response(200, json={"notices": [], "totalNoticeCount": 0})
+        return httpx.Response(
+            400,
+            json={
+                "message": (
+                    f"Value '{value}' is not supported for search field 'classification-cpv' in expert search"
+                ),
+                "error": {
+                    "type": "QUERY_UNSUPPORTED_FIELD_VALUE",
+                    "fieldName": "classification-cpv",
+                    "fieldValue": value,
+                },
+            },
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        source = TedAwardSource(make_settings(), client=client)
+        records = await source.fetch_year(2023, cpv_codes=("19641000",))
+    finally:
+        await client.aclose()
+
+    assert records == []
+    assert len(queries) == 3
+    assert "classification-cpv=19641000" in queries[0]
+    assert "classification-cpv=196410*" in queries[1]
+    assert "classification-cpv=1964*" in queries[2]
+    assert source.last_diagnostics["broadened_cpv"] == [
+        {"from": "19641000", "to": "196410*"},
+        {"from": "196410*", "to": "1964*"},
+    ]
+
+
 def test_prepare_clips_columns_and_drops_negative_values() -> None:
     record = AwardRecord(
         source_portal=AwardSourcePortal.TED,
@@ -341,6 +408,30 @@ async def test_sync_reports_legacy_notices_without_searchable_winners() -> None:
     assert "legacy notices" in result["warnings"][0]
 
 
+async def test_sync_reports_broadened_cpv_as_warning() -> None:
+    source = FakeSource({2023: []})
+    source.last_diagnostics = {
+        "year": 2023,
+        "query": "test",
+        "pages": 1,
+        "notices": 0,
+        "parsed": 0,
+        "skipped": 0,
+        "skipped_missing_winner": 0,
+        "skipped_missing_id": 0,
+        "total_available": 0,
+        "broadened_cpv": [{"from": "19641000", "to": "196410*"}],
+        "error": None,
+    }
+    service, _, _, _ = make_service(source=source)
+
+    result = await service.sync(year=2023, actor="tester")
+
+    assert result["errors"] == []
+    assert result["per_year"][0]["broadened_cpv"] == [{"from": "19641000", "to": "196410*"}]
+    assert any("broader parent" in warning for warning in result["warnings"])
+
+
 async def test_sync_uses_rolling_window_and_additive_year() -> None:
     record_2022 = AwardRecord(
         source_portal=AwardSourcePortal.TED,
@@ -363,12 +454,36 @@ async def test_sync_uses_rolling_window_and_additive_year() -> None:
     assert default["years"] == rolling_years(span=5)
     assert default["inserted"] == 1
     assert [call[0] for call in source.calls] == rolling_years(span=5)
+    assert source.calls[0][1] == ("39830000", "33760000")
     assert audit.entries[-1]["event_type"] == "AWARD_NOTICES_SYNCED"
 
-    backfill = await service.sync(year=2021, actor="tester")
+    backfill = await service.sync(
+        year=2021,
+        cpv_categories=["ppe_safety"],
+        actor="tester",
+    )
     assert backfill["years"] == [2021]
     assert backfill["inserted"] == 1
+    assert source.calls[-1][1] == ("18143000", "18113000", "18141000")
     assert {record.source_notice_id for record in repository.upserted} == {"n-2022", "n-2021"}
+
+
+async def test_sync_select_all_uses_the_registry_and_rejects_an_empty_selection() -> None:
+    service, _, _, _ = make_service(source=FakeSource({}))
+
+    result = await service.sync(year=2026, select_all=True, actor="tester")
+    assert result["years"] == [2026]
+    call = service.source.calls[-1]
+    assert "19640000" in call[1]
+    assert "18143000" in call[1]
+    assert "9091" in call[1]
+
+    try:
+        await service.sync(year=2026, select_all=False, actor="tester")
+    except ValueError as exc:
+        assert "at least one CPV" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("expected an empty CPV selection to be rejected")
 
 
 async def test_winner_analytics_shares_breakdowns_and_sorting() -> None:

@@ -1,0 +1,1267 @@
+"""Private-sector B2B opportunity and supplier discovery.
+
+This service is intentionally separate from the public-tender ingestion path:
+private RFPs, corporate buyer portals and supplier leads live in
+``private_opportunities`` and are never mixed into ``tenders`` or
+``awarded_contracts``.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import logging
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime
+from decimal import Decimal, InvalidOperation
+from typing import Any, Protocol
+from urllib.parse import parse_qs, quote_plus, urljoin, urlsplit, urlunsplit
+from uuid import UUID
+
+from bs4 import BeautifulSoup
+
+from src.config import Settings
+from src.models.enums import (
+    AuditEventType,
+    PrivateCompanyType,
+    PrivateOpportunityStatus,
+    PrivateRecordType,
+    SupplierRelationshipType,
+)
+from src.models.orm import PrivateOpportunity
+from src.repositories.master_data_repository import (
+    CustomerInput,
+    CustomerRepository,
+    MasterDataConflict,
+    SupplierContactInput,
+    SupplierInput,
+    SupplierRepository,
+)
+from src.repositories.private_purchase_repository import (
+    PrivateOpportunityFilter,
+    PrivateOpportunityInput,
+    PrivateOpportunityRepository,
+)
+from src.scrapers.base_scraper import BaseScraper, ScraperError
+from src.scrapers.models import extract_cpv_codes
+from src.services.audit_service import AuditService, AuditServiceError
+from src.services.award_intelligence import normalize_winner_key, resolve_bundesland
+from src.services.cpv_registry import (
+    CPV_CATEGORY_BY_SLUG,
+    CpvSelection,
+    category_for_cpv,
+    resolve_cpv_selection,
+    split_cpv_values,
+)
+from src.services.data_exports import ExportColumn, ExportDataset, ExportTable
+
+__all__ = [
+    "PrivateDiscoverySource",
+    "PrivateFetchedPage",
+    "PrivateProcurementService",
+    "PrivateQuery",
+    "PrivateSearchHit",
+    "WebPrivateDiscoverySource",
+    "build_private_outreach_draft",
+    "build_private_dataset",
+    "normalize_source_url",
+    "private_opportunity_payload",
+    "resolve_private_bundesland",
+]
+
+logger = logging.getLogger("yasmina.private_procurement")
+
+_RFP_TERMS = (
+    '"Ausschreibung" OR "Lieferantenportal" OR "Bedarfsanfrage" OR "Einkauf" OR "RFP" OR "Procurement"'
+)
+_SUPPLIER_TERMS = '"Großhandel" OR "Hersteller" OR "B2B Lieferant" OR "Wholesaler" OR "Manufacturer"'
+_EXCLUSIONS = " -site:bund.de -site:ted.europa.eu -site:europa.eu -site:evergabe-online.de"
+_EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.I)
+_PHONE_RE = re.compile(r"(?:\+49|0)\s?(?:\(?[1-9]\d{1,4}\)?[\s/-]?)[\d][\d\s/-]{5,}[\d]")
+_POSTAL_CITY_RE = re.compile(
+    r"\b(?P<postal>\d{5})\s+(?P<city>[A-ZÄÖÜ][A-Za-zÄÖÜäöüß\-]+(?:\s+[A-ZÄÖÜ][A-Za-zÄÖÜäöüß\-]+){0,2})"
+)
+_STREET_RE = re.compile(
+    r"\b(?P<street>[A-ZÄÖÜ][A-Za-zÄÖÜäöüß.\-]+(?:straße|strasse|str\.|weg|allee|platz|ring|gasse|ufer)"
+    r"\s+\d+[a-zA-Z]?)\b",
+    re.I,
+)
+_DEADLINE_RE = re.compile(
+    r"(?:frist|deadline|bewerbung(?:sschluss)?|einreichung|angebotsabgabe)[^\n]{0,40}?"
+    r"(\d{1,2})[.\-/](\d{1,2})[.\-/](\d{2,4})",
+    re.I,
+)
+_VOLUME_RE = re.compile(
+    r"(?:volumen|budget|auftragswert|value|rahmenvertrag)[^\n]{0,40}?"
+    r"(?:€|EUR)?\s*([\d.,]+)\s*(mio\.?|million(?:en)?|k|tsd\.?)?",
+    re.I,
+)
+_PORTAL_HINTS = (
+    "lieferantenportal",
+    "supplier portal",
+    "supplier registration",
+    "lieferantenregistrierung",
+    "einkaufsportal",
+    "procurement portal",
+    "registrieren",
+    "register as supplier",
+)
+_SUPPLIER_HINTS = ("hersteller", "großhandel", "wholesale", "manufacturer", "b2b", "lieferant")
+_SERVICE_HINTS = ("facility", "gebäudereinigung", "reinigung", "cleaning service")
+_CARE_HINTS = ("klinik", "krankenhaus", "pflege", "hotel", "hospitality", "healthcare")
+
+
+@dataclass(frozen=True, slots=True)
+class PrivateSearchHit:
+    url: str
+    title: str
+    snippet: str
+    query: str
+    record_type: PrivateRecordType
+    category_slug: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PrivateFetchedPage:
+    url: str
+    final_url: str
+    title: str
+    text: str
+    html: str
+    status_code: int
+
+
+@dataclass(frozen=True, slots=True)
+class PrivateQuery:
+    text: str
+    record_type: PrivateRecordType
+    category_slug: str | None = None
+    keyword: str | None = None
+
+
+class PrivateDiscoverySource(Protocol):
+    async def search(
+        self,
+        query: str,
+        *,
+        limit: int,
+        record_type: PrivateRecordType,
+    ) -> list[PrivateSearchHit]: ...
+
+    async def fetch(self, url: str) -> PrivateFetchedPage: ...
+
+
+def _decode_search_href(href: str) -> str:
+    if "duckduckgo.com/l/" not in href:
+        return href
+    parsed = urlsplit(href)
+    values = parse_qs(parsed.query).get("uddg")
+    return values[0] if values else href
+
+
+def normalize_source_url(url: str) -> str:
+    """Normalize a result URL for the unique source_url dedupe key."""
+
+    parts = urlsplit(url.strip())
+    host = (parts.hostname or "").lower().removeprefix("www.")
+    if not host:
+        return ""
+    path = parts.path or "/"
+    if path != "/":
+        path = path.rstrip("/")
+    query = [
+        item
+        for item in parts.query.split("&")
+        if item and not item.lower().startswith(("utm_", "gclid=", "fbclid=", "pk_", "mc_", "ref="))
+    ]
+    scheme = "https" if parts.scheme in {"http", "https"} else "https"
+    return urlunsplit((scheme, host, path, "&".join(query), ""))
+
+
+class WebPrivateDiscoverySource:
+    """Robots-aware search-engine and page fetcher for private-sector discovery."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        scraper: BaseScraper | None = None,
+    ) -> None:
+        self.settings = settings
+        self.scraper = scraper or BaseScraper(
+            settings,
+            request_delay_seconds=settings.private_discovery_request_delay_seconds,
+            user_agents=(
+                (settings.private_discovery_user_agent,)
+                if settings.private_discovery_user_agent.strip()
+                else None
+            ),
+        )
+        self._last_search_url: str | None = None
+
+    async def search(
+        self,
+        query: str,
+        *,
+        limit: int,
+        record_type: PrivateRecordType,
+    ) -> list[PrivateSearchHit]:
+        base = self.settings.private_discovery_search_url.strip()
+        separator = "&" if "?" in base else "?"
+        url = (
+            f"{base}{separator}{quote_plus(self.settings.private_discovery_search_param)}={quote_plus(query)}"
+        )
+        self._last_search_url = url
+        page = await self.scraper.fetch(url, archive=False)
+        if page.status_code == 202 and "verifying your browser" in page.text.casefold():
+            raise ScraperError(
+                "private discovery search provider returned an anti-bot challenge; "
+                "configure PRIVATE_DISCOVERY_SEARCH_URL with a licensed or self-hosted "
+                "search endpoint"
+            )
+        soup = BeautifulSoup(page.text, "html.parser")
+        hits: list[PrivateSearchHit] = []
+        seen: set[str] = set()
+        for anchor in soup.select("a.result__a"):
+            href = _decode_search_href(str(anchor.get("href") or ""))
+            normalized = normalize_source_url(href)
+            if not normalized or normalized in seen:
+                continue
+            seen.add(normalized)
+            result = anchor.find_parent(class_="result")
+            snippet_tag = result.select_one(".result__snippet") if result is not None else None
+            hits.append(
+                PrivateSearchHit(
+                    url=normalized,
+                    title=anchor.get_text(" ", strip=True),
+                    snippet=snippet_tag.get_text(" ", strip=True) if snippet_tag is not None else "",
+                    query=query,
+                    record_type=record_type,
+                )
+            )
+            if len(hits) >= limit:
+                return hits
+        for anchor in soup.select("a[href]"):
+            href = _decode_search_href(str(anchor.get("href") or ""))
+            normalized = normalize_source_url(href)
+            if (
+                not normalized
+                or normalized in seen
+                or urlsplit(normalized).hostname == urlsplit(url).hostname
+            ):
+                continue
+            seen.add(normalized)
+            hits.append(
+                PrivateSearchHit(
+                    url=normalized,
+                    title=anchor.get_text(" ", strip=True),
+                    snippet="",
+                    query=query,
+                    record_type=record_type,
+                )
+            )
+            if len(hits) >= limit:
+                break
+        return hits
+
+    async def fetch(self, url: str) -> PrivateFetchedPage:
+        page = await self.scraper.fetch(url, archive=False)
+        soup = BeautifulSoup(page.text, "html.parser")
+        title = soup.title.get_text(" ", strip=True) if soup.title is not None else ""
+        text = soup.get_text("\n", strip=True)
+        return PrivateFetchedPage(
+            url=url,
+            final_url=page.final_url,
+            title=title,
+            text=text,
+            html=page.text,
+            status_code=page.status_code,
+        )
+
+
+def _discovery_selection(
+    categories: Sequence[str] | None,
+    codes: Sequence[str] | None,
+    select_all: bool | None,
+) -> CpvSelection:
+    category_tokens = split_cpv_values(categories)
+    code_tokens = split_cpv_values(codes)
+    if category_tokens or code_tokens:
+        selection = resolve_cpv_selection(category_tokens, code_tokens, explicit=True)
+    else:
+        selection = resolve_cpv_selection(select_all=select_all is not False)
+    if selection.is_empty:
+        raise ValueError("at least one CPV category or code must be selected")
+    return selection
+
+
+def _filter_selection(
+    categories: Sequence[str] | None,
+    codes: Sequence[str] | None,
+    select_all: bool | None,
+) -> CpvSelection | None:
+    if split_cpv_values(categories) or split_cpv_values(codes):
+        return resolve_cpv_selection(
+            split_cpv_values(categories),
+            split_cpv_values(codes),
+            explicit=True,
+        )
+    if select_all is False:
+        return resolve_cpv_selection((), (), explicit=True)
+    return None
+
+
+def _query_value(value: str) -> str:
+    cleaned = re.sub(r'["\\\\\n\r]', " ", value).strip()
+    return re.sub(r"\s+", " ", cleaned)[:80]
+
+
+def _record_types(value: str | None) -> tuple[str, ...]:
+    if value in (None, "", "all"):
+        return ()
+    if value == "buyer":
+        return (PrivateRecordType.PRIVATE_RFP.value, PrivateRecordType.CORPORATE_BUYER_PORTAL.value)
+    return (value,)
+
+
+def _is_public_host(host: str) -> bool:
+    """Reject loopback/private/reserved hosts before fetching a search result."""
+
+    normalized = host.strip().lower().strip("[]")
+    if not normalized or normalized == "localhost" or normalized.endswith((".local", ".internal")):
+        return False
+    try:
+        address = ipaddress.ip_address(normalized)
+    except ValueError:
+        return True
+    return not (
+        address.is_private
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_reserved
+        or address.is_multicast
+        or address.is_unspecified
+    )
+
+
+def _is_excluded_domain(host: str, settings: Settings) -> bool:
+    host = host.lower().removeprefix("www.")
+    suffixes = {
+        item.strip().lower().removeprefix(".")
+        for item in settings.private_discovery_excluded_domains.split(",")
+        if item.strip()
+    }
+    suffixes.update({"bund.de", "europa.eu", "gov", "gv.at", "admin.ch"})
+    return any(host == suffix or host.endswith(f".{suffix}") for suffix in suffixes)
+
+
+def _company_type(text: str, record_type: PrivateRecordType) -> PrivateCompanyType:
+    lowered = text.casefold()
+    if record_type == PrivateRecordType.PRIVATE_SUPPLIER:
+        if "hersteller" in lowered or "manufacturer" in lowered:
+            return PrivateCompanyType.MANUFACTURER
+        if "großhandel" in lowered or "wholesale" in lowered:
+            return PrivateCompanyType.WHOLESALER
+    if any(term in lowered for term in _SERVICE_HINTS):
+        return PrivateCompanyType.FACILITY_SERVICE
+    if any(term in lowered for term in _CARE_HINTS):
+        return PrivateCompanyType.HOSPITALITY_HEALTHCARE
+    return PrivateCompanyType.PRIVATE_ENTERPRISE
+
+
+def _company_name(soup: BeautifulSoup, title: str, domain: str) -> str:
+    for attribute in ("og:site_name", "application-name"):
+        tag = soup.find("meta", attrs={"property": attribute}) or soup.find("meta", attrs={"name": attribute})
+        value = tag.get("content") if tag is not None else None
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:256]
+    for separator in (" | ", " – ", " — ", " - ", ":"):
+        if separator in title:
+            candidate = title.split(separator, 1)[0].strip()
+            if candidate and candidate.casefold() not in {"startseite", "home", "homepage"}:
+                return candidate[:256]
+    return domain.split(".")[0].replace("-", " ").title()[:256]
+
+
+def _first_email(text: str, html: str) -> str | None:
+    soup = BeautifulSoup(html, "html.parser")
+    for anchor in soup.select('a[href^="mailto:"]'):
+        value = str(anchor.get("href") or "").removeprefix("mailto:").split("?", 1)[0].strip()
+        if value and not value.lower().endswith((".png", ".jpg", ".svg")):
+            return value[:320]
+    match = _EMAIL_RE.search(text)
+    return match.group(0)[:320] if match else None
+
+
+def _first_phone(text: str, html: str) -> str | None:
+    soup = BeautifulSoup(html, "html.parser")
+    for anchor in soup.select('a[href^="tel:"]'):
+        value = str(anchor.get("href") or "").removeprefix("tel:").strip()
+        if value:
+            return value[:64]
+    match = _PHONE_RE.search(text)
+    return re.sub(r"\s+", " ", match.group(0)).strip()[:64] if match else None
+
+
+def _portal_link(soup: BeautifulSoup, base_url: str) -> str | None:
+    for anchor in soup.select("a[href]"):
+        text = anchor.get_text(" ", strip=True).casefold()
+        href = str(anchor.get("href") or "")
+        combined = f"{text} {href.casefold()}"
+        if any(hint in combined for hint in _PORTAL_HINTS):
+            resolved = urljoin(base_url, href)
+            if resolved.startswith(("http://", "https://")):
+                return resolved[:1000]
+    return None
+
+
+def _deadline(text: str) -> date | None:
+    match = _DEADLINE_RE.search(text)
+    if match is None:
+        return None
+    day, month, year = (int(part) for part in match.groups())
+    if year < 100:
+        year += 2000
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+def _volume(text: str) -> Decimal | None:
+    match = _VOLUME_RE.search(text)
+    if match is None:
+        return None
+    raw, suffix = match.groups()
+    cleaned = raw.replace(".", "").replace(",", ".")
+    try:
+        value = Decimal(cleaned)
+    except InvalidOperation:
+        return None
+    if suffix and suffix.casefold().startswith(("mio", "million")):
+        value *= Decimal("1000000")
+    elif suffix and suffix.casefold() in {"k", "tsd.", "tsd"}:
+        value *= Decimal("1000")
+    return value.quantize(Decimal("0.01")) if value >= 0 else None
+
+
+def _address(text: str) -> tuple[str | None, str | None, str | None]:
+    street_match = _STREET_RE.search(text)
+    city_match = _POSTAL_CITY_RE.search(text)
+    street = street_match.group("street") if street_match else None
+    postal = city_match.group("postal") if city_match else None
+    city = city_match.group("city") if city_match else None
+    return street, postal, city
+
+
+def _cpv_for_page(
+    text: str,
+    selection: CpvSelection,
+    category_slug: str | None,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    extracted = [base for value in extract_cpv_codes(text) if (base := re.sub(r"[^0-9]", "", value)[:8])]
+    categories: list[str] = []
+    for value in extracted:
+        category = category_for_cpv(value)
+        if category is not None and category.slug not in categories:
+            categories.append(category.slug)
+    if category_slug is not None and category_slug in CPV_CATEGORY_BY_SLUG:
+        if category_slug not in categories:
+            categories.append(category_slug)
+        if not extracted:
+            extracted = [code.base for code in CPV_CATEGORY_BY_SLUG[category_slug].codes]
+    return tuple(dict.fromkeys(categories)), tuple(dict.fromkeys(extracted))
+
+
+def _matched_keywords(text: str, selection: CpvSelection) -> tuple[str, ...]:
+    lowered = text.casefold()
+    matches = [keyword for keyword in selection.keywords if keyword in lowered]
+    return tuple(dict.fromkeys(matches))[:20]
+
+
+def _description(text: str) -> str | None:
+    cleaned = re.sub(r"\s+", " ", text).strip()
+    return cleaned[:1500] or None
+
+
+def _prepare_record(
+    hit: PrivateSearchHit,
+    page: PrivateFetchedPage,
+    selection: CpvSelection,
+    *,
+    requested_type: PrivateRecordType,
+) -> PrivateOpportunityInput | None:
+    if len(page.text.strip()) < 40:
+        return None
+    soup = BeautifulSoup(page.html, "html.parser")
+    meta = soup.find("meta", attrs={"name": "description"})
+    description = str(meta.get("content") or "") if meta is not None else ""
+    title = page.title or hit.title or hit.url
+    domain = urlsplit(page.final_url or hit.url).hostname or urlsplit(hit.url).hostname or ""
+    domain = domain.lower().removeprefix("www.")
+    if not domain:
+        return None
+    company = _company_name(soup, title, domain)
+    street, postal, city = _address(page.text)
+    portal_link = _portal_link(soup, page.final_url)
+    deadline = _deadline(page.text)
+    record_type = requested_type
+    if (
+        requested_type in {PrivateRecordType.PRIVATE_RFP, PrivateRecordType.CORPORATE_BUYER_PORTAL}
+        and portal_link is not None
+        and deadline is None
+    ):
+        record_type = PrivateRecordType.CORPORATE_BUYER_PORTAL
+    categories, cpv_codes = _cpv_for_page(page.text, selection, hit.category_slug)
+    matched = _matched_keywords(page.text, selection)
+    country = "DE"
+    tld = domain.rsplit(".", 1)[-1]
+    if tld == "at":
+        country = "AT"
+    elif tld == "ch":
+        country = "CH"
+    search_query = str(hit.query)
+    return PrivateOpportunityInput(
+        record_type=record_type,
+        source_domain=domain,
+        source_url=normalize_source_url(page.final_url or hit.url),
+        source_label=domain[:256],
+        company_name=company,
+        company_type=_company_type(page.text, record_type),
+        title=(title or hit.title)[:512],
+        description=(description or _description(page.text) or "")[:1500] or None,
+        street=street,
+        postal_code=postal,
+        city=city,
+        bundesland=resolve_private_bundesland(city=city, postal_code=postal),
+        country=country,
+        contact_email=_first_email(page.text, page.html),
+        contact_phone=_first_phone(page.text, page.html),
+        website=normalize_source_url(page.final_url or hit.url),
+        portal_registration_url=portal_link,
+        cpv_categories=categories,
+        cpv_codes=cpv_codes,
+        matched_keywords=matched,
+        deadline_date=deadline,
+        estimated_volume_net=_volume(page.text),
+        raw_metadata={
+            "query": search_query,
+            "provider": "private-web-search",
+            "record_type_hint": requested_type.value,
+            "snippet": hit.snippet,
+            "html_title": title,
+            "matched_keywords": list(matched),
+        },
+    )
+
+
+def resolve_private_bundesland(*, city: str | None = None, postal_code: str | None = None) -> str | None:
+    return resolve_bundesland(city=city, postal_code=postal_code)
+
+
+def _language_block(
+    opportunity: PrivateOpportunity,
+    settings: Settings,
+    *,
+    language: str,
+) -> tuple[str, str]:
+    company = opportunity.company_name
+    buyer_context = opportunity.record_type in {
+        PrivateRecordType.PRIVATE_RFP,
+        PrivateRecordType.CORPORATE_BUYER_PORTAL,
+    }
+    if buyer_context:
+        subject = f"Angebot / Supply offer: {company}"
+        de = (
+            f"Sehr geehrte Damen und Herren,\n\n"
+            f"wir sind {settings.company_name} aus {settings.company_city or ''} und liefern "
+            "Hygiene- und Reinigungslösungen für gewerbliche Kunden. Gerne unterstützen wir "
+            f"{company} bei der Beschaffung von Verbrauchsmaterialien und Reinigungsprodukten.\n\n"
+            "Unser Sortiment umfasst unter anderem Hygiene- und Reinigungspapiere, "
+            "Müllsäcke, Einweghandschuhe, Reinigungsmittel, Verpackungsmaterialien und "
+            "Schutzausrüstung. Wir erstellen Ihnen gerne ein passendes Angebot oder einen "
+            "Rahmenvertrag.\n\n"
+            "Bitte teilen Sie uns Ihre Bedarfe oder die relevanten Positionen mit. "
+            "Wir antworten in der Regel innerhalb eines Werktags.\n\n"
+            f"Freundliche Grüße\n{settings.company_name}\n"
+            f"{settings.company_street or ''}, {settings.company_postal_code or ''} "
+            f"{settings.company_city or ''}\n"
+            f"{settings.company_email or ''} · {settings.company_phone or ''}"
+        )
+        en = (
+            f"Dear Sir or Madam,\n\n"
+            f"We are {settings.company_name}, a B2B hygiene and cleaning supplier based in "
+            f"{settings.company_city or ''}. We would be pleased to support {company} with "
+            "consumables, cleaning products and protective equipment.\n\n"
+            "Our range includes hygiene paper, refuse bags, disposable gloves, cleaning "
+            "agents, packaging materials and PPE. We can provide a tailored quotation or "
+            "framework agreement.\n\n"
+            f"Kind regards,\n{settings.company_name}\n"
+            f"{settings.company_email or ''} · {settings.company_phone or ''}"
+        )
+    else:
+        subject = f"Lieferantenanfrage / Supplier inquiry: {settings.company_name}"
+        de = (
+            f"Sehr geehrte Damen und Herren,\n\n"
+            f"wir sind {settings.company_name} aus {settings.company_city or ''} und suchen "
+            "zuverlässige Hersteller und Großhändler für Hygiene-, Reinigungs- und "
+            "Verpackungsprodukte.\n\n"
+            f"Gerne würden wir {company} als Lieferanten prüfen. Bitte senden Sie uns Ihren "
+            "Katalog, Ihre Preisliste und Ihre Lieferbedingungen für gewerbliche Kunden.\n\n"
+            "Besonders interessant sind Hygiene- und Reinigungspapiere, Müllsäcke, "
+            "Einweghandschuhe, Reinigungsmittel, Verpackungsmaterialien und Schutzausrüstung.\n\n"
+            f"Freundliche Grüße\n{settings.company_name}\n"
+            f"{settings.company_street or ''}, {settings.company_postal_code or ''} "
+            f"{settings.company_city or ''}\n"
+            f"{settings.company_email or ''} · {settings.company_phone or ''}"
+        )
+        en = (
+            f"Dear Sir or Madam,\n\n"
+            f"We are {settings.company_name}, a B2B hygiene and cleaning supplier based in "
+            f"{settings.company_city or ''}, and we are looking for reliable manufacturers "
+            "and wholesalers for hygiene, cleaning and packaging products.\n\n"
+            f"We would like to evaluate {company} as a supplier. Please send us your catalogue, "
+            "price list and commercial delivery terms.\n\n"
+            f"Kind regards,\n{settings.company_name}\n"
+            f"{settings.company_email or ''} · {settings.company_phone or ''}"
+        )
+    body = de if language == "de" else f"{de}\n\n---\n\n{en}"
+    return subject, body
+
+
+def build_private_outreach_draft(
+    opportunity: PrivateOpportunity,
+    settings: Settings,
+    *,
+    language: str = "de",
+) -> dict[str, Any]:
+    """Build a draft-only bilingual B2B introduction or RFQ email."""
+
+    if language not in {"de", "de_en"}:
+        raise ValueError("language must be 'de' or 'de_en'")
+    subject, body = _language_block(opportunity, settings, language=language)
+    now = datetime.now(UTC).isoformat()
+    return {
+        "recipient_email": opportunity.contact_email or "",
+        "recipient_name": opportunity.company_name,
+        "subject": subject,
+        "body": body,
+        "language": language,
+        "status": "draft",
+        "generated_at": now,
+        "updated_at": now,
+        "opportunity_id": str(opportunity.id),
+        "source_url": opportunity.source_url,
+    }
+
+
+class PrivateProcurementService:
+    """Coordinate private discovery, lead persistence, promotion and drafts."""
+
+    def __init__(
+        self,
+        session: Any,
+        settings: Settings,
+        *,
+        repository: PrivateOpportunityRepository | None = None,
+        source: PrivateDiscoverySource | None = None,
+        audit: AuditService | None = None,
+        suppliers: SupplierRepository | None = None,
+        customers: CustomerRepository | None = None,
+    ) -> None:
+        self.session = session
+        self.settings = settings
+        self.repository = repository or PrivateOpportunityRepository(session)
+        self.source = source or WebPrivateDiscoverySource(settings)
+        self.audit = audit or AuditService(session)
+        self.suppliers = suppliers or SupplierRepository(session)
+        self.customers = customers or CustomerRepository(session)
+
+    @property
+    def selection(self) -> CpvSelection:
+        return _discovery_selection(None, None, True)
+
+    def queries(
+        self,
+        selection: CpvSelection,
+        *,
+        record_type: str = "all",
+        bundesland: str | None = None,
+        keyword: str | None = None,
+    ) -> list[PrivateQuery]:
+        requested = _record_types(record_type)
+        types: list[PrivateRecordType] = []
+        if not requested:
+            types = [PrivateRecordType.PRIVATE_RFP, PrivateRecordType.PRIVATE_SUPPLIER]
+        else:
+            for value in requested:
+                if value == PrivateRecordType.PRIVATE_RFP.value:
+                    types.extend([PrivateRecordType.PRIVATE_RFP, PrivateRecordType.CORPORATE_BUYER_PORTAL])
+                else:
+                    types.append(PrivateRecordType(value))
+        category_slugs = [slug for slug in selection.categories if slug in CPV_CATEGORY_BY_SLUG] or [
+            "waste_bags"
+        ]
+        queries: list[PrivateQuery] = []
+        region = f' "{_query_value(bundesland)}"' if bundesland else " Deutschland"
+        for index, slug in enumerate(category_slugs):
+            category = CPV_CATEGORY_BY_SLUG[slug]
+            terms = category.search_terms[:3] or category.keywords[:3] or (category.label_de,)
+            quoted = " OR ".join(f'"{_query_value(term)}"' for term in terms)
+            if keyword and keyword.strip():
+                quoted += f' "{_query_value(keyword)}"'
+            for value in types:
+                if len(queries) >= self.settings.private_discovery_max_queries:
+                    return queries
+                prefix = _RFP_TERMS if value != PrivateRecordType.PRIVATE_SUPPLIER else _SUPPLIER_TERMS
+                text = f"({prefix}) ({quoted}){region}{_EXCLUSIONS}"
+                queries.append(
+                    PrivateQuery(
+                        text=text,
+                        record_type=value,
+                        category_slug=slug,
+                        keyword=keyword,
+                    )
+                )
+            if index >= 0 and len(queries) >= self.settings.private_discovery_max_queries:
+                break
+        return queries
+
+    async def discover(
+        self,
+        *,
+        cpv_categories: Sequence[str] | None = None,
+        cpv_codes: Sequence[str] | None = None,
+        select_all: bool | None = True,
+        record_type: str = "all",
+        bundesland: str | None = None,
+        keyword: str | None = None,
+        max_results: int | None = None,
+        actor: str,
+    ) -> dict[str, Any]:
+        selection = _discovery_selection(cpv_categories, cpv_codes, select_all)
+        queries = self.queries(
+            selection,
+            record_type=record_type,
+            bundesland=bundesland,
+            keyword=keyword,
+        )
+        limit = max_results or self.settings.private_discovery_max_results_per_query
+        errors: list[str] = []
+        hits: list[PrivateSearchHit] = []
+        for query in queries:
+            try:
+                found = await self.source.search(
+                    query.text,
+                    limit=min(limit, self.settings.private_discovery_max_results_per_query),
+                    record_type=query.record_type,
+                )
+            except Exception as exc:
+                errors.append(f"{query.record_type.value}: {type(exc).__name__}: {exc}"[:500])
+                continue
+            for hit in found:
+                hit = replace(hit, category_slug=query.category_slug)
+                host = (urlsplit(hit.url).hostname or "").lower()
+                if not host or not _is_public_host(host) or _is_excluded_domain(host, self.settings):
+                    continue
+                hits.append(hit)
+        deduped: dict[str, PrivateSearchHit] = {}
+        company_keys: set[tuple[str, str, str]] = set()
+        for hit in hits:
+            url = normalize_source_url(hit.url)
+            if not url or url in deduped:
+                continue
+            host = urlsplit(url).hostname or ""
+            company = host.removeprefix("www.")
+            key = (host, company.casefold(), hit.record_type.value)
+            if key in company_keys:
+                continue
+            company_keys.add(key)
+            deduped[url] = replace(hit, url=url)
+        chosen = list(deduped.values())[: self.settings.private_discovery_max_fetches]
+        records: list[PrivateOpportunityInput] = []
+        for hit in chosen:
+            try:
+                page = await self.source.fetch(hit.url)
+            except ScraperError as exc:
+                errors.append(f"{hit.url}: {type(exc).__name__}: {exc}"[:500])
+                continue
+            except Exception as exc:
+                errors.append(f"{hit.url}: {type(exc).__name__}: {exc}"[:500])
+                continue
+            try:
+                record = _prepare_record(
+                    hit,
+                    page,
+                    selection,
+                    requested_type=hit.record_type,
+                )
+            except Exception as exc:  # extraction must never break the run
+                errors.append(f"{hit.url}: extraction failed: {exc}"[:500])
+                continue
+            if record is not None:
+                records.append(record)
+        inserted, updated = await self.repository.upsert_many(records)
+        try:
+            await self.audit.append(
+                event_type=AuditEventType.PRIVATE_DISCOVERY_RUN,
+                actor=actor,
+                entity_type="private_opportunity",
+                entity_id="private-purchases",
+                payload={
+                    "queries": len(queries),
+                    "results": len(hits),
+                    "stored": len(records),
+                    "inserted": inserted,
+                    "updated": updated,
+                    "errors": errors[:10],
+                    "record_type": record_type,
+                    "cpv_categories": list(selection.categories),
+                },
+            )
+        except AuditServiceError:
+            logger.warning("private discovery audit append failed", exc_info=True)
+        return {
+            "queries": [query.text for query in queries],
+            "results": len(hits),
+            "stored": len(records),
+            "inserted": inserted,
+            "updated": updated,
+            "skipped": len(hits) - len(records),
+            "errors": errors,
+        }
+
+    def build_filter(
+        self,
+        *,
+        record_type: str | None = None,
+        bundesland: str | None = None,
+        status: str | None = None,
+        search: str | None = None,
+        cpv_categories: Sequence[str] | None = None,
+        cpv_codes: Sequence[str] | None = None,
+        select_all: bool | None = None,
+    ) -> PrivateOpportunityFilter:
+        selection = _filter_selection(cpv_categories, cpv_codes, select_all)
+        return PrivateOpportunityFilter(
+            record_types=_record_types(record_type),
+            bundesland=bundesland or None,
+            status=status or None,
+            search=search or None,
+            cpv_prefixes=None if selection is None else tuple(selection.prefixes),
+        )
+
+    async def list_opportunities(
+        self,
+        *,
+        record_type: str | None = None,
+        bundesland: str | None = None,
+        status: str | None = None,
+        search: str | None = None,
+        cpv_categories: Sequence[str] | None = None,
+        cpv_codes: Sequence[str] | None = None,
+        select_all: bool | None = None,
+        sort_by: str = "discovered_at",
+        sort_dir: str = "desc",
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        filters = self.build_filter(
+            record_type=record_type,
+            bundesland=bundesland,
+            status=status,
+            search=search,
+            cpv_categories=cpv_categories,
+            cpv_codes=cpv_codes,
+            select_all=select_all,
+        )
+        rows = await self.repository.list_opportunities(
+            filters,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+            limit=limit,
+            offset=offset,
+        )
+        count = await self.repository.count_opportunities(filters)
+        return {
+            "opportunities": [private_opportunity_payload(row) for row in rows],
+            "count": count,
+            "limit": limit,
+            "offset": offset,
+            "stats": await self.repository.summary(),
+        }
+
+    async def all(self, filters: PrivateOpportunityFilter) -> list[PrivateOpportunity]:
+        return await self.repository.all_opportunities(filters)
+
+    async def get(self, opportunity_id: UUID) -> PrivateOpportunity | None:
+        return await self.repository.get(opportunity_id)
+
+    async def promote_customer(self, opportunity_id: UUID, *, actor: str) -> dict[str, Any]:
+        row = await self.repository.get(opportunity_id)
+        if row is None:
+            raise LookupError("private opportunity not found")
+        if row.linked_customer_id is not None:
+            customer = await self.customers.get_customer(row.linked_customer_id)
+            if customer is not None:
+                return {"customer": customer.as_dict(), "created": False}
+        existing = await self.customers.list_customers(search=row.company_name, limit=10)
+        match = next(
+            (
+                view
+                for view in existing
+                if normalize_winner_key(view.name) == normalize_winner_key(row.company_name)
+            ),
+            None,
+        )
+        if match is not None:
+            customer = match
+            created = False
+        else:
+            try:
+                customer = await self.customers.create_customer(
+                    CustomerInput(
+                        name=row.company_name[:256],
+                        street=(row.street or "Unbekannt")[:256],
+                        postal_code=(row.postal_code or "00000")[:32],
+                        city=(row.city or row.bundesland or "Unbekannt")[:128],
+                        country_code=row.country or "DE",
+                        contact_name=row.company_name[:256],
+                        contact_email=row.contact_email,
+                        phone=row.contact_phone,
+                        notes=(
+                            "Aus Private Purchases übernommen. "
+                            f"Quelle: {row.source_url}. Adresse ggf. prüfen."
+                        ),
+                    )
+                )
+                created = True
+            except MasterDataConflict:
+                existing = await self.customers.list_customers(search=row.company_name, limit=10)
+                match = next(
+                    (
+                        view
+                        for view in existing
+                        if normalize_winner_key(view.name) == normalize_winner_key(row.company_name)
+                    ),
+                    None,
+                )
+                if match is None:
+                    raise
+                customer = match
+                created = False
+        await self.repository.link_customer(row.id, customer.id)
+        try:
+            await self.audit.append(
+                event_type=AuditEventType.PRIVATE_OPPORTUNITY_PROMOTED,
+                actor=actor,
+                entity_type="customer",
+                entity_id=str(customer.id),
+                payload={"opportunity_id": str(row.id), "company_name": row.company_name, "created": created},
+            )
+        except AuditServiceError:
+            logger.warning("private customer promotion audit failed", exc_info=True)
+        return {"customer": customer.as_dict(), "created": created}
+
+    async def promote_supplier(self, opportunity_id: UUID, *, actor: str) -> dict[str, Any]:
+        row = await self.repository.get(opportunity_id)
+        if row is None:
+            raise LookupError("private opportunity not found")
+        if row.linked_supplier_id is not None:
+            supplier = await self.suppliers.get_supplier(row.linked_supplier_id)
+            if supplier is not None:
+                return {"supplier": supplier.as_dict(), "created": False}
+        existing = await self.suppliers.list_suppliers(search=row.company_name, limit=10)
+        match = next(
+            (
+                view
+                for view in existing
+                if normalize_winner_key(view.name) == normalize_winner_key(row.company_name)
+            ),
+            None,
+        )
+        if match is not None:
+            supplier = await self.suppliers.set_supplier_relationship(
+                match.id, SupplierRelationshipType.SUPPLIER
+            )
+            created = False
+        else:
+            try:
+                supplier = await self.suppliers.create_supplier(
+                    SupplierInput(
+                        name=row.company_name[:256],
+                        email=row.contact_email,
+                        phone=row.contact_phone,
+                        website=row.website,
+                        product_categories=tuple(row.cpv_categories or ()),
+                        street=row.street,
+                        postal_code=row.postal_code,
+                        city=row.city,
+                        country_code=row.country or "DE",
+                        notes=(f"Aus Private Purchases übernommen. Quelle: {row.source_url}."),
+                        relationship_type=SupplierRelationshipType.SUPPLIER,
+                        relationship_type_provided=True,
+                        contacts=(
+                            (
+                                SupplierContactInput(
+                                    name=row.company_name[:256],
+                                    email=row.contact_email,
+                                    phone=row.contact_phone,
+                                    is_primary=True,
+                                ),
+                            )
+                            if row.contact_email
+                            else ()
+                        ),
+                    )
+                )
+                created = True
+            except MasterDataConflict:
+                existing = await self.suppliers.list_suppliers(search=row.company_name, limit=10)
+                match = next(
+                    (
+                        view
+                        for view in existing
+                        if normalize_winner_key(view.name) == normalize_winner_key(row.company_name)
+                    ),
+                    None,
+                )
+                if match is None:
+                    raise
+                supplier = await self.suppliers.set_supplier_relationship(
+                    match.id, SupplierRelationshipType.SUPPLIER
+                )
+                created = False
+        await self.repository.link_supplier(row.id, supplier.id)
+        try:
+            await self.audit.append(
+                event_type=AuditEventType.PRIVATE_OPPORTUNITY_PROMOTED,
+                actor=actor,
+                entity_type="supplier",
+                entity_id=str(supplier.id),
+                payload={"opportunity_id": str(row.id), "company_name": row.company_name, "created": created},
+            )
+        except AuditServiceError:
+            logger.warning("private supplier promotion audit failed", exc_info=True)
+        return {"supplier": supplier.as_dict(), "created": created}
+
+    async def draft_outreach(
+        self,
+        opportunity_id: UUID,
+        *,
+        language: str,
+        actor: str,
+    ) -> dict[str, Any]:
+        row = await self.repository.get(opportunity_id)
+        if row is None:
+            raise LookupError("private opportunity not found")
+        draft = build_private_outreach_draft(row, self.settings, language=language)
+        updated = await self.repository.save_outreach_draft(row.id, draft)
+        if updated is None:
+            raise LookupError("private opportunity not found")
+        try:
+            await self.audit.append(
+                event_type=AuditEventType.PRIVATE_OUTREACH_DRAFT_CREATED,
+                actor=actor,
+                entity_type="private_opportunity",
+                entity_id=str(row.id),
+                payload={"action": "generated", "company_name": row.company_name, "language": language},
+            )
+        except AuditServiceError:
+            logger.warning("private outreach audit failed", exc_info=True)
+        return draft
+
+    async def save_draft(
+        self,
+        opportunity_id: UUID,
+        draft: Mapping[str, Any],
+        *,
+        actor: str,
+        status: str = "pending_review",
+    ) -> dict[str, Any]:
+        if status not in {"draft", "pending_review"}:
+            raise ValueError("draft status must be draft or pending_review")
+        row = await self.repository.get(opportunity_id)
+        if row is None:
+            raise LookupError("private opportunity not found")
+        subject = str(draft.get("subject") or "").strip()
+        body = str(draft.get("body") or "").strip()
+        if not subject or not body:
+            raise ValueError("subject and body are required")
+        language = str(draft.get("language") or "de")
+        if language not in {"de", "de_en"}:
+            raise ValueError("language must be 'de' or 'de_en'")
+        payload = {
+            "recipient_email": str(draft.get("recipient_email") or "").strip(),
+            "recipient_name": row.company_name,
+            "subject": subject,
+            "body": body,
+            "language": language,
+            "status": status,
+            "generated_at": (row.outreach_draft_json or {}).get("generated_at")
+            or datetime.now(UTC).isoformat(),
+            "updated_at": datetime.now(UTC).isoformat(),
+            "opportunity_id": str(row.id),
+            "source_url": row.source_url,
+        }
+        updated = await self.repository.save_outreach_draft(row.id, payload)
+        if updated is None:
+            raise LookupError("private opportunity not found")
+        try:
+            await self.audit.append(
+                event_type=AuditEventType.PRIVATE_OUTREACH_DRAFT_CREATED,
+                actor=actor,
+                entity_type="private_opportunity",
+                entity_id=str(row.id),
+                payload={"action": "saved", "company_name": row.company_name, "status": status},
+            )
+        except AuditServiceError:
+            logger.warning("private outreach audit failed", exc_info=True)
+        return payload
+
+    async def change_status(self, opportunity_id: UUID, status: str, *, actor: str) -> dict[str, Any]:
+        try:
+            parsed = PrivateOpportunityStatus(status)
+        except ValueError as exc:
+            raise ValueError(f"invalid status {status!r}") from exc
+        row = await self.repository.set_status(opportunity_id, parsed)
+        if row is None:
+            raise LookupError("private opportunity not found")
+        try:
+            await self.audit.append(
+                event_type=AuditEventType.PRIVATE_STATUS_CHANGED,
+                actor=actor,
+                entity_type="private_opportunity",
+                entity_id=str(row.id),
+                payload={"status": parsed.value},
+            )
+        except AuditServiceError:
+            logger.warning("private status audit failed", exc_info=True)
+        return private_opportunity_payload(row)
+
+
+def _enum_value(value: Any) -> str:
+    return str(getattr(value, "value", value))
+
+
+def private_opportunity_payload(row: PrivateOpportunity) -> dict[str, Any]:
+    return {
+        "id": str(row.id),
+        "record_type": _enum_value(row.record_type),
+        "source_domain": row.source_domain,
+        "source_url": row.source_url,
+        "source_label": row.source_label,
+        "company_name": row.company_name,
+        "company_type": _enum_value(row.company_type),
+        "title": row.title,
+        "description": row.description,
+        "street": row.street,
+        "postal_code": row.postal_code,
+        "city": row.city,
+        "bundesland": row.bundesland,
+        "country": row.country,
+        "contact_email": row.contact_email,
+        "contact_phone": row.contact_phone,
+        "website": row.website,
+        "portal_registration_url": row.portal_registration_url,
+        "cpv_categories": list(row.cpv_categories or []),
+        "cpv_codes": list(row.cpv_codes or []),
+        "matched_keywords": list(row.matched_keywords or []),
+        "deadline_date": row.deadline_date.isoformat() if row.deadline_date else None,
+        "estimated_volume_net": str(row.estimated_volume_net)
+        if row.estimated_volume_net is not None
+        else None,
+        "currency": row.currency,
+        "status": _enum_value(row.status),
+        "linked_supplier_id": str(row.linked_supplier_id) if row.linked_supplier_id else None,
+        "linked_customer_id": str(row.linked_customer_id) if row.linked_customer_id else None,
+        "outreach_draft_json": row.outreach_draft_json,
+        "raw_metadata": row.raw_metadata or {},
+        "discovered_at": row.discovered_at.isoformat() if row.discovered_at else None,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+def _join(values: Sequence[Any], separator: str = " · ") -> str:
+    return separator.join(str(value) for value in values if value)
+
+
+def _filter_labels(selection: CpvSelection | None, **extra: Any) -> dict[str, str]:
+    labels: dict[str, str] = {}
+    if selection is not None:
+        labels["CPV categories"] = ", ".join(selection.categories)
+        labels["CPV codes"] = ", ".join(selection.codes[:12])
+    labels.update({key: str(value) for key, value in extra.items() if value not in (None, "")})
+    return labels
+
+
+def build_private_dataset(
+    rows: Sequence[PrivateOpportunity],
+    *,
+    filter_labels: Mapping[str, str],
+) -> ExportDataset:
+    type_labels = {
+        "private_rfp": "Private RFP",
+        "private_supplier": "Private Supplier",
+        "corporate_buyer_portal": "Corporate Buyer Portal",
+    }
+    company_labels = {
+        "private_enterprise": "Private enterprise",
+        "manufacturer": "Manufacturer",
+        "wholesaler": "Wholesaler",
+        "hospitality_healthcare": "Hospitality / Healthcare",
+        "facility_service": "Facility service",
+        "other": "Other",
+    }
+    data = [
+        {
+            "record_type": type_labels.get(_enum_value(row.record_type), _enum_value(row.record_type)),
+            "company_name": row.company_name,
+            "company_type": company_labels.get(_enum_value(row.company_type), _enum_value(row.company_type)),
+            "title": row.title,
+            "city": row.city,
+            "bundesland": row.bundesland,
+            "contact": _join((row.contact_email, row.contact_phone)),
+            "website": row.website or row.portal_registration_url,
+            "cpv_categories": ", ".join(row.cpv_categories or []),
+            "cpv_codes": ", ".join(row.cpv_codes or []),
+            "keywords": ", ".join(row.matched_keywords or []),
+            "deadline_date": row.deadline_date,
+            "estimated_volume_net": row.estimated_volume_net,
+            "status": _enum_value(row.status),
+            "source": row.source_domain,
+        }
+        for row in rows
+    ]
+    columns = (
+        ExportColumn("record_type", "Type", weight=1.2),
+        ExportColumn("company_name", "Company", weight=2.8, wrap=True),
+        ExportColumn("company_type", "Company type", weight=1.3),
+        ExportColumn("title", "Title / opportunity", weight=3.0, wrap=True),
+        ExportColumn("city", "City", weight=1.0),
+        ExportColumn("bundesland", "Bundesland", weight=1.1),
+        ExportColumn("contact", "Contact", weight=2.0, wrap=True),
+        ExportColumn("website", "Website / portal", weight=2.5, wrap=True),
+        ExportColumn("cpv_categories", "CPV categories", weight=2.0, wrap=True),
+        ExportColumn("cpv_codes", "CPV codes", weight=2.0, wrap=True),
+        ExportColumn("keywords", "Matched keywords", weight=2.0, wrap=True),
+        ExportColumn("deadline_date", "Deadline", kind="date", weight=1.0),
+        ExportColumn("estimated_volume_net", "Volume", kind="currency", weight=1.2),
+        ExportColumn("status", "Status", weight=1.0),
+        ExportColumn("source", "Source", weight=1.5),
+    )
+    return ExportDataset(
+        filename_base="private-purchases",
+        title="Private Purchases",
+        tables=(
+            ExportTable(
+                name="Private Opportunities",
+                title="Private-sector RFPs, buyer portals and suppliers",
+                columns=columns,
+                rows=data,
+            ),
+        ),
+        filters=dict(filter_labels),
+    )

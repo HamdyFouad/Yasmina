@@ -627,3 +627,72 @@ def test_tender_endpoints_require_a_token() -> None:
     with client:
         assert client.get("/api/v1/tenders").status_code == 401
         assert client.get(f"/api/v1/tenders/{uuid4()}").status_code == 401
+
+
+def test_cpv_categories_endpoint_returns_the_registry() -> None:
+    client, _, _, settings = make_client()
+    headers = auth(settings, "viewer-user", [Role.VIEWER])
+    with client:
+        response = client.get("/api/v1/tenders/cpv-categories", headers=headers)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["default_select_all"] is True
+    assert payload["total_codes"] > 0
+    categories = {category["slug"]: category for category in payload["categories"]}
+    assert "waste_bags" in categories
+    assert "cleaning_reinigung" in categories
+    assert "ppe_safety" in categories
+    assert categories["ppe_safety"]["code_count"] == 3
+    assert categories["ppe_safety"]["label_ar"]
+    assert categories["ppe_safety"]["codes"][0]["base"] == "18143000"
+
+
+def test_tender_list_applies_cpv_category_and_code_filters() -> None:
+    client, repository, _, settings = make_client()
+    headers = auth(settings, "admin-user", [Role.ADMIN])
+    with client:
+        by_category = client.get(
+            "/api/v1/tenders?cpv_categories=waste_bags",
+            headers=headers,
+        )
+        assert by_category.status_code == 200, by_category.text
+        prefixes = repository.list_calls[-1]["cpv_prefixes"]
+        assert "19640000" in prefixes
+        assert "18931000" in prefixes
+        assert "39830000" not in prefixes
+
+        by_code = client.get("/api/v1/tenders?cpv_codes=18143000-3", headers=headers)
+        assert by_code.status_code == 200, by_code.text
+        assert repository.list_calls[-1]["cpv_prefixes"] == ["18143000"]
+
+        all_tenders = client.get("/api/v1/tenders?select_all=true", headers=headers)
+        assert all_tenders.status_code == 200, all_tenders.text
+        assert repository.list_calls[-1]["cpv_prefixes"] is None
+
+        none = client.get("/api/v1/tenders?select_all=false", headers=headers)
+        assert none.status_code == 200, none.text
+        assert repository.list_calls[-1]["cpv_prefixes"] == []
+
+
+def test_tender_list_rejects_unknown_cpv_category() -> None:
+    client, _, _, settings = make_client()
+    headers = auth(settings, "admin-user", [Role.ADMIN])
+    with client:
+        response = client.get(
+            "/api/v1/tenders?cpv_categories=not_a_category",
+            headers=headers,
+        )
+    assert response.status_code == 422, response.text
+    assert "unknown CPV category" in response.text
+
+
+def test_tender_export_forwards_cpv_filters() -> None:
+    client, repository, _, settings = make_client()
+    headers = auth(settings, "admin-user", [Role.ADMIN])
+    with client:
+        response = client.get(
+            "/api/v1/tenders/export?format=xlsx&cpv_categories=ppe_safety",
+            headers=headers,
+        )
+    assert response.status_code == 200, response.text
+    assert repository.list_calls[-1]["cpv_prefixes"] == ["18143000", "18113000", "18141000"]

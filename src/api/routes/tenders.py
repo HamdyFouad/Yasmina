@@ -94,6 +94,13 @@ from src.repositories.tender_repository import (
 )
 from src.repositories.user_repository import UserRepository
 from src.services.audit_service import AuditService, AuditServiceError
+from src.services.cpv_registry import (
+    CPV_CATEGORY_BY_SLUG,
+    CpvSelection,
+    cpv_categories_payload,
+    resolve_cpv_selection,
+    split_cpv_values,
+)
 from src.services.entity_exports import build_tender_dataset
 from src.services.hamburg_evergabe import canonical_hamburg_details_url
 from src.services.matching_service import HybridMatchingService, MatchingError, MatchResult
@@ -255,6 +262,50 @@ def _export_target(settings: Settings, raw: str) -> Path:
     return target
 
 
+def _cpv_selection(
+    cpv_categories: list[str] | None,
+    cpv_codes: list[str] | None,
+    select_all: bool | None,
+) -> CpvSelection | None:
+    """Resolve query filters; ``None`` means no CPV restriction at all."""
+
+    if select_all:
+        return None
+    if cpv_categories is None and cpv_codes is None and select_all is None:
+        return None
+    try:
+        return resolve_cpv_selection(
+            split_cpv_values(cpv_categories),
+            split_cpv_values(cpv_codes),
+            explicit=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+
+
+def _cpv_prefixes(selection: CpvSelection | None) -> list[str] | None:
+    if selection is None:
+        return None
+    return list(selection.prefixes)
+
+
+def _cpv_filter_labels(selection: CpvSelection | None) -> dict[str, str]:
+    if selection is None:
+        return {}
+    if selection.is_empty:
+        return {"CPV filter": "None"}
+    labels = [
+        CPV_CATEGORY_BY_SLUG[slug].label_en for slug in selection.categories if slug in CPV_CATEGORY_BY_SLUG
+    ]
+    return {
+        "CPV categories": ", ".join(labels),
+        "CPV codes": ", ".join(selection.codes[:12]) if selection.codes else "",
+    }
+
+
 @router.get("")
 async def list_tenders(
     limit: int = Query(default=50, ge=1, le=200),
@@ -268,6 +319,9 @@ async def list_tenders(
     min_score: int | None = Query(default=None, ge=1, le=10),
     max_score: int | None = Query(default=None, ge=1, le=10),
     hide_hard_blockers: bool = Query(default=False),
+    cpv_categories: list[str] | None = Query(default=None),
+    cpv_codes: list[str] | None = Query(default=None),
+    select_all: bool | None = Query(default=None),
     sort_by: str | None = Query(default=None, pattern="^(fit_score_desc|newest)$"),
     repository: TenderRepository = Depends(get_tender_repository),
     principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
@@ -275,6 +329,7 @@ async def list_tenders(
     """List tenders; sales users only see the tenders they own."""
 
     owner = principal.sub if _is_sales_only(principal) else None
+    cpv = _cpv_selection(cpv_categories, cpv_codes, select_all)
     tenders = await repository.list_tenders(
         owner=owner,
         status=tender_status,
@@ -283,6 +338,7 @@ async def list_tenders(
         min_score=min_score,
         max_score=max_score,
         hide_hard_blockers=hide_hard_blockers,
+        cpv_prefixes=_cpv_prefixes(cpv),
         sort_by=sort_by,
         limit=limit,
         offset=offset,
@@ -295,6 +351,7 @@ async def list_tenders(
         min_score=min_score,
         max_score=max_score,
         hide_hard_blockers=hide_hard_blockers,
+        cpv_prefixes=_cpv_prefixes(cpv),
     )
     return {
         "tenders": [_stored_payload(stored) for stored in tenders],
@@ -302,6 +359,15 @@ async def list_tenders(
         "limit": limit,
         "offset": offset,
     }
+
+
+@router.get("/cpv-categories")
+async def list_cpv_categories(
+    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+) -> dict[str, Any]:
+    """Return the hierarchical CPV category/code registry."""
+
+    return cpv_categories_payload()
 
 
 @router.get("/export")
@@ -316,12 +382,16 @@ async def export_tenders(
     min_score: int | None = Query(default=None, ge=1, le=10),
     max_score: int | None = Query(default=None, ge=1, le=10),
     hide_hard_blockers: bool = Query(default=False),
+    cpv_categories: list[str] | None = Query(default=None),
+    cpv_codes: list[str] | None = Query(default=None),
+    select_all: bool | None = Query(default=None),
     sort_by: str | None = Query(default=None, pattern="^(fit_score_desc|newest)$"),
     repository: TenderRepository = Depends(get_tender_repository),
     audit: AuditService = Depends(get_audit_service),
     principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
 ) -> Response:
     owner = principal.sub if _is_sales_only(principal) else None
+    cpv = _cpv_selection(cpv_categories, cpv_codes, select_all)
     rows = await repository.list_tenders(
         owner=owner,
         status=tender_status,
@@ -330,6 +400,7 @@ async def export_tenders(
         min_score=min_score,
         max_score=max_score,
         hide_hard_blockers=hide_hard_blockers,
+        cpv_prefixes=_cpv_prefixes(cpv),
         sort_by=sort_by,
         limit=_EXPORT_LIMIT,
         offset=0,
@@ -346,6 +417,7 @@ async def export_tenders(
                 "Max score": str(max_score) if max_score is not None else "",
                 "Hide hard blockers": "Yes" if hide_hard_blockers else "",
                 "Owner": owner or "",
+                **_cpv_filter_labels(cpv),
             }.items()
             if value
         },

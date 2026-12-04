@@ -40,7 +40,8 @@ test('tender qualification: documents, hard blockers and bid-fit filtering', asy
   })
   await expect(page.getByText('Tender documents uploaded', { exact: true })).toBeVisible()
   await expect(sheet.getByText('eignungskriterien.csv', { exact: true }).first()).toBeVisible()
-  await expect(sheet.getByText('text/csv', { exact: false })).toBeVisible()
+  // Windows resolves .csv to application/vnd.ms-excel; Linux to text/csv.
+  await expect(sheet.getByText(/text\/csv|application\/vnd\.ms-excel/)).toBeVisible()
   // Clean documents intentionally show no scanner badge; only problems get one.
   await expect(sheet.getByText(/^ClamAV /)).toHaveCount(0)
 

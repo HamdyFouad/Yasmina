@@ -18,6 +18,12 @@ from src.api.security import Principal, Role
 from src.models.enums import AuditEventType, OutreachDraftStatus
 from src.repositories.award_repository import AwardFilter
 from src.services.award_intelligence import AwardIntelligenceService
+from src.services.cpv_registry import (
+    CPV_CATEGORY_BY_SLUG,
+    CpvSelection,
+    resolve_cpv_selection,
+    split_cpv_values,
+)
 from src.services.email_accounts import EmailAccountService, EmailAccountServiceError
 from src.services.entity_exports import build_market_dataset
 
@@ -31,6 +37,9 @@ READ_ROLES = (Role.ADMIN, Role.SALES, Role.APPROVER, Role.VIEWER)
 class AwardSyncPayload(BaseModel):
     year: int | None = Field(default=None, ge=2000, le=2100)
     keyword: str | None = Field(default=None, max_length=200)
+    cpv_categories: list[str] | None = None
+    cpv_codes: list[str] | None = None
+    select_all: bool | None = None
 
 
 class PromotePayload(BaseModel):
@@ -72,15 +81,59 @@ def _tier(value: str | None) -> str | None:
     return value
 
 
+def _cpv_selection(
+    cpv_categories: list[str] | None,
+    cpv_codes: list[str] | None,
+    select_all: bool | None,
+) -> CpvSelection | None:
+    """Resolve market filters; ``None`` means no CPV restriction."""
+
+    if select_all:
+        return None
+    if cpv_categories is None and cpv_codes is None and select_all is None:
+        return None
+    try:
+        return resolve_cpv_selection(
+            split_cpv_values(cpv_categories),
+            split_cpv_values(cpv_codes),
+            explicit=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+
+
+def _cpv_prefixes(selection: CpvSelection | None) -> tuple[str, ...] | None:
+    return None if selection is None else tuple(selection.prefixes)
+
+
+def _cpv_filter_labels(selection: CpvSelection | None) -> dict[str, str]:
+    if selection is None:
+        return {}
+    if selection.is_empty:
+        return {"CPV filter": "None"}
+    labels = [
+        CPV_CATEGORY_BY_SLUG[slug].label_en for slug in selection.categories if slug in CPV_CATEGORY_BY_SLUG
+    ]
+    return {
+        "CPV categories": ", ".join(labels),
+        "CPV codes": ", ".join(selection.codes[:12]) if selection.codes else "",
+    }
+
+
 def _filter(
     year: int | None,
     bundesland: str | None,
     search: str | None,
+    cpv_prefixes: tuple[str, ...] | None = None,
 ) -> AwardFilter:
     return AwardFilter(
         year=year,
         bundesland=bundesland or None,
         search=search or None,
+        cpv_prefixes=cpv_prefixes,
     )
 
 
@@ -98,6 +151,9 @@ async def list_winners(
     bundesland: str | None = Query(default=None, max_length=64),
     size_tier: str | None = Query(default=None),
     search: str | None = Query(default=None, max_length=200),
+    cpv_categories: list[str] | None = Query(default=None),
+    cpv_codes: list[str] | None = Query(default=None),
+    select_all: bool | None = Query(default=None),
     sort_by: str = Query(default="wins_count"),
     sort_dir: str = Query(default="desc", pattern="^(asc|desc)$"),
     limit: int = Query(default=50, ge=1, le=200),
@@ -114,8 +170,9 @@ async def list_winners(
     }
     if sort_by not in allowed:
         raise HTTPException(status_code=422, detail="unsupported sort_by")
+    cpv = _cpv_selection(cpv_categories, cpv_codes, select_all)
     return await service.winners(
-        _filter(year, bundesland, search),
+        _filter(year, bundesland, search, _cpv_prefixes(cpv)),
         size_tier=_tier(size_tier),
         sort_by=sort_by,
         sort_dir=sort_dir,
@@ -130,6 +187,9 @@ async def list_awarded_contracts(
     bundesland: str | None = Query(default=None, max_length=64),
     size_tier: str | None = Query(default=None),
     search: str | None = Query(default=None, max_length=200),
+    cpv_categories: list[str] | None = Query(default=None),
+    cpv_codes: list[str] | None = Query(default=None),
+    select_all: bool | None = Query(default=None),
     sort_by: str = Query(default="award_date"),
     sort_dir: str = Query(default="desc", pattern="^(asc|desc)$"),
     limit: int = Query(default=50, ge=1, le=200),
@@ -140,8 +200,9 @@ async def list_awarded_contracts(
     allowed = {"award_date", "awarded_value_net", "winner_name", "winner_bundesland", "title"}
     if sort_by not in allowed:
         raise HTTPException(status_code=422, detail="unsupported sort_by")
+    cpv = _cpv_selection(cpv_categories, cpv_codes, select_all)
     return await service.awards(
-        _filter(year, bundesland, search),
+        _filter(year, bundesland, search, _cpv_prefixes(cpv)),
         size_tier=_tier(size_tier),
         sort_by=sort_by,
         sort_dir=sort_dir,
@@ -156,11 +217,15 @@ async def award_analytics(
     bundesland: str | None = Query(default=None, max_length=64),
     size_tier: str | None = Query(default=None),
     search: str | None = Query(default=None, max_length=200),
+    cpv_categories: list[str] | None = Query(default=None),
+    cpv_codes: list[str] | None = Query(default=None),
+    select_all: bool | None = Query(default=None),
     service: AwardIntelligenceService = Depends(get_market_intelligence_service),
     _: Principal = Depends(require_roles(*READ_ROLES)),
 ) -> dict[str, Any]:
+    cpv = _cpv_selection(cpv_categories, cpv_codes, select_all)
     return await service.analytics(
-        _filter(year, bundesland, search),
+        _filter(year, bundesland, search, _cpv_prefixes(cpv)),
         size_tier=_tier(size_tier),
     )
 
@@ -173,13 +238,17 @@ async def export_market_intelligence(
     bundesland: str | None = Query(default=None, max_length=64),
     size_tier: str | None = Query(default=None),
     search: str | None = Query(default=None, max_length=200),
+    cpv_categories: list[str] | None = Query(default=None),
+    cpv_codes: list[str] | None = Query(default=None),
+    select_all: bool | None = Query(default=None),
     service: AwardIntelligenceService = Depends(get_market_intelligence_service),
     principal: Principal = Depends(require_roles(*READ_ROLES)),
 ) -> Response:
     tier = _tier(size_tier)
+    cpv = _cpv_selection(cpv_categories, cpv_codes, select_all)
     dataset = await build_market_dataset(
         service,
-        _filter(year, bundesland, search),
+        _filter(year, bundesland, search, _cpv_prefixes(cpv)),
         scope=scope,
         size_tier=tier,
         filter_labels={
@@ -190,6 +259,7 @@ async def export_market_intelligence(
                 "Size tier": tier,
                 "Search": search,
                 "Scope": scope,
+                **_cpv_filter_labels(cpv),
             }.items()
             if value not in (None, "")
         },
@@ -217,7 +287,14 @@ async def sync_awards(
     service: AwardIntelligenceService = Depends(get_market_intelligence_service),
 ) -> dict[str, Any]:
     body = payload or AwardSyncPayload()
-    return await service.sync(year=body.year, keyword=body.keyword, actor=principal.sub)
+    return await service.sync(
+        year=body.year,
+        keyword=body.keyword,
+        cpv_categories=body.cpv_categories,
+        cpv_codes=body.cpv_codes,
+        select_all=body.select_all,
+        actor=principal.sub,
+    )
 
 
 @router.post("/{award_id}/promote-supplier")

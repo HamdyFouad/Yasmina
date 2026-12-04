@@ -20,6 +20,7 @@ function shortError(value: string | null): string {
 
 export function IngestionPanel({
   id,
+  sectionId,
   title,
   description,
   jobs,
@@ -39,6 +40,7 @@ export function IngestionPanel({
   toolbar,
 }: {
   id: string
+  sectionId?: string
   title: string
   description: string
   jobs: IngestionJob[]
@@ -63,7 +65,7 @@ export function IngestionPanel({
 
   if (isLoading) {
     return (
-      <section aria-labelledby={headingId} className="space-y-3">
+      <section id={sectionId} aria-labelledby={headingId} className="scroll-mt-24 space-y-3">
         <h2 id={headingId} className="text-lg font-semibold tracking-tight">
           {title}
         </h2>
@@ -80,7 +82,7 @@ export function IngestionPanel({
 
   if (isError) {
     return (
-      <section aria-labelledby={headingId} className="space-y-3">
+      <section id={sectionId} aria-labelledby={headingId} className="scroll-mt-24 space-y-3">
         <h2 id={headingId} className="text-lg font-semibold tracking-tight">
           {title}
         </h2>

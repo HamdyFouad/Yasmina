@@ -172,6 +172,24 @@ async def list_email_messages(
     }
 
 
+@router.post("/messages/{message_id}/read")
+async def mark_email_message_read(
+    message_id: UUID,
+    principal: Principal = Depends(require_roles(Role.ADMIN, Role.SALES, Role.APPROVER, Role.VIEWER)),
+    messages: EmailMessageRepository = Depends(get_email_message_repository),
+) -> dict[str, Any]:
+    """Mark one linked supplier reply as reviewed for the notifications count."""
+
+    del principal
+    row = await messages.mark_read(message_id)
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="email message not found",
+        )
+    return {"id": str(row.id), "is_unread": row.is_unread}
+
+
 @router.get("/sync-status")
 async def email_sync_status(
     principal: Principal = Depends(require_roles(Role.ADMIN, Role.SALES)),

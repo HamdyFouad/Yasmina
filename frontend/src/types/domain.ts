@@ -160,6 +160,30 @@ export interface Tender {
   qualification?: TenderQualification | null
 }
 
+export interface CpvCodeEntry {
+  code: string
+  base: string
+  label_de: string
+  label_en: string
+  label_ar: string
+}
+
+export interface CpvCategory {
+  slug: string
+  label_de: string
+  label_en: string
+  label_ar: string
+  code_count: number
+  prefixes: string[]
+  codes: CpvCodeEntry[]
+}
+
+export interface CpvCategoryResponse {
+  categories: CpvCategory[]
+  total_codes: number
+  default_select_all: boolean
+}
+
 export type CompanyStage = 'startup' | 'growing' | 'established'
 
 export type DocumentAccessStatus =
@@ -790,6 +814,7 @@ export interface NotificationAlert {
 export interface NotificationsResponse {
   alerts: NotificationAlert[]
   count: number
+  total_count?: number
 }
 
 export interface AuditLogEntry {
@@ -1157,6 +1182,51 @@ export interface PortalTargetSummary {
 export interface PortalsResponse {
   portals: PortalTargetSummary[]
   count: number
+}
+
+export type SourceStatus =
+  | 'active'
+  | 'known_disabled'
+  | 'family_compatible'
+  | 'needs_audit'
+  | 'requires_auth'
+  | 'blocked'
+  | 'unreachable'
+  | 'unsupported'
+
+export interface SourceRegistryEntry {
+  index: number
+  id: string
+  label: string
+  url: string
+  domain: string
+  country: string
+  region: string | null
+  group: string
+  adapter: string
+  family: string
+  status: SourceStatus
+  enabled: boolean
+  target_id?: string
+  resolved_url?: string
+  note?: string
+}
+
+export interface SourceRegistrySummary {
+  total: number
+  enabled: number
+  unique_domains: number
+  by_status: Partial<Record<SourceStatus, number>>
+  by_adapter: Record<string, number>
+  by_group: Record<string, number>
+  by_country: Record<string, number>
+}
+
+export interface SourceRegistryResponse {
+  summary: SourceRegistrySummary
+  sources: SourceRegistryEntry[]
+  count: number
+  total: number
 }
 
 export interface ProbeIssue {

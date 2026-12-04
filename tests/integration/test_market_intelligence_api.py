@@ -185,6 +185,61 @@ def test_years_and_winners_forward_filters_and_sorting(api: Any) -> None:
     assert kwargs["sort_by"] == "winner_name"
 
 
+def test_market_cpv_filters_forward_prefixes_to_all_views(api: Any) -> None:
+    by_category = api.client.get(
+        "/api/v1/market-intelligence/winners",
+        headers=VIEWER,
+        params={"cpv_categories": "ppe_safety"},
+    )
+    assert by_category.status_code == 200, by_category.text
+    filters, _ = api.service.calls[-1][1]
+    assert filters.cpv_prefixes == ("18143000", "18113000", "18141000")
+
+    by_code = api.client.get(
+        "/api/v1/market-intelligence/awards",
+        headers=VIEWER,
+        params={"cpv_codes": "19640000-4"},
+    )
+    assert by_code.status_code == 200, by_code.text
+    filters, _ = api.service.calls[-1][1]
+    assert filters.cpv_prefixes == ("19640000",)
+
+    analytics = api.client.get(
+        "/api/v1/market-intelligence/analytics",
+        headers=VIEWER,
+        params={"cpv_categories": "films_packaging", "cpv_codes": "18143000-3"},
+    )
+    assert analytics.status_code == 200, analytics.text
+    filters, _ = api.service.calls[-1][1]
+    assert "19521000" in filters.cpv_prefixes
+    assert "18143000" in filters.cpv_prefixes
+
+    select_all = api.client.get(
+        "/api/v1/market-intelligence/analytics",
+        headers=VIEWER,
+        params={"select_all": "true"},
+    )
+    assert select_all.status_code == 200, select_all.text
+    filters, _ = api.service.calls[-1][1]
+    assert filters.cpv_prefixes is None
+
+    none = api.client.get(
+        "/api/v1/market-intelligence/winners",
+        headers=VIEWER,
+        params={"select_all": "false"},
+    )
+    assert none.status_code == 200, none.text
+    filters, _ = api.service.calls[-1][1]
+    assert filters.cpv_prefixes == ()
+
+    invalid = api.client.get(
+        "/api/v1/market-intelligence/awards",
+        headers=VIEWER,
+        params={"cpv_categories": "not_a_category"},
+    )
+    assert invalid.status_code == 422, invalid.text
+
+
 def test_awards_and_analytics_endpoints(api: Any) -> None:
     awards = api.client.get(
         "/api/v1/market-intelligence/awards",
@@ -221,6 +276,14 @@ def test_sync_default_window_and_year_backfill(api: Any) -> None:
     assert backfill.status_code == 200, backfill.text
     assert api.service.calls[-1][1]["year"] == 2021
     assert api.service.calls[-1][1]["keyword"] == "reinigung"
+
+    selected = api.client.post(
+        "/api/v1/market-intelligence/sync",
+        headers=SALES,
+        json={"year": 2021, "cpv_categories": ["ppe_safety"]},
+    )
+    assert selected.status_code == 200, selected.text
+    assert api.service.calls[-1][1]["cpv_categories"] == ["ppe_safety"]
 
     denied = api.client.post("/api/v1/market-intelligence/sync", headers=VIEWER, json={})
     assert denied.status_code == 403

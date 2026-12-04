@@ -488,6 +488,32 @@ test('market winners analytics, filters, profile and outreach flow', async ({ pa
   await expect(page.getByText('Bundesland distribution', { exact: true })).toBeVisible()
   await expect(page.getByText('Winning companies (2)', { exact: true })).toBeVisible()
 
+  // Hierarchical CPV filter: Select All, category selection, URL state and sync.
+  const cpvFilter = page.getByRole('search', { name: 'CPV award categories' })
+  await expect(cpvFilter).toBeVisible()
+  const selectAllCpv = cpvFilter.getByRole('checkbox', { name: /Select all categories/ })
+  await expect(selectAllCpv).toBeChecked()
+  await selectAllCpv.click()
+  await expect(page).toHaveURL(/cpv_select=none/)
+  await expect
+    .poll(() => calls.filter((call) => call.path === 'winners').at(-1)?.params.get('select_all'))
+    .toBe('false')
+  await cpvFilter.getByRole('button', { name: 'Choose codes' }).click()
+  await cpvFilter.getByText('Waste and refuse bags', { exact: true }).click()
+  await cpvFilter.getByRole('checkbox', { name: 'Select all Waste and refuse bags' }).click()
+  await expect(page).toHaveURL(/cpv_categories=waste_bags/)
+  await expect
+    .poll(() => calls.filter((call) => call.path === 'winners').at(-1)?.params.get('cpv_categories'))
+    .toBe('waste_bags')
+  await page.getByRole('button', { name: 'Sync Last 5 Years' }).click()
+  await expect
+    .poll(() => syncBodies.at(-1)?.['cpv_categories'])
+    .toEqual(['waste_bags'])
+  syncBodies.length = 0
+  await cpvFilter.getByRole('button', { name: 'Select all', exact: true }).click()
+  await expect(page).not.toHaveURL(/cpv_(select|categories|codes)=/)
+  await expect(selectAllCpv).toBeChecked()
+
   const alphaRow = page.getByRole('row').filter({ hasText: 'Alpha Reinigung GmbH' })
   await expect(alphaRow).toBeVisible()
   await expect(alphaRow.getByText('Large', { exact: true })).toBeVisible()
@@ -609,12 +635,12 @@ test('market winners analytics, filters, profile and outreach flow', async ({ pa
   // Sync controls: rolling five-year default and additive year backfill.
   await page.getByRole('button', { name: 'Sync Last 5 Years', exact: true }).click()
   await expect.poll(() => syncBodies.length).toBe(1)
-  expect(syncBodies[0]).toEqual({})
+  expect(syncBodies[0]).toEqual({ select_all: true })
   await expect(page.getByText('Award notices synced', { exact: true })).toBeVisible()
   await expect(page.getByText('12 fetched, 3 new, 9 updated.')).toBeVisible()
 
   await page.getByLabel('Specific year (optional)').fill('2021')
   await page.getByRole('button', { name: 'Backfill 2021', exact: true }).click()
   await expect.poll(() => syncBodies.length).toBe(2)
-  expect(syncBodies[1]).toEqual({ year: 2021 })
+  expect(syncBodies[1]).toEqual({ year: 2021, select_all: true })
 })

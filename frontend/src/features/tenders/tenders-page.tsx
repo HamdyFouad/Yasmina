@@ -38,6 +38,8 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { useAuth } from '@/features/auth/auth-context'
+import { CpvFilter } from '@/features/tenders/cpv-filter'
+import { cpvApiParams, useCpvFilterState } from '@/features/tenders/use-cpv-filter-state'
 import { DispatchRfqDialog } from '@/features/tenders/dispatch-rfq-dialog'
 import { ManualSupplierQuoteDialog } from '@/features/tenders/manual-supplier-quote-dialog'
 import { OfferCreationDialog } from '@/features/tenders/offer-creation-dialog'
@@ -47,6 +49,7 @@ import { apiErrorMessage } from '@/lib/api-error'
 import { downloadExport } from '@/lib/export-download'
 import type { ExportFormat } from '@/lib/export-download'
 import {
+  fetchCpvCategories,
   fetchTenders,
   type TenderRecommendation,
   type TenderSort,
@@ -100,9 +103,25 @@ export function TendersPage() {
   const [rfqTender, setRfqTender] = React.useState<Tender | null>(null)
   const canIntake = hasRole('sales', 'admin')
 
+  const cpvRegistry = useQuery({
+    queryKey: ['cpv-categories'],
+    queryFn: fetchCpvCategories,
+    staleTime: 60 * 60 * 1000,
+  })
+  const cpvCategories = React.useMemo(
+    () => cpvRegistry.data?.categories ?? [],
+    [cpvRegistry.data],
+  )
+  const cpvTotal = cpvRegistry.data?.total_codes ?? 0
+  const cpv = useCpvFilterState(cpvCategories, () => setPage(0))
+  const cpvReady = cpv.mode === 'all' || !cpvRegistry.isLoading
+
   const offset = page * PAGE_SIZE
   const tenders = useQuery({
-    queryKey: ['tenders', { status, recommendation, sortBy, search: appliedSearch, offset }],
+    queryKey: [
+      'tenders',
+      { status, recommendation, sortBy, search: appliedSearch, offset, cpv: cpv.filterKey },
+    ],
     queryFn: () =>
       fetchTenders({
         limit: PAGE_SIZE,
@@ -111,7 +130,9 @@ export function TendersPage() {
         ...(appliedSearch !== '' ? { q: appliedSearch } : {}),
         ...(recommendation !== null ? { recommendation } : {}),
         ...(sortBy !== 'newest' ? { sortBy } : {}),
+        ...(cpv.filter !== undefined ? { cpv: cpv.filter } : {}),
       }),
+    enabled: cpvReady,
   })
 
   const total = tenders.data?.count ?? 0
@@ -138,6 +159,7 @@ export function TendersPage() {
         q: appliedSearch !== '' ? appliedSearch : undefined,
         recommendation: recommendation ?? undefined,
         sort_by: sortBy !== 'newest' ? sortBy : undefined,
+        ...cpvApiParams(cpv.filter, false),
       },
       format,
       'yasmina-tenders',
@@ -183,6 +205,18 @@ export function TendersPage() {
             </Button>
           </div>
         }
+      />
+
+      <CpvFilter
+        categories={cpvCategories}
+        totalCodes={cpvTotal}
+        selectedBases={cpv.selectedBases}
+        isLoading={cpvRegistry.isLoading}
+        error={cpvRegistry.isError ? apiErrorMessage(cpvRegistry.error) : null}
+        onToggleAll={cpv.toggleAll}
+        onToggleCategory={cpv.toggleCategory}
+        onToggleCode={cpv.toggleCode}
+        onClear={cpv.clear}
       />
 
       <div className="space-y-3">
@@ -305,11 +339,11 @@ export function TendersPage() {
           icon={FileText}
           title="No tenders found"
           description={
-            status === null && recommendation === null
+            status === null && recommendation === null && cpv.mode === 'all'
               ? 'No tenders have been ingested yet. Upload a GAEB or PDF tender to populate the board.'
-              : 'No tenders match the selected status and bid-fit filters.'
+              : 'No tenders match the selected status, bid-fit and CPV filters.'
           }
-          hint="Use the bid-fit pills to focus on Recommended tenders, or open a tender and run its qualification."
+          hint="Use the bid-fit pills or CPV categories to narrow the board, or open a tender and run its qualification."
         />
       ) : (
         <Card>

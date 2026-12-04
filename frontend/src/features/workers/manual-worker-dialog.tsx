@@ -30,10 +30,12 @@ export type WorkerActionMode = 'scrape' | 'ingestion' | 'release'
 export function ManualWorkerDialog({
   mode,
   portals,
+  sourceGroups,
   onClose,
 }: {
   mode: WorkerActionMode
   portals: PortalTargetSummary[]
+  sourceGroups: string[]
   onClose: () => void
 }) {
   const queryClient = useQueryClient()
@@ -42,6 +44,8 @@ export function ManualWorkerDialog({
   const limitRef = React.useRef<HTMLInputElement>(null)
   const [portal, setPortal] = React.useState('all')
   const [maxPages, setMaxPages] = React.useState('1')
+  const [sourceGroup, setSourceGroup] = React.useState('ALL')
+  const [includeUnverified, setIncludeUnverified] = React.useState(false)
   const [limit, setLimit] = React.useState('10')
   const [staleMinutes, setStaleMinutes] = React.useState('15')
   const [error, setError] = React.useState<string | null>(null)
@@ -49,7 +53,10 @@ export function ManualWorkerDialog({
   const mutation = useMutation({
     mutationFn: async () => {
       if (mode === 'scrape') {
-        return triggerScrapeRun(portal, Number.parseInt(maxPages, 10))
+        return triggerScrapeRun(portal, Number.parseInt(maxPages, 10), {
+          ...(sourceGroup !== 'ALL' ? { sourceGroups: [sourceGroup] } : {}),
+          ...(includeUnverified ? { includeUnverified: true } : {}),
+        })
       }
       if (mode === 'ingestion') {
         return triggerIngestionRun(Number.parseInt(limit, 10))
@@ -160,35 +167,93 @@ export function ManualWorkerDialog({
           </DialogHeader>
 
           {mode === 'scrape' ? (
-            <div className="grid gap-3 sm:grid-cols-[1fr_8rem]">
-              <div className="space-y-1">
-                <Label htmlFor="trigger-portal">Portal</Label>
-                <Select value={portal} onValueChange={setPortal} disabled={mutation.isPending}>
-                  <SelectTrigger id="trigger-portal" ref={portalRef}>
-                    <SelectValue placeholder="All targets" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All enabled targets</SelectItem>
-                    {portals
-                      .filter((target) => target.enabled)
-                      .map((target) => (
-                        <SelectItem key={target.id} value={target.id}>
-                          {target.name} ({target.id})
+            <div className="space-y-3">
+              <div className="grid gap-3 sm:grid-cols-[1fr_8rem]">
+                <div className="space-y-1">
+                  <Label htmlFor="trigger-portal">Portal</Label>
+                  <Select
+                    value={portal}
+                    onValueChange={setPortal}
+                    disabled={mutation.isPending || sourceGroup !== 'ALL'}
+                  >
+                    <SelectTrigger id="trigger-portal" ref={portalRef}>
+                      <SelectValue placeholder="All targets" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All enabled targets</SelectItem>
+                      {portals
+                        .filter((target) => target.enabled)
+                        .map((target) => (
+                          <SelectItem key={target.id} value={target.id}>
+                            {target.name} ({target.id})
+                          </SelectItem>
+                        ))}
+                    </SelectContent>
+                  </Select>
+                  {sourceGroup !== 'ALL' ? (
+                    <p className="text-xs text-muted-foreground">
+                      A source group replaces the portal selector.
+                    </p>
+                  ) : null}
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="trigger-pages">Pages</Label>
+                  <Input
+                    id="trigger-pages"
+                    inputMode="numeric"
+                    value={maxPages}
+                    onChange={(event) => setMaxPages(event.target.value)}
+                    disabled={mutation.isPending}
+                  />
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
+                <div className="space-y-1">
+                  <Label htmlFor="trigger-source-group">Registered source group</Label>
+                  <Select
+                    value={sourceGroup}
+                    onValueChange={(value) => {
+                      setSourceGroup(value)
+                      if (value !== 'ALL') {
+                        setPortal('all')
+                      }
+                    }}
+                    disabled={mutation.isPending}
+                  >
+                    <SelectTrigger id="trigger-source-group">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="ALL">All enabled sources</SelectItem>
+                      {sourceGroups.map((group) => (
+                        <SelectItem key={group} value={group}>
+                          {group}
                         </SelectItem>
                       ))}
-                  </SelectContent>
-                </Select>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <label className="flex max-w-sm cursor-pointer items-start gap-2 rounded-md border border-border px-3 py-2 text-sm">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 size-4 shrink-0 cursor-pointer accent-primary"
+                    checked={includeUnverified}
+                    onChange={(event) => setIncludeUnverified(event.target.checked)}
+                    disabled={mutation.isPending}
+                  />
+                  <span>
+                    Include unverified
+                    <span className="block text-xs text-muted-foreground">
+                      Also pilot family-compatible, needs-audit and disabled registry sources.
+                    </span>
+                  </span>
+                </label>
               </div>
-              <div className="space-y-1">
-                <Label htmlFor="trigger-pages">Pages</Label>
-                <Input
-                  id="trigger-pages"
-                  inputMode="numeric"
-                  value={maxPages}
-                  onChange={(event) => setMaxPages(event.target.value)}
-                  disabled={mutation.isPending}
-                />
-              </div>
+              <p className="text-xs text-muted-foreground">
+                Selecting a group starts its active sources. Check Include unverified to pilot
+                reviewed family-compatible sources in that group.
+              </p>
             </div>
           ) : null}
 

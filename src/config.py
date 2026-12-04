@@ -246,7 +246,13 @@ class Settings(BaseSettings):
     scraper_max_attachments: int = Field(default=10, ge=0, le=100)
     scraper_max_attachment_mb: int = Field(default=25, ge=1, le=500)
     portal_config_file: str = "config/portals.yaml"
+    source_registry_file: str = "config/sources.yaml"
     scraper_max_concurrent_portals: int = Field(default=6, ge=1, le=50)
+    # Empty defaults mean Select All. Set comma-separated slugs/codes (or CLI
+    # arguments) to narrow portal ingestion to specific product families.
+    scraper_cpv_categories: str = ""
+    scraper_cpv_codes: str = ""
+    scraper_cpv_select_all: bool = True
 
     # --- Market intelligence / awarded contracts ---------------------------
     market_intelligence_sync_years: int = Field(default=5, ge=1, le=20)
@@ -263,6 +269,21 @@ class Settings(BaseSettings):
     scraper_domain_lock_ttl_seconds: int = Field(default=1800, ge=60, le=86400)
     scraper_prefer_api: bool = True
     worker_run_retention_days: int = Field(default=90, ge=1, le=3650)
+
+    # --- Private-sector purchases discovery --------------------------------
+    private_discovery_search_url: str = "https://html.duckduckgo.com/html/"
+    private_discovery_search_param: str = "q"
+    private_discovery_user_agent: str = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    )
+    private_discovery_max_queries: int = Field(default=14, ge=1, le=40)
+    private_discovery_max_results_per_query: int = Field(default=10, ge=1, le=50)
+    private_discovery_max_fetches: int = Field(default=60, ge=1, le=200)
+    private_discovery_excluded_domains: str = (
+        "bund.de,ted.europa.eu,europa.eu,service.bund.de,evergabe-online.de"
+    )
+    private_discovery_request_delay_seconds: float = Field(default=1.5, ge=0.0, le=60.0)
 
     # --- HITL approval -----------------------------------------------------
     # The API signs approvals with the private key held server-side; the public

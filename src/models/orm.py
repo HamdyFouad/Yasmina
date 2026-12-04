@@ -70,6 +70,9 @@ from src.models.enums import (
     GloveSize,
     InvoiceStatus,
     MaterialType,
+    PrivateCompanyType,
+    PrivateOpportunityStatus,
+    PrivateRecordType,
     ProcurementProcedure,
     PurchaseOrderStatus,
     QualificationVerdict,
@@ -112,6 +115,10 @@ __all__ = [
     "InvoiceNumberSequence",
     "InvoiceVatSplit",
     "PasswordResetToken",
+    "PrivateCompanyType",
+    "PrivateOpportunity",
+    "PrivateOpportunityStatus",
+    "PrivateRecordType",
     "PurchaseOrder",
     "PurchaseOrderLine",
     "RefreshToken",
@@ -2281,6 +2288,104 @@ class AwardedContract(Base, TimestampMixin):
         ),
         Index("ix_awarded_contracts_winner_year", "winner_normalized_key", "award_year"),
         Index("ix_awarded_contracts_bundesland_year", "winner_bundesland", "award_year"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Private-sector purchases discovery
+# ---------------------------------------------------------------------------
+
+
+class PrivateOpportunity(Base, TimestampMixin):
+    """A private-sector RFP, corporate buyer portal or B2B supplier lead."""
+
+    __tablename__ = "private_opportunities"
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, default=uuid4, server_default=text("gen_random_uuid()")
+    )
+    record_type: Mapped[PrivateRecordType] = mapped_column(
+        _enum(PrivateRecordType, "private_record_type", length=32),
+        nullable=False,
+        index=True,
+    )
+    source_domain: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    source_url: Mapped[str] = mapped_column(String(1000), nullable=False, unique=True)
+    source_label: Mapped[str | None] = mapped_column(String(256), nullable=True)
+
+    company_name: Mapped[str] = mapped_column(String(256), nullable=False, index=True)
+    company_type: Mapped[PrivateCompanyType] = mapped_column(
+        _enum(PrivateCompanyType, "private_company_type", length=32),
+        nullable=False,
+        default=PrivateCompanyType.OTHER,
+        server_default=text("'other'"),
+    )
+
+    title: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    street: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    postal_code: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    city: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    bundesland: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    country: Mapped[str] = mapped_column(String(2), nullable=False, default="DE", server_default=text("'DE'"))
+
+    contact_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    contact_phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    website: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    portal_registration_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+
+    cpv_categories: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    cpv_codes: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    matched_keywords: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+
+    deadline_date: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
+    estimated_volume_net: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    currency: Mapped[str] = mapped_column(
+        String(3), nullable=False, default="EUR", server_default=text("'EUR'")
+    )
+
+    status: Mapped[PrivateOpportunityStatus] = mapped_column(
+        _enum(PrivateOpportunityStatus, "private_opportunity_status", length=32),
+        nullable=False,
+        default=PrivateOpportunityStatus.NEW,
+        server_default=text("'new'"),
+        index=True,
+    )
+
+    linked_supplier_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("suppliers.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    linked_customer_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("customers.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    outreach_draft_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    raw_metadata: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    discovered_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "estimated_volume_net IS NULL OR estimated_volume_net >= 0",
+            name="private_volume_non_negative",
+        ),
+        Index("ix_private_opportunities_type_status", "record_type", "status"),
+        Index("ix_private_opportunities_bundesland_type", "bundesland", "record_type"),
     )
 
 

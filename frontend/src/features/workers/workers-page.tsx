@@ -9,6 +9,7 @@ import {
   ShieldAlert,
   Unlock,
 } from 'lucide-react'
+import { useLocation } from 'react-router-dom'
 
 import { PageHeader } from '@/components/page-header'
 import { StatusBadge } from '@/components/status-badge'
@@ -31,12 +32,14 @@ import {
   type WorkerActionMode,
 } from '@/features/workers/manual-worker-dialog'
 import { ProbePortalDialog } from '@/features/workers/probe-portal-dialog'
+import { SourceRegistryPanel } from '@/features/workers/source-registry-panel'
 import { WorkerRunDetailSheet } from '@/features/workers/worker-run-detail-sheet'
 import { WorkerRunsPanel } from '@/features/workers/worker-runs-panel'
 import { apiErrorMessage } from '@/lib/api-error'
 import {
   fetchIngestionJobs,
   fetchPortalTargets,
+  fetchSourceRegistry,
   fetchWorkerCommands,
   fetchWorkerRuns,
 } from '@/lib/ops-api'
@@ -86,6 +89,7 @@ function MetricCard({
 }
 
 export function WorkersPage() {
+  const location = useLocation()
   const [probeOpen, setProbeOpen] = React.useState(false)
   const [manualMode, setManualMode] = React.useState<WorkerActionMode | null>(null)
   const [detailRun, setDetailRun] = React.useState<WorkerRun | null>(null)
@@ -166,6 +170,11 @@ export function WorkersPage() {
     queryFn: fetchPortalTargets,
     staleTime: 300_000,
   })
+  const sources = useQuery({
+    queryKey: ['ops', 'sources'],
+    queryFn: () => fetchSourceRegistry(),
+    staleTime: 300_000,
+  })
 
 
   const summary = queue.data
@@ -183,6 +192,7 @@ export function WorkersPage() {
       quarantine.refetch(),
       deadLetter.refetch(),
       portals.refetch(),
+      sources.refetch(),
     ])
   }
 
@@ -201,7 +211,20 @@ export function WorkersPage() {
     commands.isFetching ||
     queue.isFetching ||
     quarantine.isFetching ||
-    deadLetter.isFetching
+    deadLetter.isFetching ||
+    portals.isFetching ||
+    sources.isFetching
+
+  React.useEffect(() => {
+    const target = location.hash.replace('#', '')
+    if (target === '') {
+      return
+    }
+    const element = document.getElementById(target)
+    if (element !== null) {
+      element.scrollIntoView({ block: 'start' })
+    }
+  }, [deadLetter.isLoading, location.hash, quarantine.isLoading])
 
   const handleRunTypeChange = (value: WorkerRunType | null): void => {
     setRunType(value)
@@ -298,6 +321,18 @@ export function WorkersPage() {
           />
         </div>
       </section>
+
+      {sources.isError ? (
+        <p
+          role="alert"
+          className="flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive"
+        >
+          <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+          Source registry unavailable: {apiErrorMessage(sources.error)}
+        </p>
+      ) : sources.data !== undefined ? (
+        <SourceRegistryPanel registry={sources.data} />
+      ) : null}
 
       <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/20 p-3">
         <span className="mr-1 text-sm font-medium">Manual worker actions</span>
@@ -407,6 +442,7 @@ export function WorkersPage() {
 
       <IngestionPanel
         id="quarantined-tenders"
+        sectionId="ingestion-quarantine"
         title="Quarantined tenders"
         description="Malware-positive ingestions stopped before Docling or pyGAEB. Retrying downloads and rescans the attachment."
         jobs={quarantine.data?.jobs ?? []}
@@ -427,6 +463,7 @@ export function WorkersPage() {
 
       <IngestionPanel
         id="ingestion-dlq"
+        sectionId="ingestion-dead-letter"
         title="Dead-letter queue"
         description="Terminal parsing or processing failures. Retry after fixing the source or upstream service; discard to close them out."
         jobs={deadLetter.data?.jobs ?? []}
@@ -462,6 +499,13 @@ export function WorkersPage() {
         <ManualWorkerDialog
           mode={manualMode}
           portals={portals.data?.portals ?? []}
+          sourceGroups={
+            sources.data === undefined
+              ? []
+              : Object.keys(sources.data.summary.by_group).sort((left, right) =>
+                  left.localeCompare(right),
+                )
+          }
           onClose={() => setManualMode(null)}
         />
       ) : null}

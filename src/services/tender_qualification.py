@@ -42,6 +42,7 @@ from src.repositories.tender_qualification_repository import (
 )
 from src.repositories.tender_repository import StoredTender, TenderRepository
 from src.services.audit_service import AuditService
+from src.services.cpv_registry import category_slugs_for_cpv
 from src.services.tender_documents import documents_hash
 
 __all__ = [
@@ -476,6 +477,10 @@ def extract_requirements(
     region, region_evidence, seat_required = _find_region(scoped)
     consortium_allowed, consortium_evidence = _find_consortium(scoped)
     tender_categories = _find_categories(source)
+    for cpv_code in stored.tender.cpv_codes:
+        for slug in category_slugs_for_cpv(cpv_code):
+            if slug not in tender_categories:
+                tender_categories.append(slug)
     profile_categories = {category.casefold() for category in profile.core_product_categories}
     matched_categories = [category for category in tender_categories if category in profile_categories]
     evidence = [

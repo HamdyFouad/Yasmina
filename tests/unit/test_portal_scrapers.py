@@ -16,6 +16,7 @@ from src.scrapers.engines import (
     NetServerScraper,
     RibEngineScraper,
     ShEngineScraper,
+    StandardEVergabeScraper,
     ThueringenEngineScraper,
 )
 from src.scrapers.models import (
@@ -26,6 +27,7 @@ from src.scrapers.models import (
     parse_portal_datetime,
 )
 from src.scrapers.oeffentlichevergabe import OeffentlicheVergabeScraper
+from src.services.cpv_registry import resolve_cpv_selection
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "portals"
 
@@ -81,6 +83,18 @@ def test_cpv_filter_covers_cleaning_and_hygiene_families() -> None:
         "39830000-9",
         "19640000-2",
     )
+
+
+def test_scraper_cpv_selection_narrows_ingestion_to_selected_family() -> None:
+    scraper = StandardEVergabeScraper(
+        make_settings(),
+        FakeStorage(),
+        cpv_selection=resolve_cpv_selection(["waste_bags"]),
+    )
+
+    assert scraper.filter_cpv_codes(("19640000-2", "39830000-9")) == ("19640000-2",)
+    assert scraper.matches_selection(("19641000-1",), "Müllbeutel")
+    assert not scraper.matches_selection(("39830000-9",), "Reinigungsmittel")
 
 
 def test_keyword_filter_catches_notices_without_cpv_codes() -> None:

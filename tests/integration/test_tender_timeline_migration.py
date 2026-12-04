@@ -13,6 +13,8 @@ from uuid import uuid4
 import asyncpg
 import pytest
 
+from src.services.subprocess_utils import windows_no_window_kwargs
+
 DATABASE_URL = os.getenv("YASMINA_TEST_DATABASE_URL")
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -42,6 +44,7 @@ async def _run_alembic(dsn: str, *args: str) -> None:
         env=environment,
         capture_output=True,
         text=True,
+        **windows_no_window_kwargs(),
     )
     if result.returncode != 0:
         raise AssertionError(result.stderr or result.stdout)

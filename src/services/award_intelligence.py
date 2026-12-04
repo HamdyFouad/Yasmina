@@ -30,6 +30,7 @@ from src.models.orm import AwardedContract
 from src.repositories.award_repository import AwardFilter, AwardRecord, AwardRepository
 from src.repositories.master_data_repository import SupplierInput, SupplierRepository
 from src.services.audit_service import AuditService, AuditServiceError
+from src.services.cpv_registry import cpv_search_pattern, resolve_cpv_selection, split_cpv_values
 
 logger = logging.getLogger("yasmina.award_intelligence")
 
@@ -570,32 +571,98 @@ def parse_ted_award(notice: Mapping[str, Any]) -> AwardRecord | None:
     )
 
 
+_TED_UNSUPPORTED_CPV_RE = re.compile(
+    r"value '([^']+)' is not supported for search field 'classification-cpv'",
+    re.I,
+)
+
+
 def _clean_cpv_pattern(code: str) -> str | None:
-    """Normalize a configured CPV code or prefix (``9091*``) for TED."""
+    """Normalize a configured CPV code or prefix (``9091*``) for TED.
 
-    cleaned = re.sub(r"[^0-9*]", "", code.strip())
-    if not cleaned or cleaned.count("*") > 1 or "*" in cleaned[:-1]:
+    TED's expert search accepts full eight-digit CPV codes and wildcard
+    prefixes, but not bare class/group prefixes.  A configured ``1964`` or
+    ``184243`` therefore becomes ``1964*`` / ``184243*``.
+    """
+
+    return cpv_search_pattern(code)
+
+
+def _broader_cpv_pattern(value: str) -> str | None:
+    """Return the next broader TED-safe CPV pattern for an unsupported value."""
+
+    cleaned = _clean_cpv_pattern(value)
+    if cleaned is None:
         return None
-    base = cleaned[:-1] if cleaned.endswith("*") else cleaned
-    if not base or not base.isdigit():
-        return None
-    return cleaned
+    base = cleaned.rstrip("*")
+    if len(base) >= 8:
+        return f"{base[:6]}*"
+    if len(base) >= 5:
+        return f"{base[:4]}*"
+    return None
 
 
-def build_ted_query(year: int, cpv_codes: Sequence[str], keyword: str | None = None) -> str:
+def _unsupported_cpv_values(response: httpx.Response) -> set[str]:
+    values: set[str] = set()
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    if isinstance(body, dict):
+        error = body.get("error")
+        if isinstance(error, dict) and error.get("fieldName") == "classification-cpv":
+            value = error.get("fieldValue")
+            if isinstance(value, str):
+                values.add(value)
+        message = body.get("message")
+        if isinstance(message, str):
+            values.update(_TED_UNSUPPORTED_CPV_RE.findall(message))
+    if not values:
+        values.update(_TED_UNSUPPORTED_CPV_RE.findall(response.text))
+    return values
+
+
+def _dedupe_cpv_patterns(patterns: Sequence[str]) -> list[str]:
+    """Drop duplicate and redundant patterns (``1964*`` covers ``19641000``)."""
+
+    unique = list(dict.fromkeys(patterns))
+    ordered = sorted(unique, key=len)
+    kept: list[str] = []
+    for pattern in ordered:
+        base = pattern.rstrip("*")
+        if any(
+            existing.endswith("*") and existing.rstrip("*") != base and base.startswith(existing.rstrip("*"))
+            for existing in kept
+        ):
+            continue
+        kept.append(pattern)
+    return kept
+
+
+def _ted_query_for_patterns(
+    year: int,
+    patterns: Sequence[str],
+    keyword: str | None,
+) -> str:
     notice_clause = " OR ".join(f"notice-type = {notice_type}" for notice_type in TED_AWARD_NOTICE_TYPES)
     query = (
         f"buyer-country = DEU AND ({notice_clause}) "
         f"AND publication-date >= {year}0101 AND publication-date <= {year}1231"
     )
-    cpv_patterns = [pattern for code in cpv_codes if (pattern := _clean_cpv_pattern(code))]
-    if cpv_patterns:
-        cpv_clause = " OR ".join(f"classification-cpv={pattern}" for pattern in cpv_patterns)
+    if patterns:
+        cpv_clause = " OR ".join(f"classification-cpv={pattern}" for pattern in patterns)
         query += f" AND ({cpv_clause})"
     if keyword and keyword.strip():
         escaped = re.sub(r'["\\\\]', "", keyword.strip())
         query += f' AND (notice-title ~ "{escaped}" OR winner-name ~ "{escaped}")'
     return query
+
+
+def build_ted_query(year: int, cpv_codes: Sequence[str], keyword: str | None = None) -> str:
+    cpv_patterns = _dedupe_cpv_patterns(
+        [pattern for code in cpv_codes if (pattern := _clean_cpv_pattern(code))]
+    )
+    return _ted_query_for_patterns(year, cpv_patterns, keyword)
 
 
 class TedAwardSource:
@@ -621,7 +688,10 @@ class TedAwardSource:
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
         if self.settings.ted_api_key:
             headers["X-API-KEY"] = self.settings.ted_api_key.get_secret_value()
-        query = build_ted_query(year, cpv_codes, keyword)
+        patterns = _dedupe_cpv_patterns(
+            [pattern for code in cpv_codes if (pattern := _clean_cpv_pattern(code))]
+        )
+        query = _ted_query_for_patterns(year, patterns, keyword)
         diagnostics: dict[str, Any] = {
             "year": year,
             "query": query,
@@ -632,6 +702,7 @@ class TedAwardSource:
             "skipped_missing_winner": 0,
             "skipped_missing_id": 0,
             "total_available": 0,
+            "broadened_cpv": [],
             "error": None,
         }
         self.last_diagnostics = diagnostics
@@ -670,19 +741,46 @@ class TedAwardSource:
                     "page": page,
                     "limit": self.settings.market_intelligence_page_size,
                 }
-                try:
-                    response = await client.post(
-                        self.settings.ted_award_api_url,
-                        json=payload,
-                        headers=headers,
-                    )
-                except httpx.HTTPError as exc:
-                    diagnostics["error"] = f"request failed: {exc}"
-                    raise AwardSourceError(f"TED award API request failed: {exc}") from exc
-                if response.status_code >= 400:
+                response: httpx.Response | None = None
+                for attempt in range(4):
+                    query = _ted_query_for_patterns(year, patterns, keyword)
+                    diagnostics["query"] = query
+                    payload["query"] = query
+                    try:
+                        response = await client.post(
+                            self.settings.ted_award_api_url,
+                            json=payload,
+                            headers=headers,
+                        )
+                    except httpx.HTTPError as exc:
+                        diagnostics["error"] = f"request failed: {exc}"
+                        raise AwardSourceError(f"TED award API request failed: {exc}") from exc
+                    if response.status_code < 400:
+                        break
+                    replacements: dict[str, str] = {}
+                    if response.status_code == 400:
+                        for value in _unsupported_cpv_values(response):
+                            broader = _broader_cpv_pattern(value)
+                            if broader is not None and value in patterns:
+                                replacements[value] = broader
+                    if replacements and attempt < 3:
+                        for value, broader in replacements.items():
+                            patterns = [broader if pattern == value else pattern for pattern in patterns]
+                            diagnostics["broadened_cpv"].append({"from": value, "to": broader})
+                            logger.info(
+                                "TED rejected CPV %s for year=%s; retrying with %s",
+                                value,
+                                year,
+                                broader,
+                            )
+                        patterns = _dedupe_cpv_patterns(patterns)
+                        continue
                     detail = response.text[:500]
                     diagnostics["error"] = f"HTTP {response.status_code}: {detail}"
                     raise AwardSourceError(f"TED award API returned {response.status_code}: {detail}")
+                else:  # pragma: no cover - defensive: the loop either breaks or raises
+                    raise AwardSourceError("TED award API retry budget exhausted")
+                assert response is not None
                 try:
                     body = response.json()
                 except ValueError as exc:
@@ -1149,7 +1247,25 @@ class AwardIntelligenceService:
         self.audit = audit or AuditService(session)
         self.suppliers = supplier_repository or SupplierRepository(session)
 
-    def _cpv_codes(self) -> tuple[str, ...]:
+    def _cpv_codes(
+        self,
+        *,
+        cpv_categories: Sequence[str] | None = None,
+        cpv_codes: Sequence[str] | None = None,
+        select_all: bool | None = None,
+    ) -> tuple[str, ...]:
+        category_tokens = split_cpv_values(cpv_categories)
+        code_tokens = split_cpv_values(cpv_codes)
+        if category_tokens or code_tokens or select_all is not None:
+            selection = resolve_cpv_selection(
+                category_tokens,
+                code_tokens,
+                select_all=bool(select_all),
+                explicit=True,
+            )
+            if selection.is_empty:
+                raise ValueError("at least one CPV category or code must be selected")
+            return selection.query_prefixes
         raw = self.settings.market_intelligence_cpv_codes
         codes = tuple(code.strip() for code in raw.split(",") if code.strip())
         return codes or DEFAULT_CPV_CODES
@@ -1205,12 +1321,19 @@ class AwardIntelligenceService:
         *,
         year: int | None = None,
         keyword: str | None = None,
+        cpv_categories: Sequence[str] | None = None,
+        cpv_codes: Sequence[str] | None = None,
+        select_all: bool | None = None,
         actor: str,
     ) -> dict[str, Any]:
         years = (
             [year] if year is not None else rolling_years(span=self.settings.market_intelligence_sync_years)
         )
-        cpv_codes = self._cpv_codes()
+        selected_codes = self._cpv_codes(
+            cpv_categories=cpv_categories,
+            cpv_codes=cpv_codes,
+            select_all=select_all,
+        )
         fetched = inserted = updated = 0
         errors: list[str] = []
         warnings: list[str] = []
@@ -1219,7 +1342,7 @@ class AwardIntelligenceService:
             try:
                 records = await self.source.fetch_year(
                     target_year,
-                    cpv_codes=cpv_codes,
+                    cpv_codes=selected_codes,
                     keyword=keyword,
                 )
             except Exception as exc:
@@ -1239,10 +1362,20 @@ class AwardIntelligenceService:
                         "skipped": diagnostics.get("skipped"),
                         "skipped_missing_winner": diagnostics.get("skipped_missing_winner"),
                         "skipped_missing_id": diagnostics.get("skipped_missing_id"),
+                        "broadened_cpv": diagnostics.get("broadened_cpv") or [],
                     }
                 )
                 continue
             diagnostics = dict(getattr(self.source, "last_diagnostics", {}) or {})
+            broadened = diagnostics.get("broadened_cpv") or []
+            broadened_warning = None
+            if broadened:
+                details = ", ".join(f"{item['from']} -> {item['to']}" for item in broadened)
+                broadened_warning = (
+                    f"{target_year}: TED does not index CPV {details}; "
+                    "searched the broader parent code instead"
+                )
+                warnings.append(broadened_warning)
             prepared = []
             for record in records:
                 item = self._prepare(record)
@@ -1298,13 +1431,14 @@ class AwardIntelligenceService:
                     "inserted": year_inserted,
                     "updated": year_updated,
                     "error": None,
-                    "warning": warning,
+                    "warning": warning or broadened_warning,
                     "total_available": diagnostics.get("total_available"),
                     "pages": diagnostics.get("pages"),
                     "notices": diagnostics.get("notices"),
                     "skipped": diagnostics.get("skipped"),
                     "skipped_missing_winner": missing_winner,
                     "skipped_missing_id": diagnostics.get("skipped_missing_id"),
+                    "broadened_cpv": broadened,
                 }
             )
             logger.info(
@@ -1460,6 +1594,7 @@ class AwardIntelligenceService:
                 "bundesland": filters.bundesland,
                 "search": filters.search,
                 "size_tier": size_tier,
+                "cpv_prefixes": list(filters.cpv_prefixes or ()),
             },
         }
 

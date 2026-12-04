@@ -1,0 +1,335 @@
+"""Private-sector purchase discovery API."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import Response
+
+from src.api.deps import (
+    get_audit_service,
+    get_email_account_service,
+    get_private_purchases_service,
+    require_roles,
+)
+from src.api.exporting import export_response
+from src.api.schemas import (
+    PrivateDiscoveryPayload,
+    PrivateOutreachGeneratePayload,
+    PrivateOutreachSavePayload,
+    PrivateStatusPayload,
+)
+from src.api.security import Principal, Role
+from src.models.enums import AuditEventType
+from src.services.audit_service import AuditService
+from src.services.cpv_registry import resolve_cpv_selection, split_cpv_values
+from src.services.email_accounts import EmailAccountService, EmailAccountServiceError
+from src.services.private_procurement import (
+    PrivateProcurementService,
+    build_private_dataset,
+    private_opportunity_payload,
+)
+
+__all__ = ["router"]
+
+router = APIRouter(prefix="/private-purchases", tags=["private-purchases"])
+
+READ_ROLES = (Role.ADMIN, Role.SALES, Role.APPROVER, Role.VIEWER)
+WRITE_ROLES = (Role.ADMIN, Role.SALES)
+RecordTypeFilter = Literal[
+    "all",
+    "buyer",
+    "private_rfp",
+    "private_supplier",
+    "corporate_buyer_portal",
+]
+
+
+def _not_found() -> HTTPException:
+    return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="private opportunity not found")
+
+
+def _value_error(exc: ValueError) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+
+def _cpv_labels(
+    categories: list[str] | None,
+    codes: list[str] | None,
+    select_all: bool | None,
+) -> dict[str, str]:
+    if not split_cpv_values(categories) and not split_cpv_values(codes) and select_all is not False:
+        return {}
+    selection = resolve_cpv_selection(
+        split_cpv_values(categories),
+        split_cpv_values(codes),
+        explicit=True,
+    )
+    return {
+        "CPV categories": ", ".join(selection.categories) or "None",
+        "CPV codes": ", ".join(selection.codes[:12]),
+    }
+
+
+@router.get("")
+async def list_private_purchases(
+    record_type: RecordTypeFilter = Query(default="all"),
+    bundesland: str | None = Query(default=None, max_length=64),
+    status_filter: Literal["new", "reviewed", "contacted", "promoted", "archived"] | None = Query(
+        default=None,
+        alias="status",
+    ),
+    search: str | None = Query(default=None, max_length=200),
+    cpv_categories: list[str] | None = Query(default=None),
+    cpv_codes: list[str] | None = Query(default=None),
+    select_all: bool | None = Query(default=None),
+    sort_by: Literal[
+        "discovered_at",
+        "deadline_date",
+        "company_name",
+        "estimated_volume_net",
+        "bundesland",
+    ] = Query(default="discovered_at"),
+    sort_dir: Literal["asc", "desc"] = Query(default="desc"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    principal: Principal = Depends(require_roles(*READ_ROLES)),
+    service: PrivateProcurementService = Depends(get_private_purchases_service),
+) -> dict[str, Any]:
+    try:
+        result = await service.list_opportunities(
+            record_type=record_type,
+            bundesland=bundesland,
+            status=status_filter,
+            search=search,
+            cpv_categories=cpv_categories,
+            cpv_codes=cpv_codes,
+            select_all=select_all,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+            limit=limit,
+            offset=offset,
+        )
+    except ValueError as exc:
+        raise _value_error(exc) from exc
+    return {
+        **result,
+        "filters": {
+            "record_type": record_type,
+            "bundesland": bundesland,
+            "status": status_filter,
+            "search": search,
+            **_cpv_labels(cpv_categories, cpv_codes, select_all),
+        },
+    }
+
+
+@router.get("/export")
+async def export_private_purchases(
+    format_name: Literal["xlsx", "pdf"] = Query(alias="format"),
+    record_type: RecordTypeFilter = Query(default="all"),
+    bundesland: str | None = Query(default=None, max_length=64),
+    status_filter: Literal["new", "reviewed", "contacted", "promoted", "archived"] | None = Query(
+        default=None,
+        alias="status",
+    ),
+    search: str | None = Query(default=None, max_length=200),
+    cpv_categories: list[str] | None = Query(default=None),
+    cpv_codes: list[str] | None = Query(default=None),
+    select_all: bool | None = Query(default=None),
+    service: PrivateProcurementService = Depends(get_private_purchases_service),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(*READ_ROLES)),
+) -> Response:
+    filters = service.build_filter(
+        record_type=record_type,
+        bundesland=bundesland,
+        status=status_filter,
+        search=search,
+        cpv_categories=cpv_categories,
+        cpv_codes=cpv_codes,
+        select_all=select_all,
+    )
+    rows = await service.all(filters)
+    dataset = build_private_dataset(
+        rows,
+        filter_labels={
+            key: str(value)
+            for key, value in {
+                "Type": record_type,
+                "Bundesland": bundesland,
+                "Status": status_filter,
+                "Search": search,
+                **_cpv_labels(cpv_categories, cpv_codes, select_all),
+            }.items()
+            if value not in (None, "")
+        },
+    )
+    response = await export_response(dataset, format_name)
+    await audit.append(
+        event_type=AuditEventType.SYSTEM_EXPORT_GENERATED,
+        actor=principal.sub,
+        entity_type="private_opportunity",
+        entity_id="private-purchases",
+        payload={
+            "format": format_name,
+            "scope": "private_purchases",
+            "records": len(rows),
+            "filters": dict(dataset.filters),
+        },
+    )
+    return response
+
+
+@router.post("/discover")
+async def discover_private_purchases(
+    payload: PrivateDiscoveryPayload | None = None,
+    principal: Principal = Depends(require_roles(*WRITE_ROLES)),
+    service: PrivateProcurementService = Depends(get_private_purchases_service),
+) -> dict[str, Any]:
+    body = payload or PrivateDiscoveryPayload()
+    try:
+        return await service.discover(
+            cpv_categories=body.cpv_categories,
+            cpv_codes=body.cpv_codes,
+            select_all=body.select_all,
+            record_type=body.record_type,
+            bundesland=body.bundesland,
+            keyword=body.keyword,
+            max_results=body.max_results,
+            actor=principal.sub,
+        )
+    except ValueError as exc:
+        raise _value_error(exc) from exc
+
+
+@router.get("/{opportunity_id}")
+async def get_private_purchase(
+    opportunity_id: UUID,
+    principal: Principal = Depends(require_roles(*READ_ROLES)),
+    service: PrivateProcurementService = Depends(get_private_purchases_service),
+) -> dict[str, Any]:
+    row = await service.get(opportunity_id)
+    if row is None:
+        raise _not_found()
+    return private_opportunity_payload(row)
+
+
+@router.patch("/{opportunity_id}")
+async def update_private_purchase_status(
+    opportunity_id: UUID,
+    payload: PrivateStatusPayload,
+    principal: Principal = Depends(require_roles(*WRITE_ROLES)),
+    service: PrivateProcurementService = Depends(get_private_purchases_service),
+) -> dict[str, Any]:
+    try:
+        return await service.change_status(opportunity_id, payload.status, actor=principal.sub)
+    except LookupError as exc:
+        raise _not_found() from exc
+    except ValueError as exc:
+        raise _value_error(exc) from exc
+
+
+@router.post("/{opportunity_id}/promote-customer")
+async def promote_private_customer(
+    opportunity_id: UUID,
+    principal: Principal = Depends(require_roles(*WRITE_ROLES)),
+    service: PrivateProcurementService = Depends(get_private_purchases_service),
+) -> dict[str, Any]:
+    try:
+        return await service.promote_customer(opportunity_id, actor=principal.sub)
+    except LookupError as exc:
+        raise _not_found() from exc
+    except ValueError as exc:
+        raise _value_error(exc) from exc
+
+
+@router.post("/{opportunity_id}/promote-supplier")
+async def promote_private_supplier(
+    opportunity_id: UUID,
+    principal: Principal = Depends(require_roles(*WRITE_ROLES)),
+    service: PrivateProcurementService = Depends(get_private_purchases_service),
+) -> dict[str, Any]:
+    try:
+        return await service.promote_supplier(opportunity_id, actor=principal.sub)
+    except LookupError as exc:
+        raise _not_found() from exc
+    except ValueError as exc:
+        raise _value_error(exc) from exc
+
+
+@router.post("/{opportunity_id}/draft-outreach")
+async def generate_private_outreach(
+    opportunity_id: UUID,
+    payload: PrivateOutreachGeneratePayload | None = None,
+    principal: Principal = Depends(require_roles(*WRITE_ROLES)),
+    service: PrivateProcurementService = Depends(get_private_purchases_service),
+    email_service: EmailAccountService = Depends(get_email_account_service),
+) -> dict[str, Any]:
+    body = payload or PrivateOutreachGeneratePayload()
+    try:
+        draft = await service.draft_outreach(
+            opportunity_id,
+            language=body.language,
+            actor=principal.sub,
+        )
+    except LookupError as exc:
+        raise _not_found() from exc
+    except ValueError as exc:
+        raise _value_error(exc) from exc
+    zoho_saved = False
+    zoho_error: str | None = None
+    if body.save_to_zoho:
+        try:
+            await email_service.save_draft_to_zoho(
+                to_emails=(draft["recipient_email"],) if draft["recipient_email"] else (),
+                subject=draft["subject"],
+                body_text=draft["body"],
+                actor=principal.sub,
+            )
+            zoho_saved = True
+        except (EmailAccountServiceError, ValueError) as exc:
+            zoho_error = str(exc)
+    return {**draft, "zoho_saved": zoho_saved, "zoho_error": zoho_error}
+
+
+@router.put("/{opportunity_id}/draft-outreach")
+async def save_private_outreach(
+    opportunity_id: UUID,
+    payload: PrivateOutreachSavePayload,
+    principal: Principal = Depends(require_roles(*WRITE_ROLES)),
+    service: PrivateProcurementService = Depends(get_private_purchases_service),
+    email_service: EmailAccountService = Depends(get_email_account_service),
+) -> dict[str, Any]:
+    try:
+        draft = await service.save_draft(
+            opportunity_id,
+            {
+                "recipient_email": str(payload.recipient_email) if payload.recipient_email else "",
+                "subject": payload.subject,
+                "body": payload.body,
+                "language": payload.language,
+            },
+            actor=principal.sub,
+            status=payload.status,
+        )
+    except LookupError as exc:
+        raise _not_found() from exc
+    except ValueError as exc:
+        raise _value_error(exc) from exc
+    zoho_saved = False
+    zoho_error: str | None = None
+    if payload.save_to_zoho:
+        try:
+            await email_service.save_draft_to_zoho(
+                to_emails=(draft["recipient_email"],) if draft.get("recipient_email") else (),
+                subject=draft["subject"],
+                body_text=draft["body"],
+                actor=principal.sub,
+            )
+            zoho_saved = True
+        except (EmailAccountServiceError, ValueError) as exc:
+            zoho_error = str(exc)
+    return {**draft, "zoho_saved": zoho_saved, "zoho_error": zoho_error}

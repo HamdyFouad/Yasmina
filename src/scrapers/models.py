@@ -16,6 +16,15 @@ from src.models.enums import (
     TenderStatus,
 )
 from src.models.schemas import Tender
+from src.services.cpv_registry import (
+    CPV_CATEGORIES,
+    CpvSelection,
+    cpv_base,
+    default_cpv_selection,
+    filter_cpv,
+    is_known_cpv,
+    normalize_cpv,
+)
 
 __all__ = [
     "HYGIENE_CPV_CODES",
@@ -34,97 +43,18 @@ __all__ = [
     "parse_portal_datetime",
 ]
 
-HYGIENE_CPV_CODES: tuple[str, ...] = (
-    "33760000-5",  # Toilettenpapier, Taschentücher, Handtücher, Servietten
-    "33770000-8",  # Hygienepapier / Einwegpapierprodukte
-    "39810000-3",  # Duftstoffe, Wachse, Polituren
-    "39820000-6",  # Tenside / Oberflächenreiniger
-    "39830000-9",  # Reinigungsmittel
-    "19520000-7",  # Kunststofferzeugnisse / Verpackungen
-    "19640000-2",  # Müllsäcke und Abfallbeutel
-    "18424300-0",  # Einweghandschuhe
-    "33141420-0",  # Chirurgische Handschuhe
-    "39224300-7",  # Besen, Bürsten, Haushaltsreinigungsartikel
-    "39525800-6",  # Reinigungstücher
+# Backwards-compatible names: the approved families now come from the central
+# registry and include every configured product category, not only cleaning.
+HYGIENE_CPV_CODES: tuple[str, ...] = tuple(
+    dict.fromkeys(code.code for category in CPV_CATEGORIES for code in category.codes)
+)
+HYGIENE_CPV_PREFIXES: tuple[str, ...] = tuple(
+    dict.fromkeys(prefix for category in CPV_CATEGORIES for prefix in category.matching_prefixes)
+)
+HYGIENE_KEYWORDS: tuple[str, ...] = tuple(
+    dict.fromkeys(keyword for category in CPV_CATEGORIES for keyword in category.keywords)
 )
 
-# Prefix matching keeps future sub-codes in the same product families covered.
-HYGIENE_CPV_PREFIXES: tuple[str, ...] = (
-    "3376",  # toilet paper, handkerchiefs, hand towels, serviettes
-    "3377",  # sanitary paper
-    "3981",  # odoriferous preparations and waxes
-    "3982",  # organic surface-active agents
-    "3983",  # cleaning products
-    "1952",  # plastic products / packaging
-    "1964",  # polythene waste and refuse sacks/bags
-    "184243",  # disposable gloves
-    "331414",  # surgical gloves
-    "392243",  # household cleaning brushes, buckets, bins
-    "395258",  # cleaning cloths
-)
-
-HYGIENE_KEYWORDS: tuple[str, ...] = (
-    "reinigungsmittel",
-    "reinigungs-",
-    "hygienematerial",
-    "hygienepapier",
-    "hygieneartikel",
-    "hygienespender",
-    "hygiene papier",
-    "toilettenpapier",
-    "papierhandtuch",
-    "handtuch",
-    "wischtuch",
-    "putztuch",
-    "reinigungstuch",
-    "reinigungstücher",
-    "microfaser",
-    "mopp",
-    "papierserviette",
-    "serviette",
-    "taschentuch",
-    "putzmittel",
-    "waschmittel",
-    "spülmittel",
-    "geschirrspül",
-    "bodenreiniger",
-    "sanitärreiniger",
-    "desinfektionsmittel",
-    "flächendesinfektion",
-    "handdesinfektion",
-    "seifenspender",
-    "schaumseife",
-    "flüssigseife",
-    "handseife",
-    "müllsack",
-    "müllsäcke",
-    "müllsäcken",
-    "müllbeutel",
-    "abfallsack",
-    "abfallsäcke",
-    "abfallbeutel",
-    "abfallbehälter",
-    "müllbehälter",
-    "einweghandschuh",
-    "nitrilhandschuh",
-    "latexhandschuh",
-    "arbeitshandschuh",
-    "schutzhandschuh",
-    "handschuh",
-    "besen",
-    "bürste",
-    "eimer",
-    "cleaning product",
-    "cleaning cloth",
-    "cleaning agent",
-    "hygiene paper",
-    "refuse sack",
-    "waste bag",
-    "disposable glove",
-)
-
-_HYGIENE_BASES = frozenset(code.split("-", 1)[0] for code in HYGIENE_CPV_CODES)
-_HYGIENE_PREFIXES = tuple(prefix for prefix in HYGIENE_CPV_PREFIXES if prefix.isdigit())
 _CPV_RE = re.compile(r"(?<!\d)(\d{8})(?:-(\d))?(?!\d)")
 _BERLIN = ZoneInfo("Europe/Berlin")
 _MONTHS = {
@@ -196,59 +126,46 @@ _EN_RE = re.compile(
 )
 
 
-def normalize_cpv(value: str) -> str | None:
-    """Return the canonical ``########-C`` form when present in ``value``."""
+def is_hygiene_cpv(value: str, selection: CpvSelection | None = None) -> bool:
+    """Match a CPV against the active product-family selection."""
 
-    match = _CPV_RE.search(value)
-    if match is None:
-        return None
-    base, check = match.groups()
-    return f"{base}-{check}" if check else base
+    if selection is not None:
+        return selection.allows(value)
+    return is_known_cpv(value)
 
 
-def cpv_base(value: str) -> str | None:
-    normalized = normalize_cpv(value)
-    return normalized.split("-", 1)[0] if normalized else None
+def filter_hygiene_cpv(
+    values: list[str] | tuple[str, ...],
+    selection: CpvSelection | None = None,
+) -> tuple[str, ...]:
+    """Normalize, deduplicate and retain only CPVs in the active selection."""
+
+    return filter_cpv(values, selection or default_cpv_selection())
 
 
-def is_hygiene_cpv(value: str) -> bool:
-    """Match a CPV against the approved hygiene/cleaning product families."""
-
-    base = cpv_base(value)
-    if base is None:
-        return False
-    return base in _HYGIENE_BASES or any(base.startswith(prefix) for prefix in _HYGIENE_PREFIXES)
-
-
-def filter_hygiene_cpv(values: list[str] | tuple[str, ...]) -> tuple[str, ...]:
-    """Normalize, deduplicate and retain only approved hygiene/cleaning CPVs."""
-
-    result: list[str] = []
-    for value in values:
-        normalized = normalize_cpv(value)
-        if normalized is not None and is_hygiene_cpv(normalized) and normalized not in result:
-            result.append(normalized)
-    return tuple(result)
-
-
-def match_target_keywords(*values: str | None) -> tuple[str, ...]:
+def match_target_keywords(
+    *values: str | None,
+    selection: CpvSelection | None = None,
+) -> tuple[str, ...]:
     """Return the product keywords found in a title/description.
 
     Many German national and municipal notices omit CPV codes entirely. The
     keyword fallback keeps those notices from being silently discarded.
     """
 
-    text = " ".join(value for value in values if value).casefold()
-    return tuple(keyword for keyword in HYGIENE_KEYWORDS if keyword in text)
+    return (selection or default_cpv_selection()).matches_text(*values)
 
 
 def matches_target(
     cpv_codes: list[str] | tuple[str, ...],
     *values: str | None,
+    selection: CpvSelection | None = None,
 ) -> bool:
     """True when a notice matches by CPV family or by product keywords."""
 
-    return bool(filter_hygiene_cpv(cpv_codes)) or bool(match_target_keywords(*values))
+    return bool(filter_hygiene_cpv(cpv_codes, selection)) or bool(
+        match_target_keywords(*values, selection=selection)
+    )
 
 
 def extract_cpv_codes(text: str) -> tuple[str, ...]:
@@ -431,14 +348,15 @@ class DiscoveredTender:
     bid_opening_at: datetime | None = None
     contract_start_at: datetime | None = None
     contract_end_at: datetime | None = None
+    cpv_selection: CpvSelection | None = None
 
     def __post_init__(self) -> None:
         if self.submission_deadline.tzinfo is None:
             raise ValueError("submission_deadline must be timezone-aware")
-        matched = filter_hygiene_cpv(self.cpv_codes)
-        keywords = match_target_keywords(self.title, self.description)
+        matched = filter_hygiene_cpv(self.cpv_codes, self.cpv_selection)
+        keywords = match_target_keywords(self.title, self.description, selection=self.cpv_selection)
         if not matched and not keywords:
-            raise ValueError("discovered tender matches neither a hygiene/cleaning CPV nor a product keyword")
+            raise ValueError("discovered tender matches neither the selected CPV categories nor a keyword")
         if not self.title.strip():
             raise ValueError("discovered tender has no title")
         if not self.detail_url.startswith(("http://", "https://")):
@@ -448,7 +366,7 @@ class DiscoveredTender:
         """Map portal metadata onto the strict ``Tender`` schema."""
 
         now = datetime.now(UTC)
-        keywords = match_target_keywords(self.title, self.description)
+        keywords = match_target_keywords(self.title, self.description, selection=self.cpv_selection)
         published_at = self.published_at
         if published_at is None and self.publication_date is not None:
             published_at = datetime.combine(
@@ -478,7 +396,7 @@ class DiscoveredTender:
             source_format=TenderSourceFormat.PORTAL,
             source_reference=self.detail_url[:512],
             documents_url=self.documents_url[:1000] if self.documents_url else None,
-            cpv_codes=list(filter_hygiene_cpv(self.cpv_codes)),
+            cpv_codes=list(filter_hygiene_cpv(self.cpv_codes, self.cpv_selection)),
             publication_date=self.publication_date,
             published_at=published_at,
             questions_deadline_at=self.questions_deadline_at,

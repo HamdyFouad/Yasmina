@@ -23,12 +23,11 @@ from src.scrapers.domain_limits import DomainRateLimiter
 from src.scrapers.html_portal import HTMLPortalScraper, _cpvs, _ParsedCard, _procedure, _text
 from src.scrapers.models import (
     DiscoveredTender,
-    filter_hygiene_cpv,
-    match_target_keywords,
     parse_portal_date,
     parse_portal_datetime,
 )
 from src.scrapers.portal_config import PortalTarget
+from src.services.cpv_registry import selection_from_metadata
 
 __all__ = [
     "ENGINE_REGISTRY",
@@ -134,7 +133,7 @@ class CosinexEngineScraper(HTMLPortalScraper):
         return list(cards.values())
 
     def _needs_detail(self, card: _ParsedCard) -> bool:
-        return not card.cpv_codes and bool(match_target_keywords(card.title, card.text))
+        return not card.cpv_codes and bool(self.cpv_selection.matches_text(card.title, card.text))
 
     async def discover(
         self,
@@ -159,7 +158,7 @@ class CosinexEngineScraper(HTMLPortalScraper):
         since_date = since.date() if since is not None else None
         now = datetime.now().astimezone()
         for cpv in self.search_cpv_codes:
-            accepted = filter_hygiene_cpv((cpv,))
+            accepted = self.filter_cpv_codes((cpv,))
             if not accepted:
                 continue
             url = f"{endpoint}?{urlencode({'method': 'showTable', 'cpvCode': cpv})}"
@@ -335,7 +334,7 @@ class NetServerScraper(HTMLPortalScraper):
     def _needs_detail(self, card: _ParsedCard) -> bool:
         """Only enrich likely product matches; the listing has no CPV codes."""
 
-        return not card.cpv_codes and bool(match_target_keywords(card.title, card.text))
+        return not card.cpv_codes and bool(self.cpv_selection.matches_text(card.title, card.text))
 
     @staticmethod
     def _search_url(url: str, term: str) -> str:
@@ -688,6 +687,7 @@ def build_engine_scraper(
     """Instantiate the configured engine with a portal-specific class identity."""
 
     engine_cls = engine_class_for(target.engine)
+    selection = selection_from_metadata(target.metadata)
     portal_cls = type(
         f"{target.id.title().replace('-', '')}Scraper",
         (engine_cls,),
@@ -695,12 +695,8 @@ def build_engine_scraper(
             "portal_name": target.portal_name,
             "portal_code": target.portal_code,
             "start_url": target.start_url,
-            "search_terms": tuple(
-                str(term).strip() for term in target.metadata.get("search_terms", ()) if str(term).strip()
-            ),
-            "search_cpv_codes": tuple(
-                str(code).strip() for code in target.metadata.get("search_cpv_codes", ()) if str(code).strip()
-            ),
+            "search_terms": selection.search_terms,
+            "search_cpv_codes": selection.codes,
         },
     )
     return cast(
@@ -710,6 +706,7 @@ def build_engine_scraper(
             storage,
             request_delay_seconds=target.request_delay_seconds,
             rate_limiter=rate_limiter,
+            cpv_selection=selection,
             **scraper_kwargs,
         ),
     )

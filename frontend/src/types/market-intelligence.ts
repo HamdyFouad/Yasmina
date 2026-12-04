@@ -140,6 +140,9 @@ export interface MarketFilters {
   bundesland?: string
   size_tier?: WinnerSizeTier
   search?: string
+  cpv_categories?: string
+  cpv_codes?: string
+  select_all?: boolean
 }
 
 export interface OutreachDraft {
@@ -171,6 +174,7 @@ export interface AwardSyncYear {
   skipped?: number | null
   skipped_missing_winner?: number | null
   skipped_missing_id?: number | null
+  broadened_cpv?: { from: string; to: string }[]
 }
 
 export interface AwardSyncResult {

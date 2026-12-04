@@ -25,11 +25,11 @@ export interface AwardQuery extends MarketFilters {
   offset?: number
 }
 
-function params(query: object): Record<string, string | number> {
-  const result: Record<string, string | number> = {}
+function params(query: object): Record<string, string | number | boolean> {
+  const result: Record<string, string | number | boolean> = {}
   for (const [key, value] of Object.entries(query)) {
     if (value !== undefined && value !== null && value !== '') {
-      result[key] = value as string | number
+      result[key] = value as string | number | boolean
     }
   }
   return result
@@ -61,7 +61,13 @@ export async function fetchMarketAnalytics(filters: MarketFilters): Promise<Mark
   return response.data
 }
 
-export async function syncAwards(input: { year?: number; keyword?: string }): Promise<AwardSyncResult> {
+export async function syncAwards(input: {
+  year?: number
+  keyword?: string
+  cpv_categories?: string[]
+  cpv_codes?: string[]
+  select_all?: boolean
+}): Promise<AwardSyncResult> {
   const response = await api.post<AwardSyncResult>('/market-intelligence/sync', input, {
     timeout: LONG_RUNNING_REQUEST_TIMEOUT_MS,
   })

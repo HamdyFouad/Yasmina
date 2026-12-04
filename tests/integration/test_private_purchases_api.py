@@ -1,0 +1,343 @@
+"""API tests for the Private Purchases module."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+
+from src.api.deps import (
+    get_audit_service,
+    get_email_account_service,
+    get_private_purchases_service,
+)
+from src.api.security import Role, create_access_token
+from src.config import Settings
+from src.main import create_app
+from src.models.enums import PrivateCompanyType, PrivateOpportunityStatus, PrivateRecordType
+
+SETTINGS = Settings(
+    _env_file=None,
+    database_url=None,
+    app_env="test",
+    jwt_secret_key="private-purchases-jwt-secret-32-bytes",
+    api_admin_password="test-admin-password",
+    company_name="OneEuro",
+    company_city="Wolfsburg",
+    company_street="Wohlbergstr. 21",
+    company_postal_code="38440",
+    company_email="sales@oneeuro.net",
+    company_phone="+49 177 1815223",
+)
+ADMIN = {"Authorization": f"Bearer {create_access_token(SETTINGS, 'admin', [Role.ADMIN])}"}
+SALES = {"Authorization": f"Bearer {create_access_token(SETTINGS, 'sales', [Role.SALES])}"}
+VIEWER = {"Authorization": f"Bearer {create_access_token(SETTINGS, 'viewer', [Role.VIEWER])}"}
+
+
+def opportunity_row() -> SimpleNamespace:
+    now = datetime(2026, 3, 1, 9, 0, tzinfo=UTC)
+    return SimpleNamespace(
+        id=uuid4(),
+        record_type=PrivateRecordType.PRIVATE_RFP,
+        source_domain="example-buyer.de",
+        source_url="https://example-buyer.de/einkauf/hygiene",
+        source_label="example-buyer.de",
+        company_name="Klinik Beispiel GmbH",
+        company_type=PrivateCompanyType.HOSPITALITY_HEALTHCARE,
+        title="Hygieneartikel für Klinik",
+        description="Ausschreibung für Hygieneartikel",
+        street="Musterstraße 12",
+        postal_code="80331",
+        city="München",
+        bundesland="Bayern",
+        country="DE",
+        contact_email="einkauf@example-buyer.de",
+        contact_phone="+49 89 123456",
+        website="https://example-buyer.de",
+        portal_registration_url="https://example-buyer.de/lieferantenportal",
+        cpv_categories=["waste_bags"],
+        cpv_codes=["19640000"],
+        matched_keywords=["müllsäcke"],
+        deadline_date=None,
+        estimated_volume_net=None,
+        currency="EUR",
+        status=PrivateOpportunityStatus.NEW,
+        linked_supplier_id=None,
+        linked_customer_id=None,
+        outreach_draft_json=None,
+        raw_metadata={"query": "test"},
+        discovered_at=now,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+class FakeService:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, Any]] = []
+        self.row = opportunity_row()
+
+    async def list_opportunities(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("list", kwargs))
+        from src.services.private_procurement import private_opportunity_payload
+
+        return {
+            "opportunities": [private_opportunity_payload(self.row)],
+            "count": 1,
+            "limit": kwargs["limit"],
+            "offset": kwargs["offset"],
+            "stats": {
+                "total": 1,
+                "private_rfp": 1,
+                "corporate_buyer_portal": 0,
+                "private_supplier": 0,
+                "buyer_portals": 1,
+                "top_bundeslaender": [{"bundesland": "Bayern", "count": 1}],
+            },
+        }
+
+    def build_filter(self, **kwargs: Any) -> SimpleNamespace:
+        self.calls.append(("filter", kwargs))
+        return SimpleNamespace(**kwargs)
+
+    async def all(self, filters: Any) -> list[SimpleNamespace]:
+        self.calls.append(("all", filters))
+        return [self.row]
+
+    async def discover(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("discover", kwargs))
+        return {
+            "queries": ["query"],
+            "results": 2,
+            "stored": 1,
+            "inserted": 1,
+            "updated": 0,
+            "skipped": 1,
+            "errors": [],
+        }
+
+    async def get(self, opportunity_id: Any) -> SimpleNamespace | None:
+        self.calls.append(("get", opportunity_id))
+        return self.row if opportunity_id == self.row.id else None
+
+    async def promote_customer(self, opportunity_id: Any, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("promote_customer", (opportunity_id, kwargs)))
+        return {
+            "customer": {
+                "id": str(uuid4()),
+                "name": self.row.company_name,
+                "city": self.row.city,
+            },
+            "created": True,
+        }
+
+    async def promote_supplier(self, opportunity_id: Any, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("promote_supplier", (opportunity_id, kwargs)))
+        return {
+            "supplier": {
+                "id": str(uuid4()),
+                "name": self.row.company_name,
+                "relationship_type": "supplier",
+            },
+            "created": True,
+        }
+
+    async def draft_outreach(self, opportunity_id: Any, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("draft", (opportunity_id, kwargs)))
+        return {
+            "recipient_email": self.row.contact_email,
+            "recipient_name": self.row.company_name,
+            "subject": "Angebot / Supply offer",
+            "body": "Sehr geehrte Damen und Herren",
+            "language": kwargs["language"],
+            "status": "draft",
+        }
+
+    async def save_draft(self, opportunity_id: Any, draft: Any, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("save_draft", (opportunity_id, draft, kwargs)))
+        return {**draft, "status": kwargs["status"]}
+
+    async def change_status(self, opportunity_id: Any, status: str, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("status", (opportunity_id, status, kwargs)))
+        self.row.status = PrivateOpportunityStatus(status)
+        from src.services.private_procurement import private_opportunity_payload
+
+        return private_opportunity_payload(self.row)
+
+
+class FakeEmail:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    async def save_draft_to_zoho(self, **kwargs: Any) -> None:
+        self.calls.append(kwargs)
+
+
+class FakeAudit:
+    def __init__(self) -> None:
+        self.entries: list[dict[str, Any]] = []
+
+    async def append(self, **kwargs: Any) -> None:
+        self.entries.append(kwargs)
+
+
+def make_client() -> tuple[TestClient, FakeService, FakeEmail, FakeAudit]:
+    app = create_app(SETTINGS, run_startup_checks=False)
+    service = FakeService()
+    email = FakeEmail()
+    audit = FakeAudit()
+    app.dependency_overrides[get_private_purchases_service] = lambda: service
+    app.dependency_overrides[get_email_account_service] = lambda: email
+    app.dependency_overrides[get_audit_service] = lambda: audit
+    return TestClient(app), service, email, audit
+
+
+def test_private_purchases_list_filters_and_roles() -> None:
+    client, service, _, _ = make_client()
+    with client:
+        response = client.get(
+            "/api/v1/private-purchases",
+            params={
+                "record_type": "buyer",
+                "bundesland": "Bayern",
+                "status": "new",
+                "search": "hygiene",
+                "cpv_categories": "waste_bags",
+                "select_all": "false",
+                "limit": 5,
+                "offset": 10,
+                "sort_by": "deadline_date",
+            },
+            headers=SALES,
+        )
+        viewer = client.get("/api/v1/private-purchases", headers=VIEWER)
+        anonymous = client.get("/api/v1/private-purchases")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["count"] == 1
+    assert body["opportunities"][0]["record_type"] == "private_rfp"
+    assert body["stats"]["top_bundeslaender"][0]["bundesland"] == "Bayern"
+    assert body["filters"]["record_type"] == "buyer"
+    assert body["filters"]["CPV categories"] == "waste_bags"
+    list_call = next(call for call in service.calls if call[0] == "list")
+    assert list_call[1]["record_type"] == "buyer"
+    assert list_call[1]["bundesland"] == "Bayern"
+    assert list_call[1]["limit"] == 5
+    assert list_call[1]["offset"] == 10
+    assert list_call[1]["cpv_categories"] == ["waste_bags"]
+    assert viewer.status_code == 200
+    assert anonymous.status_code == 401
+
+
+def test_private_purchases_detail_and_discovery() -> None:
+    client, service, _, _ = make_client()
+    row = service.row
+    with client:
+        detail = client.get(f"/api/v1/private-purchases/{row.id}", headers=ADMIN)
+        missing = client.get(f"/api/v1/private-purchases/{uuid4()}", headers=ADMIN)
+        discovery = client.post(
+            "/api/v1/private-purchases/discover",
+            json={
+                "select_all": False,
+                "cpv_categories": ["waste_bags"],
+                "cpv_codes": ["19640000"],
+                "record_type": "private_supplier",
+                "bundesland": "Bayern",
+                "keyword": "Stretchfolie",
+                "max_results": 5,
+            },
+            headers=ADMIN,
+        )
+
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["company_name"] == "Klinik Beispiel GmbH"
+    assert detail.json()["cpv_codes"] == ["19640000"]
+    assert missing.status_code == 404
+    assert discovery.status_code == 200, discovery.text
+    assert discovery.json()["inserted"] == 1
+    call = next(call for call in service.calls if call[0] == "discover")
+    assert call[1]["record_type"] == "private_supplier"
+    assert call[1]["keyword"] == "Stretchfolie"
+    assert call[1]["max_results"] == 5
+    assert call[1]["actor"] == "admin"
+
+
+def test_private_purchases_promote_and_draft_outreach() -> None:
+    client, service, email, _ = make_client()
+    row = service.row
+    with client:
+        customer = client.post(
+            f"/api/v1/private-purchases/{row.id}/promote-customer",
+            headers=ADMIN,
+        )
+        supplier = client.post(
+            f"/api/v1/private-purchases/{row.id}/promote-supplier",
+            headers=ADMIN,
+        )
+        draft = client.post(
+            f"/api/v1/private-purchases/{row.id}/draft-outreach",
+            json={"language": "de_en", "save_to_zoho": True},
+            headers=SALES,
+        )
+        saved = client.put(
+            f"/api/v1/private-purchases/{row.id}/draft-outreach",
+            json={
+                "recipient_email": "einkauf@example-buyer.de",
+                "subject": "Angebot",
+                "body": "Sehr geehrte Damen und Herren",
+                "language": "de",
+                "status": "pending_review",
+                "save_to_zoho": True,
+            },
+            headers=SALES,
+        )
+        status_response = client.patch(
+            f"/api/v1/private-purchases/{row.id}",
+            json={"status": "contacted"},
+            headers=ADMIN,
+        )
+
+    assert customer.status_code == 200, customer.text
+    assert customer.json()["created"] is True
+    assert supplier.status_code == 200, supplier.text
+    assert supplier.json()["supplier"]["relationship_type"] == "supplier"
+    assert draft.status_code == 200, draft.text
+    assert draft.json()["zoho_saved"] is True
+    assert draft.json()["language"] == "de_en"
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["status"] == "pending_review"
+    assert len(email.calls) == 2
+    assert status_response.status_code == 200, status_response.text
+    assert status_response.json()["status"] == "contacted"
+
+
+def test_private_purchases_export_xlsx_pdf_and_audit() -> None:
+    client, _, _, audit = make_client()
+    with client:
+        xlsx = client.get(
+            "/api/v1/private-purchases/export",
+            params={"format": "xlsx", "record_type": "buyer", "cpv_categories": "waste_bags"},
+            headers=ADMIN,
+        )
+        pdf = client.get(
+            "/api/v1/private-purchases/export",
+            params={"format": "pdf"},
+            headers=ADMIN,
+        )
+
+    assert xlsx.status_code == 200, xlsx.text
+    assert xlsx.headers["content-type"].startswith(
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    assert "private-purchases" in xlsx.headers["content-disposition"]
+    assert pdf.status_code == 200, pdf.text
+    assert pdf.headers["content-type"] == "application/pdf"
+    assert [entry["event_type"].value for entry in audit.entries] == [
+        "SYSTEM_EXPORT_GENERATED",
+        "SYSTEM_EXPORT_GENERATED",
+    ]
+    assert audit.entries[0]["payload"]["scope"] == "private_purchases"

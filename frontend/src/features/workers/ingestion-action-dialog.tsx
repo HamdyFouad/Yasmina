@@ -48,6 +48,7 @@ export function IngestionActionDialog({
         queryClient.invalidateQueries({ queryKey: ['ops', 'ingestion'] }),
         queryClient.invalidateQueries({ queryKey: ['ops', 'worker-runs'] }),
         queryClient.invalidateQueries({ queryKey: ['ops', 'summary'] }),
+        queryClient.invalidateQueries({ queryKey: ['ops', 'notifications'] }),
       ])
     },
   })

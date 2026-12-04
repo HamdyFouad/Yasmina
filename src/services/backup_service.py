@@ -24,6 +24,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from src.config import Settings
 from src.integrations.minio_client import MinioObjectStorage, ObjectStorageError, StoredObject
+from src.services.subprocess_utils import windows_no_window_kwargs
 
 __all__ = [
     "BackupError",
@@ -135,6 +136,7 @@ async def _run_pg_dump(command: list[str], *, timeout: int) -> bytes:
             *command,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            **windows_no_window_kwargs(),
         )
     except FileNotFoundError as exc:
         raise BackupError(

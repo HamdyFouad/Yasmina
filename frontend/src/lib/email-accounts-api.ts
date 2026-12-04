@@ -39,6 +39,13 @@ export async function reparseEmailMessage(messageId: string): Promise<EmailRepar
   return response.data
 }
 
+export async function markEmailRead(messageId: string): Promise<{ id: string; is_unread: boolean }> {
+  const response = await api.post<{ id: string; is_unread: boolean }>(
+    `/email-accounts/messages/${messageId}/read`,
+  )
+  return response.data
+}
+
 export async function sendEmail(
   accountId: string,
   input: EmailSendInput,

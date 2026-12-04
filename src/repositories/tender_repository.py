@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import exists, false, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -165,6 +166,18 @@ def orm_to_tender(orm: TenderORM) -> Tender:
     )
 
 
+def _cpv_condition(prefixes: Sequence[str]) -> Any:
+    """Match a stored JSONB CPV array by exact eight-digit base or family prefix."""
+
+    cleaned = [prefix for prefix in prefixes if prefix]
+    if not cleaned:
+        return false()
+    element = func.jsonb_array_elements_text(TenderORM.cpv_codes).table_valued("value").alias("cpv_filter")
+    digits = func.regexp_replace(element.c.value, "[^0-9]", "", "g")
+    matches = or_(*(digits.like(f"{prefix}%") for prefix in cleaned))
+    return exists(select(1).select_from(element).where(matches).correlate(TenderORM))
+
+
 class TenderRepository:
     """Persistence boundary for tender headers and their positions."""
 
@@ -223,6 +236,7 @@ class TenderRepository:
         min_score: int | None = None,
         max_score: int | None = None,
         hide_hard_blockers: bool = False,
+        cpv_prefixes: Sequence[str] | None = None,
         sort_by: str | None = None,
         limit: int = 50,
         offset: int = 0,
@@ -268,6 +282,8 @@ class TenderRepository:
             statement = statement.where(
                 func.coalesce(func.jsonb_array_length(TenderQualification.hard_blockers), 0) == 0
             )
+        if cpv_prefixes is not None:
+            statement = statement.where(_cpv_condition(cpv_prefixes))
         if sort_by == "fit_score_desc":
             statement = statement.order_by(
                 TenderQualification.fit_score.desc().nullslast(),
@@ -289,6 +305,7 @@ class TenderRepository:
         min_score: int | None = None,
         max_score: int | None = None,
         hide_hard_blockers: bool = False,
+        cpv_prefixes: Sequence[str] | None = None,
     ) -> int:
         statement = select(func.count()).select_from(TenderORM).outerjoin(TenderQualification)
         if owner is not None:
@@ -321,6 +338,8 @@ class TenderRepository:
             statement = statement.where(
                 func.coalesce(func.jsonb_array_length(TenderQualification.hard_blockers), 0) == 0
             )
+        if cpv_prefixes is not None:
+            statement = statement.where(_cpv_condition(cpv_prefixes))
         return int((await self.session.execute(statement)).scalar_one())
 
     async def get_by_number(self, tender_number: str) -> StoredTender | None:

@@ -44,7 +44,20 @@ from src.scrapers.ingestion import IngestionPipeline, PortalIngestionBridge, Por
 from src.scrapers.oeffentlichevergabe import OeffentlicheVergabeScraper
 from src.scrapers.portal_config import PortalTarget, load_portal_targets
 from src.scrapers.probe import format_probe_report, probe_portal
+from src.scrapers.source_registry import (
+    SourceEntry,
+    SourcePlan,
+    load_source_registry,
+    merge_source_targets,
+    source_run_report,
+)
 from src.services.audit_service import AuditService
+from src.services.cpv_registry import (
+    CPV_CATEGORY_BY_SLUG,
+    CpvSelection,
+    resolve_cpv_selection,
+    selection_to_metadata,
+)
 from src.services.dunning import run_dunning_once
 from src.services.ingestion_processor import TenderIngestionProcessor
 from src.services.invoice_overdue import mark_overdue_once
@@ -59,6 +72,7 @@ from src.services.worker_lock import (
 )
 from src.workers.award_sync import run_award_sync_once
 from src.workers.email_sync import run_email_sync_once
+from src.workers.private_discovery import run_private_discovery_once
 
 __all__ = [
     "PORTALS",
@@ -98,6 +112,45 @@ class _PreparedPortal:
 
 def worker_identity() -> str:
     return f"{socket.gethostname()}:{os.getpid()}"
+
+
+def _cpv_selection(
+    settings: Settings,
+    categories: Sequence[str] | None = None,
+    codes: Sequence[str] | None = None,
+    select_all: bool | None = None,
+) -> CpvSelection:
+    """Resolve CLI/settings CPV selection; default is every registry family."""
+
+    effective_categories = (
+        list(categories)
+        if categories
+        else [part for part in settings.scraper_cpv_categories.split(",") if part]
+    )
+    effective_codes = (
+        list(codes) if codes else [part for part in settings.scraper_cpv_codes.split(",") if part]
+    )
+    explicit_selection = bool(effective_categories or effective_codes)
+    effective_select_all = (
+        select_all if select_all is not None else settings.scraper_cpv_select_all and not explicit_selection
+    )
+    selection = resolve_cpv_selection(
+        effective_categories,
+        effective_codes,
+        select_all=effective_select_all,
+        explicit=True,
+    )
+    if selection.is_empty:
+        raise ValueError("at least one CPV category or code must be selected")
+    return selection
+
+
+def _targets_with_selection(
+    targets: Sequence[PortalTarget],
+    selection: CpvSelection,
+) -> list[PortalTarget]:
+    metadata = selection_to_metadata(selection)
+    return [replace(target, metadata={**target.metadata, **metadata}) for target in targets]
 
 
 def request_shutdown(stop_event: asyncio.Event) -> None:
@@ -169,9 +222,17 @@ async def _run_with_shutdown(
         restore()
 
 
-def _locked_summary(portal: str) -> dict[str, Any]:
+def _source_metadata(target: PortalTarget) -> dict[str, Any]:
+    """Return the registry provenance of a target, when it came from a source."""
+
+    metadata = target.metadata
+    keys = ("source_index", "source_id", "source_status", "source_group")
+    return {key: metadata[key] for key in keys if metadata.get(key) is not None}
+
+
+def _locked_summary(target: PortalTarget) -> dict[str, Any]:
     return {
-        "portal": portal,
+        "portal": target.id,
         "pages_fetched": 0,
         "discovered": 0,
         "skipped_cpv": 0,
@@ -181,6 +242,7 @@ def _locked_summary(portal: str) -> dict[str, Any]:
         "results": [],
         "since": None,
         "locked": True,
+        **_source_metadata(target),
     }
 
 
@@ -257,6 +319,57 @@ def _targets_for(
     return [selected]
 
 
+def _resolve_source_targets(
+    portal: str,
+    targets: Sequence[PortalTarget] | None,
+    *,
+    settings: Settings,
+    sources: Sequence[SourceEntry] | None,
+    source_ids: Sequence[str] | None = None,
+    source_domains: Sequence[str] | None = None,
+    source_groups: Sequence[str] | None = None,
+    include_unverified: bool = False,
+) -> tuple[list[PortalTarget], SourcePlan | None]:
+    """Resolve ``portal`` against the catalogue plus the optional source registry.
+
+    Without a loaded registry the previous behaviour is preserved verbatim, so
+    tests and callers that pass explicit targets stay isolated from the 101
+    registered sources.  The CLI always loads the registry.
+    """
+
+    existing = (
+        list(targets) if targets is not None else _load_targets(settings, enabled_only=not include_unverified)
+    )
+    plan: SourcePlan | None = None
+    if sources is not None:
+        plan = merge_source_targets(
+            existing,
+            sources,
+            source_ids=source_ids or (),
+            source_domains=source_domains or (),
+            source_groups=source_groups or (),
+            include_unverified=include_unverified,
+        )
+        available = list(plan.targets)
+    elif source_ids or source_domains or source_groups:
+        raise ValueError("source filters require the source registry to be loaded")
+    else:
+        available = existing
+
+    if portal == "all":
+        return available, plan
+    selected = next((target for target in available if target.id == portal), None)
+    if selected is None:
+        known = sorted(target.id for target in available)
+        source_hint = (
+            ""
+            if plan is None
+            else "; matched source ids: " + str(sorted(source.id for source in plan.selected_sources))
+        )
+        raise ValueError(f"unknown portal {portal!r}; expected one of all, {known}{source_hint}")
+    return [selected], plan
+
+
 def build_engine_portal_scraper(
     target: PortalTarget,
     settings: Settings,
@@ -327,7 +440,7 @@ async def _record_locked(
             )
         except Exception:  # pragma: no cover - metrics must not stop the worker
             logger.exception("could not record locked scrape run portal=%s", target.id)
-    summary = _locked_summary(target.id)
+    summary = _locked_summary(target)
     if domain is not None:
         summary["domain"] = domain
         summary["domain_locked"] = True
@@ -354,6 +467,7 @@ def _error_summary(
         "results": [],
         "since": None,
         "error": str(error),
+        **_source_metadata(target),
     }
 
 
@@ -370,10 +484,17 @@ async def run_scrape_once(
     runs: WorkerRunRepository | None = None,
     locks: PortalLocker | None = None,
     max_pages: int | None = None,
+    cpv_selection: CpvSelection | None = None,
     scraper_factory: ScraperFactory | None = None,
     stop_event: asyncio.Event | None = None,
     worker_id: str | None = None,
     targets: Sequence[PortalTarget] | None = None,
+    sources: Sequence[SourceEntry] | None = None,
+    source_ids: Sequence[str] | None = None,
+    source_domains: Sequence[str] | None = None,
+    source_groups: Sequence[str] | None = None,
+    include_unverified: bool = False,
+    source_report_out: dict[str, Any] | None = None,
     domain_limiter: DomainRateLimiter | None = None,
     domain_locker: DomainLocker | None = None,
     concurrency: int | None = None,
@@ -389,7 +510,18 @@ async def run_scrape_once(
 
     active_storage: ObjectWriter = storage if storage is not None else MinioObjectStorage(settings)
     active_worker = worker_id or worker_identity()
-    chosen = _targets_for(portal, targets, settings=settings)
+    active_selection = cpv_selection or _cpv_selection(settings)
+    available, plan = _resolve_source_targets(
+        portal,
+        targets,
+        settings=settings,
+        sources=sources,
+        source_ids=source_ids,
+        source_domains=source_domains,
+        source_groups=source_groups,
+        include_unverified=include_unverified,
+    )
+    chosen = _targets_with_selection(available, active_selection)
     parallelism = max(1, concurrency or settings.scraper_max_concurrent_portals)
     owns_limiter = domain_limiter is None
     owns_locker = domain_locker is None
@@ -527,6 +659,18 @@ async def run_scrape_once(
             return
 
         report = prepared.report
+        accepted = [
+            discovered
+            for discovered in report.discovered
+            if any(active_selection.allows(code) for code in discovered.cpv_codes)
+            or active_selection.matches_text(discovered.title, discovered.description)
+        ]
+        if len(accepted) != len(report.discovered):
+            report = replace(
+                report,
+                discovered=tuple(accepted),
+                skipped_cpv=report.skipped_cpv + (len(report.discovered) - len(accepted)),
+            )
         bridge = PortalIngestionBridge(
             repository,
             pipeline=pipeline,
@@ -567,7 +711,11 @@ async def run_scrape_once(
             "skipped_stale": report.skipped_stale,
             "errors": list(report.errors),
             "results": [_result_dict(result) for result in results],
+            "cpv_select_all": active_selection.select_all,
+            "cpv_categories": list(active_selection.categories),
+            "cpv_codes": list(active_selection.codes),
             "since": prepared.since.isoformat() if prepared.since is not None else None,
+            **_source_metadata(target),
         }
         summaries.append(summary)
         if runs is not None and prepared.run_id is not None:
@@ -611,6 +759,28 @@ async def run_scrape_once(
         # One broken portal must not block the rest of a 100-target run or the
         # follow-up ingestion pass; errors are persisted in the summaries/logs.
         logger.error("%d portal scrape(s) failed", len(failures))
+    if plan is not None:
+        report = source_run_report(plan, summaries)
+        report["skipped_sources"] = [
+            {"index": source.index, "id": source.id, "reason": reason}
+            for source, reason in plan.skipped_sources
+        ]
+        report["explicit"] = plan.explicit
+        report["include_unverified"] = plan.include_unverified
+        logger.info(
+            "source run selected=%s queried=%s succeeded=%s with_tenders=%s errors=%s "
+            "locked=%s skipped=%s of %s registered",
+            report["selected"],
+            report["queried"],
+            report["succeeded"],
+            report["with_tenders"],
+            report["errors"],
+            report["locked"],
+            report["skipped"],
+            report["registry_total"],
+        )
+        if source_report_out is not None:
+            source_report_out.update({"plan": plan.as_dict(), "report": report})
     return summaries
 
 
@@ -662,11 +832,20 @@ async def _run_once_with_db(
     scraper_factory: ScraperFactory | None = None,
     stop_event: asyncio.Event | None = None,
     include_unverified: bool = False,
+    cpv_categories: Sequence[str] | None = None,
+    cpv_codes: Sequence[str] | None = None,
+    select_all: bool | None = None,
+    source_ids: Sequence[str] | None = None,
+    source_domains: Sequence[str] | None = None,
+    source_groups: Sequence[str] | None = None,
+    source_report_out: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     storage = MinioObjectStorage(settings)
     factory = get_session_factory(settings)
     locker = DatabasePortalLock(get_engine(settings))
+    selection = _cpv_selection(settings, cpv_categories, cpv_codes, select_all)
     targets = _load_targets(settings, enabled_only=not include_unverified)
+    sources = load_source_registry(settings.source_registry_file)
     try:
         async with factory() as session:
             return await run_scrape_once(
@@ -681,9 +860,16 @@ async def _run_once_with_db(
                 runs=WorkerRunRepository(session),
                 locks=locker,
                 max_pages=max_pages,
+                cpv_selection=selection,
                 scraper_factory=scraper_factory,
                 stop_event=stop_event,
                 targets=targets,
+                sources=sources,
+                source_ids=source_ids,
+                source_domains=source_domains,
+                source_groups=source_groups,
+                include_unverified=include_unverified,
+                source_report_out=source_report_out,
             )
     finally:
         await locker.release_all()
@@ -869,6 +1055,13 @@ async def run_scheduled(
     max_runs: int | None = None,
     stop_event: asyncio.Event | None = None,
     scraper_factory: ScraperFactory | None = None,
+    cpv_categories: Sequence[str] | None = None,
+    cpv_codes: Sequence[str] | None = None,
+    select_all: bool | None = None,
+    include_unverified: bool = False,
+    source_ids: Sequence[str] | None = None,
+    source_domains: Sequence[str] | None = None,
+    source_groups: Sequence[str] | None = None,
     process_pending: bool = True,
     notifier: TelegramNotifier | None = None,
     overdue_runner: Callable[[Settings], Any] | None = None,
@@ -936,6 +1129,13 @@ async def run_scheduled(
                 max_pages=max_pages,
                 scraper_factory=scraper_factory,
                 stop_event=stop_event,
+                cpv_categories=cpv_categories,
+                cpv_codes=cpv_codes,
+                select_all=select_all,
+                include_unverified=include_unverified,
+                source_ids=source_ids,
+                source_domains=source_domains,
+                source_groups=source_groups,
             )
             for summary in summaries:
                 logger.info(
@@ -1037,6 +1237,57 @@ async def _process_loop(
     logger.info("ingestion process loop stopped")
 
 
+def _add_source_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--source",
+        action="append",
+        default=None,
+        help="restrict to a registered source index, id or domain (repeatable)",
+    )
+    parser.add_argument(
+        "--source-domain",
+        action="append",
+        default=None,
+        help="restrict to a registered source domain (repeatable)",
+    )
+    parser.add_argument(
+        "--source-group",
+        action="append",
+        default=None,
+        help="restrict to a registered source group, e.g. bundesland (repeatable)",
+    )
+
+
+def _add_cpv_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--cpv-category",
+        action="append",
+        choices=sorted(CPV_CATEGORY_BY_SLUG),
+        default=None,
+        help="restrict ingestion to a CPV category slug (repeatable; default: all)",
+    )
+    parser.add_argument(
+        "--cpv-code",
+        action="append",
+        default=None,
+        help="restrict ingestion to an exact CPV code or 8-digit prefix (repeatable)",
+    )
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--select-all",
+        dest="cpv_select_all",
+        action="store_true",
+        help="ingest every CPV category (default unless a category/code is given)",
+    )
+    group.add_argument(
+        "--no-select-all",
+        dest="cpv_select_all",
+        action="store_false",
+        help="require explicit --cpv-category/--cpv-code values",
+    )
+    parser.set_defaults(cpv_select_all=None)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="yasmina-worker",
@@ -1054,6 +1305,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     scrape.add_argument("--json", action="store_true", dest="as_json")
     scrape.add_argument("--command-id", default=None, help=argparse.SUPPRESS)
+    _add_source_arguments(scrape)
+    _add_cpv_arguments(scrape)
 
     process = subparsers.add_parser("process", help="process queued ingestion jobs")
     process.add_argument("--limit", type=int, default=10)
@@ -1110,6 +1363,22 @@ def build_parser() -> argparse.ArgumentParser:
     award_sync.add_argument("--year", type=int, default=None)
     award_sync.add_argument("--keyword", default=None)
     award_sync.add_argument("--json", action="store_true", dest="as_json")
+    _add_cpv_arguments(award_sync)
+
+    private_discover = subparsers.add_parser(
+        "private-discover",
+        help="discover private-sector RFPs, buyer portals and B2B supplier leads",
+    )
+    private_discover.add_argument(
+        "--record-type",
+        choices=("all", "private_rfp", "private_supplier", "corporate_buyer_portal"),
+        default="all",
+    )
+    private_discover.add_argument("--bundesland", default=None)
+    private_discover.add_argument("--keyword", default=None)
+    private_discover.add_argument("--max-results", type=int, default=None)
+    private_discover.add_argument("--json", action="store_true", dest="as_json")
+    _add_cpv_arguments(private_discover)
 
     schedule = subparsers.add_parser("schedule", help="run the daily cron scheduler")
     schedule.add_argument("--portal", default="all", help="target id from portals.yaml, or all")
@@ -1121,7 +1390,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="stop after N executions (maintenance/testing)",
     )
+    schedule.add_argument(
+        "--include-unverified",
+        action="store_true",
+        help="also run family-compatible/needs-audit registered sources",
+    )
     schedule.add_argument("--json", action="store_true", dest="as_json")
+    _add_source_arguments(schedule)
+    _add_cpv_arguments(schedule)
     return parser
 
 
@@ -1134,7 +1410,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("worker command is no longer queued", file=sys.stderr)
         return 0
 
-    def finish_command(status: str, error: str | None = None) -> None:
+    def finish_command(
+        status: str,
+        error: str | None = None,
+        *,
+        details: dict[str, Any] | None = None,
+    ) -> None:
         if command_id is not None:
             asyncio.run(
                 _finish_worker_command(
@@ -1142,11 +1423,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                     command_id,
                     status=status,
                     error=error,
+                    details=details,
                 )
             )
 
     try:
         if args.command == "scrape":
+            source_report: dict[str, Any] = {}
             summaries = asyncio.run(
                 _run_with_shutdown(
                     lambda stop: _run_once_with_db(
@@ -1155,6 +1438,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                         max_pages=args.max_pages,
                         stop_event=stop,
                         include_unverified=args.include_unverified,
+                        cpv_categories=args.cpv_category,
+                        cpv_codes=args.cpv_code,
+                        select_all=args.cpv_select_all,
+                        source_ids=args.source,
+                        source_domains=args.source_domain,
+                        source_groups=args.source_group,
+                        source_report_out=source_report,
                     )
                 )
             )
@@ -1167,11 +1457,30 @@ def main(argv: Sequence[str] | None = None) -> int:
                         f"{sum(1 for item in summary['results'] if item['created'])} new, "
                         f"{summary['skipped_cpv']} CPV-filtered"
                     )
+                report = source_report.get("report")
+                if isinstance(report, dict):
+                    print(
+                        "sources: "
+                        f"{report['selected']} selected, {report['not_selected']} not selected, "
+                        f"{report['queried']} queried, "
+                        f"{report['succeeded']} succeeded, {report['with_tenders']} with tenders, "
+                        f"{report['errors']} error(s), {report['locked']} locked, "
+                        f"{report['skipped']} skipped of {report['registry_total']} registered"
+                    )
+                    for skipped_source in report.get("skipped_sources", ()):
+                        print(
+                            f"  skipped source {skipped_source['index']} "
+                            f"({skipped_source['id']}): {skipped_source['reason']}"
+                        )
             scrape_error = next(
                 (error for summary in summaries for error in summary.get("errors", ())),
                 None,
             )
-            finish_command("failed" if scrape_error else "succeeded", scrape_error)
+            finish_command(
+                "failed" if scrape_error else "succeeded",
+                scrape_error,
+                details=source_report or None,
+            )
             return 0
 
         if args.command == "process":
@@ -1279,6 +1588,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     settings,
                     year=args.year,
                     keyword=args.keyword,
+                    cpv_categories=args.cpv_category,
+                    cpv_codes=args.cpv_code,
+                    select_all=args.cpv_select_all,
                     actor="worker:award_sync",
                 )
             )
@@ -1300,6 +1612,33 @@ def main(argv: Sequence[str] | None = None) -> int:
                     )
             return 0 if not award_result["errors"] else 1
 
+        if args.command == "private-discover":
+            discovery_result = asyncio.run(
+                _run_with_shutdown(
+                    lambda stop: run_private_discovery_once(
+                        settings,
+                        cpv_categories=args.cpv_category,
+                        cpv_codes=args.cpv_code,
+                        select_all=args.cpv_select_all,
+                        record_type=args.record_type,
+                        bundesland=args.bundesland,
+                        keyword=args.keyword,
+                        max_results=args.max_results,
+                        actor="worker:private_discovery",
+                    )
+                )
+            )
+            if args.as_json:
+                print(json.dumps(discovery_result, ensure_ascii=False))
+            else:
+                print(
+                    f"private discovery queries={len(discovery_result['queries'])} "
+                    f"results={discovery_result['results']} stored={discovery_result['stored']} "
+                    f"inserted={discovery_result['inserted']} updated={discovery_result['updated']} "
+                    f"errors={len(discovery_result['errors'])}"
+                )
+            return 0 if not discovery_result["errors"] else 1
+
         runs = asyncio.run(
             _run_with_shutdown(
                 lambda stop: run_scheduled(
@@ -1309,6 +1648,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                     max_pages=args.max_pages,
                     max_runs=args.max_runs,
                     stop_event=stop,
+                    cpv_categories=args.cpv_category,
+                    cpv_codes=args.cpv_code,
+                    select_all=args.cpv_select_all,
+                    include_unverified=args.include_unverified,
+                    source_ids=args.source,
+                    source_domains=args.source_domain,
+                    source_groups=args.source_group,
                 )
             )
         )

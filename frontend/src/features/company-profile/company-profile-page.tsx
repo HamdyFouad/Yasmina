@@ -18,7 +18,7 @@ import {
   fetchCompanyProfile,
   updateCompanyProfile,
 } from '@/lib/company-profile-api'
-import { qualifyTenderBatch } from '@/lib/tenders-api'
+import { fetchCpvCategories, qualifyTenderBatch } from '@/lib/tenders-api'
 import { cn } from '@/lib/utils'
 import type { CompanyProfile, CompanyStage } from '@/types/domain'
 
@@ -191,6 +191,11 @@ export function CompanyProfilePage() {
   const profile = useQuery({
     queryKey: ['company-profile'],
     queryFn: fetchCompanyProfile,
+  })
+  const cpvRegistry = useQuery({
+    queryKey: ['cpv-categories'],
+    queryFn: fetchCpvCategories,
+    staleTime: 60 * 60 * 1000,
   })
   const [draft, setDraft] = React.useState<{
     version: number
@@ -526,6 +531,46 @@ export function CompanyProfilePage() {
                 placeholder="Add category slug"
                 disabled={!canEdit}
               />
+              <div className="space-y-2">
+                <p className="text-sm font-medium">CPV category coverage</p>
+                <p className="text-xs text-muted-foreground">
+                  Selected CPV families are stored as profile slugs and matched against each
+                  tender&apos;s CPV codes during bid qualification.
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {(cpvRegistry.data?.categories ?? []).map((category) => {
+                    const active = form.core_product_categories.includes(category.slug)
+                    return (
+                      <Button
+                        key={category.slug}
+                        type="button"
+                        size="sm"
+                        variant={active ? 'secondary' : 'outline'}
+                        aria-pressed={active}
+                        disabled={!canEdit}
+                        className="h-auto min-h-9 whitespace-normal py-1.5 text-left"
+                        onClick={() =>
+                          update(
+                            'core_product_categories',
+                            active
+                              ? form.core_product_categories.filter(
+                                  (value) => value !== category.slug,
+                                )
+                              : [...form.core_product_categories, category.slug],
+                          )
+                        }
+                      >
+                        <span className="flex flex-col items-start gap-0.5">
+                          <span>{category.label_en}</span>
+                          <span className="text-[11px] font-normal text-muted-foreground">
+                            {category.label_de} · {category.code_count} CPV
+                          </span>
+                        </span>
+                      </Button>
+                    )
+                  })}
+                </div>
+              </div>
               <div className="space-y-2">
                 <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
                   Supplier category coverage

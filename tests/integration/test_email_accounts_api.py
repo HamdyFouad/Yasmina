@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -128,6 +129,7 @@ class FakeAccountRepository:
 class FakeMessageRepository:
     def __init__(self) -> None:
         self.filters: dict[str, object] = {}
+        self.marked: list[object] = []
 
     async def list_messages(self, **kwargs):
         self.filters = kwargs
@@ -135,6 +137,10 @@ class FakeMessageRepository:
 
     async def count_messages(self, **kwargs):
         return 1
+
+    async def mark_read(self, message_id):
+        self.marked.append(message_id)
+        return SimpleNamespace(id=message_id, is_unread=False)
 
 
 class FakeService:
@@ -333,6 +339,34 @@ def test_sync_status_and_manual_reparse_for_sales() -> None:
     assert reparsed.json()["draft_offer_created"] is True
     assert reparsed.json()["message"]["draft_offer_id"] == str(MESSAGE.draft_offer_id)
     assert service.reparsed == [(MESSAGE.id, "admin-user")]
+
+
+def test_mark_supplier_reply_read_for_all_mailbox_roles() -> None:
+    client, messages, _, settings, _ = make_client()
+    for role in (Role.ADMIN, Role.SALES, Role.APPROVER, Role.VIEWER):
+        with client:
+            response = client.post(
+                f"/api/v1/email-accounts/messages/{MESSAGE.id}/read",
+                headers=auth(settings, role),
+            )
+        assert response.status_code == 200, response.text
+        assert response.json() == {"id": str(MESSAGE.id), "is_unread": False}
+    assert messages.marked == [MESSAGE.id] * 4
+
+
+def test_mark_read_returns_404_for_unknown_message() -> None:
+    client, messages, _, settings, _ = make_client()
+
+    async def missing(message_id):
+        return None
+
+    messages.mark_read = missing  # type: ignore[method-assign]
+    with client:
+        response = client.post(
+            f"/api/v1/email-accounts/messages/{uuid4()}/read",
+            headers=auth(settings),
+        )
+    assert response.status_code == 404, response.text
 
 
 def test_sync_failure_returns_structured_502_detail() -> None:

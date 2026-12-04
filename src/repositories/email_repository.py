@@ -570,11 +570,14 @@ class EmailMessageRepository:
         )
         return (await self.session.execute(statement)).scalars().first()
 
-    async def mark_read(self, message_id: UUID) -> None:
+    async def mark_read(self, message_id: UUID) -> EmailMessage | None:
         row = await self.session.get(EmailMessage, message_id)
-        if row is not None:
+        if row is None:
+            return None
+        if row.is_unread:
             row.is_unread = False
             await self.session.commit()
+        return row
 
     async def count_supplier_replies(self) -> int:
         return await self.count_messages(supplier_replies=True)

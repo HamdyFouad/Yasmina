@@ -9,7 +9,7 @@ import {
   RefreshCw,
   RotateCcw,
 } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { EmptyState } from '@/components/empty-state'
@@ -67,8 +67,10 @@ export function OutboxPage() {
   const { hasRole } = useAuth()
   const queryClient = useQueryClient()
   const captionId = React.useId()
+  const [searchParams, setSearchParams] = useSearchParams()
 
-  const [status, setStatus] = React.useState<QuotationSyncStatus | null>(null)
+  const rawStatus = searchParams.get('status')
+  const status = rawStatus !== null && isQuotationSyncStatus(rawStatus) ? rawStatus : null
   const [page, setPage] = React.useState(0)
   const [announcement, setAnnouncement] = React.useState('')
 
@@ -91,6 +93,7 @@ export function OutboxPage() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['ops', 'outbox'] }),
         queryClient.invalidateQueries({ queryKey: ['ops', 'outbox-status'] }),
+        queryClient.invalidateQueries({ queryKey: ['ops', 'notifications'] }),
       ])
     },
     onError: (error, submitted) => {
@@ -106,7 +109,13 @@ export function OutboxPage() {
   const rangeEnd = offset + jobs.length
 
   const handleStatusChange = (value: string): void => {
-    setStatus(isQuotationSyncStatus(value) ? value : null)
+    const params = new URLSearchParams(searchParams)
+    if (isQuotationSyncStatus(value)) {
+      params.set('status', value)
+    } else {
+      params.delete('status')
+    }
+    setSearchParams(params, { replace: true })
     setPage(0)
   }
 
@@ -135,6 +144,15 @@ export function OutboxPage() {
           </Button>
         }
       />
+
+      <div className="rounded-md border border-border bg-muted/30 p-3 text-sm text-muted-foreground">
+        <p className="font-medium text-foreground">Repeated failures?</p>
+        <p className="mt-1 text-xs">
+          Verify <code>ERPNEXT_BASE_URL</code>, <code>ERPNEXT_API_KEY</code> and{' '}
+          <code>ERPNEXT_API_SECRET</code>, then retry. A retry resets the job to pending with zero
+          attempts; transient connection errors are retried automatically by the sync worker.
+        </p>
+      </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">

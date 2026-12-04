@@ -309,6 +309,16 @@ class _OptimisticLLM:
         }
 
 
+def test_cpv_registry_category_matches_bid_fit_profile() -> None:
+    profile = make_profile(CompanyStage.ESTABLISHED)
+    profile.core_product_categories = ["waste_bags"]
+    tender = make_tender().model_copy(update={"cpv_codes": ["19640000-4"], "description": None})
+    requirements = extract_requirements(StoredTender(tender=tender), profile)
+
+    assert "waste_bags" in requirements["tender_categories"]
+    assert requirements["matched_categories"] == ["waste_bags"]
+
+
 async def test_mocked_llm_cannot_override_deterministic_hard_blocker() -> None:
     profile = make_profile(CompanyStage.STARTUP)
     stored = StoredTender(tender=make_tender())

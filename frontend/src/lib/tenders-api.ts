@@ -1,6 +1,7 @@
 import { api } from '@/lib/api-client'
 import { filenameFromDisposition, saveBlob } from '@/lib/download'
 import type {
+  CpvCategoryResponse,
   QualifyBatchResponse,
   QualifyTenderResponse,
   QualificationVerdict,
@@ -17,6 +18,34 @@ import type {
 export type TenderRecommendation = Lowercase<QualificationVerdict> | 'unscored'
 export type TenderSort = 'newest' | 'fit_score_desc'
 
+export interface TenderCpvFilter {
+  categories?: string[]
+  codes?: string[]
+  selectAll?: boolean
+}
+
+function cpvParams(filter?: TenderCpvFilter): Record<string, string | boolean> {
+  if (filter === undefined) {
+    return {}
+  }
+  if (filter.selectAll === true) {
+    return { select_all: true }
+  }
+  const params: Record<string, string | boolean> = { select_all: false }
+  if (filter.categories !== undefined && filter.categories.length > 0) {
+    params.cpv_categories = filter.categories.join(',')
+  }
+  if (filter.codes !== undefined && filter.codes.length > 0) {
+    params.cpv_codes = filter.codes.join(',')
+  }
+  return params
+}
+
+export async function fetchCpvCategories(): Promise<CpvCategoryResponse> {
+  const response = await api.get<CpvCategoryResponse>('/tenders/cpv-categories')
+  return response.data
+}
+
 export async function fetchTenders(
   params: {
     limit?: number
@@ -28,6 +57,7 @@ export async function fetchTenders(
     maxScore?: number
     hideHardBlockers?: boolean
     sortBy?: TenderSort
+    cpv?: TenderCpvFilter
   } = {},
 ): Promise<TenderListResponse> {
   const response = await api.get<TenderListResponse>('/tenders', {
@@ -43,6 +73,7 @@ export async function fetchTenders(
         ? { hide_hard_blockers: params.hideHardBlockers }
         : {}),
       ...(params.sortBy !== undefined ? { sort_by: params.sortBy } : {}),
+      ...cpvParams(params.cpv),
     },
   })
   return response.data

@@ -171,19 +171,19 @@ async def seed(settings: Settings, *, suffix: str) -> dict[str, str]:
                 approver_username,
                 APPROVER_PASSWORD,
                 [Role.APPROVER],
-                email="e2e-approver@example.test",
+                email=f"e2e-approver-{suffix}@example.test",
             )
             await users.create(
                 admin_username,
                 ADMIN_PASSWORD,
                 [Role.ADMIN],
-                email="e2e-admin@example.test",
+                email=f"e2e-admin-{suffix}@example.test",
             )
             await users.create(
                 sales_username,
                 SALES_PASSWORD,
                 [Role.SALES],
-                email="e2e-sales@example.test",
+                email=f"e2e-sales-{suffix}@example.test",
             )
 
             tender = Tender(
@@ -195,6 +195,7 @@ async def seed(settings: Settings, *, suffix: str) -> dict[str, str]:
                 submission_deadline=datetime.now(UTC) + timedelta(days=30),
                 status=TenderStatus.PUBLISHED,
                 owner=sales_username,
+                cpv_codes=["19640000-4", "39830000-9"],
             )
             await TenderRepository(session).save(tender)
 
@@ -240,6 +241,7 @@ async def seed(settings: Settings, *, suffix: str) -> dict[str, str]:
                 submission_deadline=datetime.now(UTC) + timedelta(days=30),
                 status=TenderStatus.PUBLISHED,
                 owner=sales_username,
+                cpv_codes=["18143000-3"],
             )
             await TenderRepository(session).save(quarantine_tender)
             session.add_all(

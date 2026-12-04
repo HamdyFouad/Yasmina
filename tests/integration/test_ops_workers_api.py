@@ -159,7 +159,18 @@ class FakeIngestion:
 
 class FakeLauncher:
     def launch_scrape(
-        self, *, portal: str, max_pages: int | None, command_id: str | None = None
+        self,
+        *,
+        portal: str,
+        max_pages: int | None,
+        command_id: str | None = None,
+        source_ids: tuple[str, ...] = (),
+        source_domains: tuple[str, ...] = (),
+        source_groups: tuple[str, ...] = (),
+        include_unverified: bool = False,
+        cpv_categories: tuple[str, ...] = (),
+        cpv_codes: tuple[str, ...] = (),
+        cpv_select_all: bool | None = None,
     ) -> WorkerCommandResult:
         return WorkerCommandResult(
             action="scrape",
@@ -208,7 +219,12 @@ class FakeWorkerCommands:
         self.commands = [make_command(status="running"), make_command(status="failed")]
 
     async def create(self, **kwargs: Any) -> WorkerCommandView:
-        command = make_command()
+        command = replace(
+            make_command(),
+            portal=kwargs.get("portal", "all"),
+            max_pages=kwargs.get("max_pages"),
+            details=dict(kwargs.get("details") or {"source": "test"}),
+        )
         self.commands.insert(0, command)
         return command
 
@@ -415,3 +431,68 @@ def test_worker_commands_are_listed_and_cancellable() -> None:
     assert cancelled.json()["command"]["status"] == "cancelled"
     assert cancelled.json()["terminated"] is True
     assert audit.entries[-1]["event_type"].value == "SYSTEM_WORKER_COMMAND_CANCELLED"
+
+
+def test_source_registry_endpoint_is_admin_only_and_filterable() -> None:
+    client, _, _, _ = make_client()
+    with client:
+        registry = client.get("/api/v1/ops/sources", headers=ADMIN)
+        filtered = client.get(
+            "/api/v1/ops/sources",
+            params={"status": "requires_auth", "group": "commercial"},
+            headers=ADMIN,
+        )
+        search = client.get("/api/v1/ops/sources", params={"q": "saarland"}, headers=ADMIN)
+        forbidden = client.get("/api/v1/ops/sources", headers=SALES)
+
+    assert registry.status_code == 200, registry.text
+    payload = registry.json()
+    assert payload["total"] == 101
+    assert payload["count"] == 101
+    assert payload["summary"]["enabled"] == 10
+    assert payload["summary"]["by_status"]["family_compatible"] == 44
+    assert payload["summary"]["by_group"]["state"] == 26
+    assert payload["sources"][0]["index"] == 1
+    assert {"label", "url", "domain", "adapter", "status", "enabled"} <= set(payload["sources"][0])
+
+    assert filtered.status_code == 200, filtered.text
+    assert filtered.json()["count"] >= 1
+    assert all(
+        source["status"] == "requires_auth" and source["group"] == "commercial"
+        for source in filtered.json()["sources"]
+    )
+
+    assert search.status_code == 200, search.text
+    assert any(source["index"] == 84 for source in search.json()["sources"])
+    assert forbidden.status_code == 403
+
+
+def test_manual_scrape_trigger_forwards_source_and_cpv_filters() -> None:
+    client, _, audit, commands = make_client()
+    with client:
+        response = client.post(
+            "/api/v1/ops/worker-runs/scrape",
+            json={
+                "portal": "all",
+                "max_pages": 2,
+                "source_ids": ["33", "84"],
+                "source_groups": ["state"],
+                "include_unverified": True,
+                "cpv_categories": ["waste_bags"],
+                "cpv_codes": ["39830000"],
+                "cpv_select_all": False,
+            },
+            headers=ADMIN,
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["accepted"] is True
+    created = commands.commands[0]
+    assert created.details["source_ids"] == ["33", "84"]
+    assert created.details["source_groups"] == ["state"]
+    assert created.details["include_unverified"] is True
+    assert created.details["cpv_categories"] == ["waste_bags"]
+    assert created.details["cpv_codes"] == ["39830000"]
+    assert created.details["cpv_select_all"] is False
+    assert audit.entries[-1]["event_type"].value == "SYSTEM_WORKER_SCRAPE_TRIGGERED"
+    assert audit.entries[-1]["payload"]["source_ids"] == ["33", "84"]

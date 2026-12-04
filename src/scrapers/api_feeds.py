@@ -34,12 +34,11 @@ from src.scrapers.models import (
     DiscoveredTender,
     PortalAttachment,
     extract_cpv_codes,
-    filter_hygiene_cpv,
-    match_target_keywords,
     parse_portal_date,
     parse_portal_datetime,
 )
 from src.scrapers.portal_config import PortalApiConfig, PortalTarget
+from src.services.cpv_registry import CpvSelection, cpv_search_pattern, selection_from_metadata
 
 __all__ = [
     "ApiFeedScraper",
@@ -219,7 +218,7 @@ class ApiFeedScraper(BaseScraper):
         values: list[str] = []
         for item in _as_list(raw):
             values.extend(extract_cpv_codes(_text(item)))
-        return filter_hygiene_cpv(tuple(values))
+        return self.filter_cpv_codes(tuple(values))
 
     def _items(self, payload: Any) -> list[Mapping[str, Any]]:
         if isinstance(payload, list):
@@ -325,7 +324,7 @@ class ApiFeedScraper(BaseScraper):
             contract_end_at = self._parse_datetime_field(item, "contract_end_at")
             if since_date is not None and publication_date is not None and publication_date < since_date:
                 continue
-            if not cpv_codes and not match_target_keywords(title, description):
+            if not cpv_codes and not self.matches_selection((), title, description):
                 skipped_cpv += 1
                 continue
             if not title or deadline is None:
@@ -358,6 +357,7 @@ class ApiFeedScraper(BaseScraper):
                         bid_opening_at=bid_opening_at,
                         contract_start_at=contract_start_at,
                         contract_end_at=contract_end_at,
+                        cpv_selection=self.cpv_selection,
                         metadata={
                             "listing": self.api_config.type,
                             "api_url": self.api_config.url,
@@ -747,6 +747,48 @@ _API_TYPES: dict[str, type[ApiFeedScraper]] = {
 }
 
 
+_CLASSIFICATION_GROUP_RE = re.compile(r"\([^()]*classification-cpv[^()]*\)", re.DOTALL)
+_CLASSIFICATION_SEQUENCE_RE = re.compile(
+    r"classification-cpv\s*=\s*\d+(?:\s+OR\s+classification-cpv\s*=\s*\d+)*"
+)
+
+
+def _cpv_clause(selection: CpvSelection) -> str:
+    # TED's expert search rejects bare prefixes and some exact child codes, so
+    # partial values get a wildcard and exact codes use a narrow six-digit one.
+    prefixes = selection.query_prefixes or selection.prefixes
+    patterns = [pattern for prefix in prefixes if (pattern := cpv_search_pattern(prefix, broaden_exact=True))]
+    return "(" + " OR ".join(f"classification-cpv={pattern}" for pattern in patterns) + ")"
+
+
+def _selection_query(query: Mapping[str, Any], selection: CpvSelection) -> dict[str, Any]:
+    """Replace hard-coded CPV operands with the active selection.
+
+    The BKMS feeds use a ``WHERE`` list with an ``allCpvCodes`` operand; TED uses
+    a textual query.  Both are rewritten in one place so adding a category needs
+    no YAML edit.
+    """
+
+    payload = copy.deepcopy(dict(query))
+    where = payload.get("WHERE")
+    if isinstance(where, list):
+        for group in where:
+            if not isinstance(group, dict):
+                continue
+            fields = group.get("fields")
+            if fields == ["allCpvCodes"] or fields == "allCpvCodes":
+                group["operands"] = list(selection.query_prefixes)
+                group["operator"] = "STARTS_WITH"
+    textual = payload.get("query")
+    if isinstance(textual, str) and "classification-cpv" in textual:
+        clause = _cpv_clause(selection)
+        if _CLASSIFICATION_GROUP_RE.search(textual):
+            payload["query"] = _CLASSIFICATION_GROUP_RE.sub(clause, textual, count=1)
+        else:
+            payload["query"] = _CLASSIFICATION_SEQUENCE_RE.sub(clause, textual, count=1)
+    return payload
+
+
 def build_api_scraper(
     target: PortalTarget,
     settings: Settings,
@@ -758,6 +800,11 @@ def build_api_scraper(
     if target.api is None:
         raise ValueError(f"portal {target.id!r} has no API configuration")
     base = _API_TYPES.get(target.api.type.lower(), ApiFeedScraper)
+    selection = selection_from_metadata(target.metadata)
+    api_config = replace(
+        target.api,
+        query=_selection_query(target.api.query, selection),
+    )
     portal_cls = type(
         f"{target.id.title().replace('-', '')}ApiScraper",
         (base,),
@@ -772,9 +819,10 @@ def build_api_scraper(
         portal_cls(
             settings,
             storage,
-            api_config=target.api,
+            api_config=api_config,
             rate_limiter=rate_limiter,
             request_delay_seconds=target.request_delay_seconds,
+            cpv_selection=selection,
             **scraper_kwargs,
         ),
     )

@@ -40,6 +40,8 @@ import {
 } from '@/components/ui/table'
 import { OutreachDraftDialog } from '@/features/market-intelligence/outreach-draft-dialog'
 import { WinnerDrawer } from '@/features/market-intelligence/winner-drawer'
+import { CpvFilter } from '@/features/tenders/cpv-filter'
+import { cpvApiParams, useCpvFilterState } from '@/features/tenders/use-cpv-filter-state'
 import {
   fetchAwardYears,
   fetchAwards,
@@ -51,6 +53,7 @@ import {
 } from '@/lib/market-intelligence-api'
 import { apiErrorMessage } from '@/lib/api-error'
 import { downloadExport } from '@/lib/export-download'
+import { fetchCpvCategories } from '@/lib/tenders-api'
 import { formatCurrency, formatDate } from '@/lib/utils'
 import type {
   AwardSort,
@@ -174,11 +177,25 @@ export function MarketIntelligencePage() {
   const [selectedWinner, setSelectedWinner] = React.useState<MarketWinner | null>(null)
   const [draft, setDraft] = React.useState<{ awardId: string; initial: OutreachDraft } | null>(null)
 
+  const cpvRegistry = useQuery({
+    queryKey: ['cpv-categories'],
+    queryFn: fetchCpvCategories,
+    staleTime: 60 * 60 * 1000,
+  })
+  const cpvCategories = React.useMemo(
+    () => cpvRegistry.data?.categories ?? [],
+    [cpvRegistry.data],
+  )
+  const cpv = useCpvFilterState(cpvCategories, () => setPage(0))
+  const cpvReady = cpv.mode === 'all' || !cpvRegistry.isLoading
+  const cpvParams = cpvApiParams(cpv.filter, false)
+
   const filters: MarketFilters = {
     ...(year !== undefined ? { year } : {}),
     ...(bundesland !== '' ? { bundesland } : {}),
     ...(sizeTier !== undefined ? { size_tier: sizeTier } : {}),
     ...(search !== '' ? { search } : {}),
+    ...cpvParams,
   }
   const offset = page * PAGE_SIZE
 
@@ -186,6 +203,7 @@ export function MarketIntelligencePage() {
   const analytics = useQuery({
     queryKey: ['market-analytics', filters],
     queryFn: () => fetchMarketAnalytics(filters),
+    enabled: cpvReady,
   })
   const winners = useQuery({
     queryKey: ['market-winners', filters, winnerSort, offset],
@@ -197,6 +215,7 @@ export function MarketIntelligencePage() {
         limit: PAGE_SIZE,
         offset,
       }),
+    enabled: cpvReady,
   })
   const awards = useQuery({
     queryKey: ['market-awards', filters, awardSort, offset, view],
@@ -208,7 +227,7 @@ export function MarketIntelligencePage() {
         limit: PAGE_SIZE,
         offset,
       }),
-    enabled: view === 'awards',
+    enabled: view === 'awards' && cpvReady,
   })
 
   const invalidate = (): void => {
@@ -219,7 +238,13 @@ export function MarketIntelligencePage() {
   }
 
   const sync = useMutation({
-    mutationFn: (input: { year?: number; keyword?: string }) => syncAwards(input),
+    mutationFn: (input: {
+      year?: number
+      keyword?: string
+      cpv_categories?: string[]
+      cpv_codes?: string[]
+      select_all?: boolean
+    }) => syncAwards(input),
     onSuccess: (result) => {
       const description = `${result.fetched} fetched, ${result.inserted} new, ${result.updated} updated.`
       if (result.errors.length > 0) {
@@ -271,6 +296,28 @@ export function MarketIntelligencePage() {
     }
   }
 
+  const syncCpvInput = (): {
+    cpv_categories?: string[]
+    cpv_codes?: string[]
+    select_all?: boolean
+  } => {
+    if (cpv.mode === 'all') {
+      return { select_all: true }
+    }
+    if (cpv.filter === undefined) {
+      return {}
+    }
+    return {
+      select_all: false,
+      ...(cpv.filter.categories !== undefined && cpv.filter.categories.length > 0
+        ? { cpv_categories: cpv.filter.categories }
+        : {}),
+      ...(cpv.filter.codes !== undefined && cpv.filter.codes.length > 0
+        ? { cpv_codes: cpv.filter.codes }
+        : {}),
+    }
+  }
+
   const resetFilters = (): void => {
     setYear(undefined)
     setBundesland('')
@@ -278,6 +325,7 @@ export function MarketIntelligencePage() {
     setSearchInput('')
     setSearch('')
     setPage(0)
+    cpv.clear()
   }
 
   const handleExport = (format: 'xlsx' | 'pdf'): Promise<void> =>
@@ -319,6 +367,20 @@ export function MarketIntelligencePage() {
             </Button>
           </div>
         }
+      />
+
+      <CpvFilter
+        title="CPV award categories"
+        description="Filter awarded contracts, winners, KPIs and exports by product family or individual CPV code."
+        categories={cpvCategories}
+        totalCodes={cpvRegistry.data?.total_codes ?? 0}
+        selectedBases={cpv.selectedBases}
+        isLoading={cpvRegistry.isLoading}
+        error={cpvRegistry.isError ? apiErrorMessage(cpvRegistry.error) : null}
+        onToggleAll={cpv.toggleAll}
+        onToggleCategory={cpv.toggleCategory}
+        onToggleCode={cpv.toggleCode}
+        onClear={cpv.clear}
       />
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -576,17 +638,19 @@ export function MarketIntelligencePage() {
               <Button
                 type="button"
                 size="sm"
-                disabled={sync.isPending}
+                disabled={sync.isPending || cpv.mode === 'none'}
                 aria-busy={sync.isPending}
+                aria-describedby="sync-cpv-hint"
                 onClick={() =>
-                  sync.mutate(
-                    syncYear === ''
+                  sync.mutate({
+                    ...(syncYear === ''
                       ? {}
                       : {
                           year: Number(syncYear),
                           ...(syncKeyword !== '' ? { keyword: syncKeyword } : {}),
-                        },
-                  )
+                        }),
+                    ...syncCpvInput(),
+                  })
                 }
               >
                 {sync.isPending ? <Loader2 className="animate-spin" /> : <DownloadCloud />}
@@ -596,6 +660,9 @@ export function MarketIntelligencePage() {
                     ? 'Sync Last 5 Years'
                     : `Backfill ${syncYear}`}
               </Button>
+              <p id="sync-cpv-hint" className="max-w-48 text-[11px] text-muted-foreground">
+                Sync uses the CPV selection above. Select at least one code before syncing.
+              </p>
             </div>
           </div>
         </CardContent>
@@ -766,6 +833,12 @@ export function MarketIntelligencePage() {
                           {award.tender_reference ? (
                             <span className="block text-xs text-muted-foreground">
                               {award.tender_reference}
+                            </span>
+                          ) : null}
+                          {award.cpv_codes.length > 0 ? (
+                            <span className="mt-1 block font-mono text-[11px] text-muted-foreground">
+                              CPV {award.cpv_codes.slice(0, 3).join(', ')}
+                              {award.cpv_codes.length > 3 ? '…' : ''}
                             </span>
                           ) : null}
                         </TableCell>

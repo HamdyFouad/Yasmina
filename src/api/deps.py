@@ -52,6 +52,7 @@ from src.services.email_oauth import (
     ZohoOAuthClient,
     build_oauth_state_store,
 )
+from src.services.private_procurement import PrivateProcurementService
 from src.services.worker_command import WorkerCommandLauncher
 from src.services.worker_metrics import WorkerHealthService
 
@@ -83,6 +84,7 @@ __all__ = [
     "get_password_reset_repository",
     "get_principal",
     "get_procurement_repository",
+    "get_private_purchases_service",
     "get_quotation_sync_repository",
     "get_reporting_repository",
     "get_refresh_token_repository",
@@ -448,3 +450,11 @@ def get_market_intelligence_service(
     audit: AuditService = Depends(get_audit_service),
 ) -> AwardIntelligenceService:
     return AwardIntelligenceService(session, settings, audit=audit)
+
+
+def get_private_purchases_service(
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_app_settings),
+    audit: AuditService = Depends(get_audit_service),
+) -> PrivateProcurementService:
+    return PrivateProcurementService(session, settings, audit=audit)

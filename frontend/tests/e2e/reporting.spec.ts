@@ -8,7 +8,7 @@ test('admin reviews reporting, notifications and audit exports', async ({ page }
   const notificationButton = page.getByRole('button', { name: /^Notifications/ })
   await expect(notificationButton).toBeVisible()
   await notificationButton.click()
-  await expect(page.getByText('Critical operational alerts', { exact: true })).toBeVisible()
+  await expect(page.getByText('Operational alerts', { exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
 
   await page.getByRole('link', { name: 'Reporting', exact: true }).click()

@@ -36,7 +36,7 @@ export function NotificationCenter() {
   })
   if (!visible) return null
 
-  const count = notifications.data?.count ?? 0
+  const count = notifications.data?.total_count ?? notifications.data?.count ?? 0
   const alerts = notifications.data?.alerts ?? []
   const label = count > 0 ? `Notifications (${count})` : 'Notifications'
 
@@ -59,7 +59,7 @@ export function NotificationCenter() {
         <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5">
           <div>
             <p className="text-sm font-semibold">Notifications</p>
-            <p className="text-[11px] text-muted-foreground">Critical operational alerts</p>
+            <p className="text-[11px] text-muted-foreground">Operational alerts</p>
           </div>
           <Button
             type="button"
@@ -74,7 +74,7 @@ export function NotificationCenter() {
         </div>
 
         <p className="sr-only" role="status" aria-live="polite">
-          {count === 0 ? 'No notifications' : `${count} notification${count === 1 ? '' : 's'}`}
+          {count === 0 ? 'No notifications' : `${count} unresolved item${count === 1 ? '' : 's'}`}
         </p>
 
         <div className="max-h-[24rem] overflow-y-auto p-2">
@@ -87,7 +87,7 @@ export function NotificationCenter() {
           ) : alerts.length === 0 ? (
             <div className="flex items-start gap-2 p-3 text-xs text-muted-foreground">
               <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-              <p>No critical alerts. Procurement, ingestion and billing are clear.</p>
+              <p>No unresolved alerts. Procurement, ingestion, outbox and supplier replies are clear.</p>
             </div>
           ) : (
             <ul className="space-y-2">
@@ -110,6 +110,9 @@ export function NotificationCenter() {
                         </Badge>
                       </span>
                       <span className="mt-0.5 block text-muted-foreground">{alert.message}</span>
+                      <span className="mt-1 block font-medium text-foreground underline-offset-2">
+                        Review
+                      </span>
                     </span>
                   </Link>
                 </li>

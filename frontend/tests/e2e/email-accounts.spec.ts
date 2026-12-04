@@ -55,6 +55,58 @@ const message = {
   created_at: '2026-11-28T10:15:00Z',
 }
 
+test('deep link opens and marks a linked supplier reply read', async ({ page }) => {
+  let marked = false
+  const readCalls: string[] = []
+
+  await login(page, fixtures.admin)
+  await page.route('**/api/v1/email-accounts', async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: {
+        oauth_configured: true,
+        provider: 'zoho_mail',
+        region_domain: 'eu',
+        accounts_domain: 'https://accounts.zoho.eu',
+        mail_api_base: 'https://mail.zoho.eu/api',
+        redirect_uri: 'http://127.0.0.1:8000/api/v1/email-accounts/zoho/callback',
+        scopes: ['ZohoMail.accounts.READ', 'ZohoMail.messages.ALL'],
+        accounts: [account],
+      },
+    })
+  })
+  await page.route('**/api/v1/email-accounts/sync-status', async (route) => {
+    await route.fulfill({ status: 200, json: { sync_due_after_seconds: 120, accounts: [] } })
+  })
+  await page.route('**/api/v1/email-accounts/messages?*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: {
+        messages: [{ ...message, is_unread: !marked }],
+        count: 1,
+        limit: 100,
+        offset: 0,
+      },
+    })
+  })
+  await page.route(`**/api/v1/email-accounts/messages/${MESSAGE_ID}/read`, async (route) => {
+    marked = true
+    readCalls.push(MESSAGE_ID)
+    await route.fulfill({ status: 200, json: { id: MESSAGE_ID, is_unread: false } })
+  })
+
+  await page.goto(
+    `/email-accounts?filter=supplier&account=${ACCOUNT_ID}&message=${MESSAGE_ID}`,
+  )
+  await expect(page.getByText('RFQ TENDER-E2E-1')).toBeVisible()
+  await expect(page.locator(`#email-message-${MESSAGE_ID}`)).toHaveClass(/ring-2/)
+  await expect.poll(() => readCalls).toEqual([MESSAGE_ID])
+  await expect(page.getByText('Unread', { exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Mark read' })).toHaveCount(0)
+  const filter = page.getByRole('radio', { name: 'Supplier replies' })
+  await expect(filter).toBeChecked()
+})
+
 test('connects Zoho, shows synced replies and sends an inline reply', async ({ page }) => {
   await login(page, fixtures.admin)
 

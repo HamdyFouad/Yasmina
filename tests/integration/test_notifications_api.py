@@ -42,6 +42,7 @@ class FakeNotifications:
                 }
             ],
             "count": 1,
+            "total_count": 2,
         }
 
 
@@ -57,6 +58,7 @@ def test_notification_center_is_available_to_operators_only() -> None:
 
     assert admin.status_code == 200, admin.text
     assert admin.json()["count"] == 1
+    assert admin.json()["total_count"] == 2
     assert admin.json()["alerts"][0]["href"] == "/procurement"
     assert viewer.status_code == 200
     assert sales.status_code == 403

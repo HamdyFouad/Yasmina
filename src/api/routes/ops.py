@@ -52,6 +52,11 @@ from src.repositories.worker_command_repository import (
 from src.repositories.worker_run_repository import WorkerRunRepository
 from src.scrapers.portal_config import PortalConfigError, load_portal_targets
 from src.scrapers.probe import probe_portal
+from src.scrapers.source_registry import (
+    SourceRegistryError,
+    load_source_registry,
+    source_registry_summary,
+)
 from src.services.audit_service import AuditService
 from src.services.worker_command import WorkerCommandError, WorkerCommandLauncher
 from src.services.worker_metrics import WorkerHealthService
@@ -411,6 +416,15 @@ async def trigger_scrape_run(
             requested_by=principal.sub,
             portal=payload.portal,
             max_pages=payload.max_pages,
+            details={
+                "source_ids": payload.source_ids,
+                "source_domains": payload.source_domains,
+                "source_groups": payload.source_groups,
+                "include_unverified": payload.include_unverified,
+                "cpv_categories": payload.cpv_categories,
+                "cpv_codes": payload.cpv_codes,
+                "cpv_select_all": payload.cpv_select_all,
+            },
         )
     except WorkerCommandConflict as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
@@ -419,6 +433,13 @@ async def trigger_scrape_run(
             portal=payload.portal,
             max_pages=payload.max_pages,
             command_id=str(command.id),
+            source_ids=payload.source_ids,
+            source_domains=payload.source_domains,
+            source_groups=payload.source_groups,
+            include_unverified=payload.include_unverified,
+            cpv_categories=payload.cpv_categories,
+            cpv_codes=payload.cpv_codes,
+            cpv_select_all=payload.cpv_select_all,
         )
     except WorkerCommandError as exc:
         await repository.finish(command.id, status="failed", error=str(exc))
@@ -432,6 +453,12 @@ async def trigger_scrape_run(
             "portal": payload.portal,
             "max_pages": payload.max_pages,
             "pid": result.pid,
+            "source_ids": payload.source_ids,
+            "source_domains": payload.source_domains,
+            "source_groups": payload.source_groups,
+            "include_unverified": payload.include_unverified,
+            "cpv_categories": payload.cpv_categories,
+            "cpv_codes": payload.cpv_codes,
         },
     )
     return {**result.as_dict(), "worker_command": command.as_dict()}
@@ -496,6 +523,58 @@ async def list_portals(
             for target in targets
         ],
         "count": len(targets),
+    }
+
+
+@api_router.get("/sources")
+async def list_sources(
+    status_filter: Literal[
+        "active",
+        "known_disabled",
+        "family_compatible",
+        "needs_audit",
+        "requires_auth",
+        "blocked",
+        "unreachable",
+        "unsupported",
+    ]
+    | None = Query(default=None, alias="status"),
+    group: str | None = Query(default=None, max_length=64),
+    q: str | None = Query(default=None, max_length=120),
+    enabled: bool | None = None,
+    settings: Settings = Depends(get_app_settings),
+    _: Principal = Depends(require_roles(Role.ADMIN)),
+) -> dict[str, object]:
+    """The 101-source procurement registry with status/adapter/group counts."""
+
+    try:
+        sources = load_source_registry(settings.source_registry_file)
+    except SourceRegistryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    needle = (q or "").strip().lower()
+    group_filter = group.strip().lower() if group else None
+    selected = [
+        source
+        for source in sources
+        if (status_filter is None or source.status == status_filter)
+        and (group_filter is None or source.group == group_filter)
+        and (enabled is None or source.enabled is enabled)
+        and (
+            not needle
+            or needle in source.id
+            or needle in source.label.lower()
+            or needle in source.domain
+            or needle in source.url.lower()
+        )
+    ]
+    return {
+        "summary": source_registry_summary(sources),
+        "sources": [source.as_dict() for source in selected],
+        "count": len(selected),
+        "total": len(sources),
     }
 
 

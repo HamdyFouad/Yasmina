@@ -53,7 +53,9 @@ test('golden path: approve with invoice, pay it, and retry the outbox job', asyn
       .getByRole('button', { name: 'Approve, sign and issue invoice' })
       .click()
 
-    await expect(dialog).toBeHidden()
+    // KoSIT Schematron validation on a cold Saxon cache can exceed the default
+    // 15 s expectation even though the approval itself succeeds.
+    await expect(dialog).toBeHidden({ timeout: 45_000 })
     await expect(
       approverPage.getByText(new RegExp(`Offer ${escapeRegExp(fixtures.offer_number)} signed`)),
     ).toBeVisible()

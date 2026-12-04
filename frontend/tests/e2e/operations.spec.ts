@@ -87,6 +87,20 @@ test('admin inspects workers, ingestion queues and the probe dialog', async ({ p
   await expect(page.getByRole('heading', { name: 'Dead-letter queue', level: 2 })).toBeVisible()
   await expect(dlqRegion.getByText(fixtures.tender_number, { exact: true })).toBeVisible()
 
+  // The source registry exposes all 101 audited portals and is filterable.
+  const sourcesSection = page.getByRole('region', { name: 'Procurement sources' })
+  await expect(sourcesSection).toBeVisible()
+  await expect(sourcesSection.getByText('Registered', { exact: true })).toBeVisible()
+  await expect(sourcesSection.getByText('101', { exact: true }).first()).toBeVisible()
+  await sourcesSection.getByText('Browse sources, adapters and coverage').click()
+  await sourcesSection.getByLabel('Search').fill('saarland')
+  await expect(
+    sourcesSection.getByRole('row', { name: /vergabe\.saarland\.de/ }),
+  ).toBeVisible()
+  await expect(sourcesSection.getByText('Showing 1 of 101 sources.')).toBeVisible()
+  await sourcesSection.getByLabel('Search').fill('')
+  await sourcesSection.getByText('Browse sources, adapters and coverage').click()
+
   // The probe dialog is read-only and scoped to configured portals.
   await page.route(/\/api\/v1\/ops\/portals\/[^/]+\/probe/, async (route) => {
     await route.fulfill({
@@ -147,7 +161,9 @@ test('admin inspects workers, ingestion queues and the probe dialog', async ({ p
   await expect(probeDialog).toBeHidden()
 
   // Manual actions are mocked so the E2E run never spawns a worker process.
+  let scrapePayload: Record<string, unknown> | null = null
   await page.route(/\/api\/v1\/ops\/worker-runs\/scrape$/, async (route) => {
+    scrapePayload = route.request().postDataJSON() as Record<string, unknown>
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -183,9 +199,18 @@ test('admin inspects workers, ingestion queues and the probe dialog', async ({ p
   const scrapeDialog = page.getByRole('dialog', { name: 'Trigger scrape run' })
   await expect(scrapeDialog).toBeVisible()
   await expect(scrapeDialog.getByRole('combobox', { name: 'Portal' })).toBeFocused()
+  await scrapeDialog.getByRole('combobox', { name: 'Registered source group' }).click()
+  await page.getByRole('option', { name: 'state', exact: true }).click()
+  await expect(scrapeDialog.getByRole('combobox', { name: 'Portal' })).toBeDisabled()
+  await scrapeDialog.getByRole('checkbox', { name: /Include unverified/ }).check()
   await scrapeDialog.getByRole('button', { name: 'Start scrape' }).click()
   await expect(page.getByText('Scrape run started', { exact: true })).toBeVisible()
   await expect(scrapeDialog).toBeHidden()
+  expect(scrapePayload).toMatchObject({
+    portal: 'all',
+    source_groups: ['state'],
+    include_unverified: true,
+  })
 
   await page.getByRole('button', { name: 'Process queue' }).click()
   const ingestionDialog = page.getByRole('dialog', { name: 'Process ingestion queue' })

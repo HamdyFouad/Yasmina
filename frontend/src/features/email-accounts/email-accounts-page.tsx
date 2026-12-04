@@ -40,6 +40,7 @@ import {
   disconnectEmailAccount,
   fetchEmailAccounts,
   fetchEmailMessages,
+  markEmailRead,
   sendEmail,
   syncEmailAccount,
 } from '@/lib/email-accounts-api'
@@ -58,6 +59,10 @@ const MESSAGE_FILTERS = [
 ] as const
 
 type MessageFilter = (typeof MESSAGE_FILTERS)[number]['id']
+
+function isMessageFilter(value: string | null): value is MessageFilter {
+  return MESSAGE_FILTERS.some((item) => item.id === value)
+}
 
 const DATE_FORMAT = new Intl.DateTimeFormat('de-DE', {
   dateStyle: 'medium',
@@ -438,12 +443,18 @@ function MessageList({
   filter,
   onFilter,
   onReply,
+  highlightId,
+  onMarkRead,
+  markingId,
 }: {
   messages: EmailMessage[]
   count: number
   filter: MessageFilter
   onFilter: (filter: MessageFilter) => void
   onReply: (message: EmailMessage) => void
+  highlightId?: string | null
+  onMarkRead?: (message: EmailMessage) => void
+  markingId?: string | null
 }) {
   return (
     <Card>
@@ -490,8 +501,16 @@ function MessageList({
           <ul className="space-y-3">
             {messages.map((message) => {
               const sender = message.from_name ?? message.from_email
+              const highlighted = highlightId === message.id
               return (
-                <li key={message.id} className="rounded-lg border border-border p-4">
+                <li
+                  key={message.id}
+                  id={`email-message-${message.id}`}
+                  className={cn(
+                    'scroll-mt-24 rounded-lg border border-border p-4',
+                    highlighted && 'border-primary bg-primary/5 ring-2 ring-primary/40',
+                  )}
+                >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0">
                       <p className="truncate text-sm font-semibold" title={message.subject}>
@@ -502,6 +521,7 @@ function MessageList({
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      {message.is_unread ? <Badge variant="warning">Unread</Badge> : null}
                       {message.has_attachments ? (
                         <span className="inline-flex items-center gap-1">
                           <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
@@ -525,16 +545,29 @@ function MessageList({
                     {message.matched_tender_number !== null ? (
                       <Badge variant="outline">Tender: {message.matched_tender_number}</Badge>
                     ) : null}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="ml-auto"
-                      onClick={() => onReply(message)}
-                    >
-                      <Reply aria-hidden="true" />
-                      Reply
-                    </Button>
+                    <div className="ml-auto flex flex-wrap items-center gap-1">
+                      {message.is_unread && onMarkRead !== undefined ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={markingId === message.id}
+                          aria-busy={markingId === message.id}
+                          onClick={() => onMarkRead(message)}
+                        >
+                          {markingId === message.id ? (
+                            <Loader2 className="animate-spin" aria-hidden="true" />
+                          ) : (
+                            <CheckCircle2 aria-hidden="true" />
+                          )}
+                          Mark read
+                        </Button>
+                      ) : null}
+                      <Button type="button" variant="ghost" size="sm" onClick={() => onReply(message)}>
+                        <Reply aria-hidden="true" />
+                        Reply
+                      </Button>
+                    </div>
                   </div>
                 </li>
               )
@@ -550,11 +583,19 @@ export function EmailAccountsPage() {
   const [searchParams] = useSearchParams()
   const queryClient = useQueryClient()
   useAutoEmailSync(true)
-  const [selectedAccountId, setSelectedAccountId] = React.useState<string | null>(null)
-  const [filter, setFilter] = React.useState<MessageFilter>('all')
+  const deepLinkMessageId = searchParams.get('message')
+  const initialFilter = searchParams.get('filter')
+  const [selectedAccountId, setSelectedAccountId] = React.useState<string | null>(
+    searchParams.get('account'),
+  )
+  const [filter, setFilter] = React.useState<MessageFilter>(
+    isMessageFilter(initialFilter) ? initialFilter : 'all',
+  )
   const [sendOpen, setSendOpen] = React.useState(false)
   const [disconnectOpen, setDisconnectOpen] = React.useState(false)
   const [replyMessage, setReplyMessage] = React.useState<EmailMessage | null>(null)
+  const [markingId, setMarkingId] = React.useState<string | null>(null)
+  const autoMarkedRef = React.useRef<string | null>(null)
 
   const accountsQuery = useQuery({
     queryKey: ['email-accounts'],
@@ -578,6 +619,43 @@ export function EmailAccountsPage() {
     enabled: selectedAccount !== undefined,
   })
 
+  const markRead = useMutation({
+    mutationFn: (message: EmailMessage) => markEmailRead(message.id),
+    onMutate: (message) => setMarkingId(message.id),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['email-messages'] }),
+        queryClient.invalidateQueries({ queryKey: ['ops', 'notifications'] }),
+      ])
+    },
+    onError: (error) => {
+      toast.error('Could not mark the reply as read', { description: apiErrorMessage(error) })
+    },
+    onSettled: () => setMarkingId(null),
+  })
+
+  React.useEffect(() => {
+    if (deepLinkMessageId === null || autoMarkedRef.current === deepLinkMessageId) {
+      return
+    }
+    const message = messageQuery.data?.messages.find((item) => item.id === deepLinkMessageId)
+    if (message === undefined || !message.is_unread) {
+      return
+    }
+    autoMarkedRef.current = deepLinkMessageId
+    markRead.mutate(message)
+  }, [deepLinkMessageId, markRead, messageQuery.data])
+
+  React.useEffect(() => {
+    if (deepLinkMessageId === null || messageQuery.isLoading) {
+      return
+    }
+    const element = document.getElementById(`email-message-${deepLinkMessageId}`)
+    if (element !== null) {
+      element.scrollIntoView({ block: 'center' })
+    }
+  }, [deepLinkMessageId, messageQuery.data, messageQuery.isLoading])
+
   const authorize = useMutation({
     mutationFn: authorizeZohoMail,
     onSuccess: (result) => {
@@ -596,7 +674,7 @@ export function EmailAccountsPage() {
       })
       void queryClient.invalidateQueries({ queryKey: ['email-accounts'] })
       void queryClient.invalidateQueries({ queryKey: ['email-messages'] })
-      void queryClient.invalidateQueries({ queryKey: ['notifications'] })
+      void queryClient.invalidateQueries({ queryKey: ['ops', 'notifications'] })
     },
     onError: (error) => {
       toast.error('Mailbox sync failed', { description: apiErrorMessage(error) })
@@ -723,6 +801,9 @@ export function EmailAccountsPage() {
             count={messageQuery.data?.count ?? 0}
             filter={filter}
             onFilter={setFilter}
+            highlightId={deepLinkMessageId}
+            onMarkRead={(message) => markRead.mutate(message)}
+            markingId={markingId}
             onReply={(message) => {
               setReplyMessage(message)
               setSendOpen(true)

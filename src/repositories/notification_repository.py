@@ -42,6 +42,26 @@ class NotificationRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
+    async def _supplier_reply_href(self) -> str:
+        """Deep-link the operator to the newest unread linked supplier reply."""
+
+        row = (
+            await self.session.execute(
+                select(EmailMessageORM.id, EmailMessageORM.account_id)
+                .where(
+                    EmailMessageORM.direction == EmailDirection.INBOUND,
+                    EmailMessageORM.matched_supplier_id.is_not(None),
+                    EmailMessageORM.matched_tender_id.is_not(None),
+                    EmailMessageORM.is_unread.is_(True),
+                )
+                .order_by(EmailMessageORM.received_at.desc())
+                .limit(1)
+            )
+        ).first()
+        if row is None:
+            return "/email-accounts?filter=supplier"
+        return f"/email-accounts?filter=supplier&account={row.account_id}&message={row.id}"
+
     async def notifications(self) -> dict[str, Any]:
         procurement = (
             select(func.count())
@@ -52,7 +72,10 @@ class NotificationRepository:
         quarantine = (
             select(func.count())
             .select_from(TenderIngestionJobORM)
-            .where(TenderIngestionJobORM.quarantined.is_(True))
+            .where(
+                TenderIngestionJobORM.status == "failed",
+                TenderIngestionJobORM.quarantined.is_(True),
+            )
             .scalar_subquery()
         )
         dead_letter = (
@@ -108,6 +131,9 @@ class NotificationRepository:
         ).one()
 
         alerts: list[NotificationAlert] = []
+        supplier_reply_href = (
+            await self._supplier_reply_href() if supplier_reply_count else "/email-accounts?filter=supplier"
+        )
         if procurement_count:
             alerts.append(
                 NotificationAlert(
@@ -127,7 +153,7 @@ class NotificationRepository:
                     title="ClamAV quarantines",
                     message=f"{int(quarantine_count)} quarantined ingestion job(s) need review.",
                     count=int(quarantine_count),
-                    href="/ops/workers",
+                    href="/ops/workers#ingestion-quarantine",
                 )
             )
         if dead_count:
@@ -138,7 +164,7 @@ class NotificationRepository:
                     title="Dead-letter queue",
                     message=f"{int(dead_count)} ingestion job(s) exhausted their retry budget.",
                     count=int(dead_count),
-                    href="/ops/workers",
+                    href="/ops/workers#ingestion-dead-letter",
                 )
             )
         if outbox_count:
@@ -149,7 +175,7 @@ class NotificationRepository:
                     title="ERPNext outbox failures",
                     message=f"{int(outbox_count)} quotation sync job(s) failed.",
                     count=int(outbox_count),
-                    href="/ops/outbox",
+                    href="/ops/outbox?status=failed",
                 )
             )
         if overdue_count:
@@ -171,10 +197,11 @@ class NotificationRepository:
                     title="Supplier replies",
                     message=f"{int(supplier_reply_count)} unread supplier reply/replies linked to tenders.",
                     count=int(supplier_reply_count),
-                    href="/email-accounts",
+                    href=supplier_reply_href,
                 )
             )
         return {
             "alerts": [alert.as_dict() for alert in alerts],
             "count": len(alerts),
+            "total_count": sum(alert.count for alert in alerts),
         }

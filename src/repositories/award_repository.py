@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, func, or_, select, text
+from sqlalchemy import Select, exists, false, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -56,6 +56,7 @@ class AwardFilter:
     year: int | None = None
     bundesland: str | None = None
     search: str | None = None
+    cpv_prefixes: tuple[str, ...] | None = None
 
 
 _SORT_COLUMNS = {
@@ -67,12 +68,30 @@ _SORT_COLUMNS = {
 }
 
 
+def _cpv_condition(prefixes: Sequence[str]) -> Any:
+    """Match stored award CPV arrays by exact eight-digit base or family prefix."""
+
+    cleaned = [prefix for prefix in prefixes if prefix]
+    if not cleaned:
+        return false()
+    element = (
+        func.jsonb_array_elements_text(AwardedContract.cpv_codes)
+        .table_valued("value")
+        .alias("award_cpv_filter")
+    )
+    digits = func.regexp_replace(element.c.value, "[^0-9]", "", "g")
+    matches = or_(*(digits.like(f"{prefix}%") for prefix in cleaned))
+    return exists(select(1).select_from(element).where(matches).correlate(AwardedContract))
+
+
 def _conditions(filters: AwardFilter) -> list[Any]:
     conditions: list[Any] = []
     if filters.year is not None:
         conditions.append(AwardedContract.award_year == filters.year)
     if filters.bundesland:
         conditions.append(AwardedContract.winner_bundesland == filters.bundesland)
+    if filters.cpv_prefixes is not None:
+        conditions.append(_cpv_condition(filters.cpv_prefixes))
     if filters.search:
         pattern = f"%{filters.search.strip()}%"
         conditions.append(
