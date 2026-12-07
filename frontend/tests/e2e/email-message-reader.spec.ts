@@ -248,3 +248,41 @@ test('scanned PDF attachments explain why no quote was found', async ({ page }) 
   await expect(reader.getByText('No quote found', { exact: true })).toBeVisible()
   await reader.getByRole('button', { name: 'Close reader' }).click()
 })
+
+test('unparsed PDF attachments expose the extracted text for diagnosis', async ({ page }) => {
+  const preview =
+    'Quotation Q-2026-001 Item Description Qty Unit Unit Price Total 1 Toilet paper 3-ply 100 rolls 12.50 1,250.00'
+  const unparsedMessage = message({
+    attachments: [
+      {
+        attachment_id: ATTACHMENT_ID,
+        filename: 'Q-2026-001_Quotation_EN.pdf',
+        content_type: 'application/pdf',
+        size: 8192,
+        inline: false,
+        supported: true,
+        scan_status: 'clean',
+        text_status: 'extracted',
+        text_chars: 2303,
+        text_preview: preview,
+        page_count: 1,
+        table_count: 0,
+        ocr_pages: 0,
+        error: null,
+      },
+    ],
+    parsed_quote: null,
+    quote_parse_status: 'no_quote_found',
+  })
+  await login(page, fixtures.admin)
+  await mockMailbox(page, unparsedMessage, [])
+
+  await page.goto(`/email-accounts?account=${ACCOUNT_ID}`)
+  await expect(page.getByText('No quote found', { exact: true }).first()).toBeVisible()
+
+  const previewDetails = page.getByText('Extracted text preview', { exact: true })
+  await expect(previewDetails).toBeVisible()
+  await expect(page.getByText(preview)).toBeHidden()
+  await previewDetails.click()
+  await expect(page.getByText(preview)).toBeVisible()
+})
