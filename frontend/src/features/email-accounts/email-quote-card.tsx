@@ -9,10 +9,25 @@ import { useAuth } from '@/features/auth/auth-context'
 import { apiErrorMessage } from '@/lib/api-error'
 import { reparseEmailMessage } from '@/lib/email-accounts-api'
 import { formatCurrency, titleCase } from '@/lib/utils'
-import type { EmailMessage } from '@/types/email'
+import type { EmailAttachment, EmailMessage } from '@/types/email'
 
 function confidenceLabel(value: number): string {
   return `${Math.round(Math.max(0, Math.min(1, value)) * 100)}% confidence`
+}
+
+function describeAttachment(attachment: EmailAttachment): string {
+  if (attachment.text_status === 'extracted') {
+    return `${attachment.text_chars.toLocaleString('de-DE')} characters of text extracted`
+  }
+  if (attachment.text_status === 'no_text') {
+    return attachment.error ?? 'no text layer (scanned file)'
+  }
+  if (attachment.text_status === 'unsupported') return 'file type is not parsed for quotes'
+  if (attachment.text_status === 'quarantined') return 'blocked by the malware scan'
+  if (attachment.text_status === 'too_large') return 'file is too large to parse'
+  if (attachment.text_status === 'download_failed') return 'download from Zoho failed'
+  if (attachment.text_status === 'failed') return attachment.error ?? 'text extraction failed'
+  return 'not parsed yet'
 }
 
 export function EmailQuoteCard({ message }: { message: EmailMessage }) {
@@ -21,17 +36,43 @@ export function EmailQuoteCard({ message }: { message: EmailMessage }) {
   const quote = message.parsed_quote
   const extracted = message.quote_parse_status === 'extracted' && quote !== null
   const canReparse = hasRole('admin', 'sales')
+  const attachments = message.attachments ?? []
 
   const reparse = useMutation({
     mutationFn: () => reparseEmailMessage(message.id),
     onSuccess: async (result) => {
-      toast.success(
-        result.status === 'extracted'
-          ? result.draft_offer_created
-            ? 'Supplier quote extracted and draft offer created'
-            : 'Supplier quote re-parsed'
-          : 'No supplier quote found in this message',
+      const parsedAttachments = (result.message.attachments ?? []).filter(
+        (attachment) => attachment.text_status === 'extracted',
       )
+      const scannedPdf = (result.message.attachments ?? []).find(
+        (attachment) =>
+          attachment.filename.toLowerCase().endsWith('.pdf') &&
+          (attachment.text_status === 'no_text' || attachment.text_status === 'failed'),
+      )
+      if (result.status === 'extracted') {
+        toast.success(
+          result.draft_offer_created
+            ? 'Supplier quote extracted and draft offer created'
+            : 'Supplier quote re-parsed',
+          {
+            description:
+              parsedAttachments.length > 0
+                ? `Parsed ${parsedAttachments.map((attachment) => attachment.filename).join(', ')}`
+                : undefined,
+          },
+        )
+      } else if (scannedPdf !== undefined) {
+        toast.warning('No quote found in the PDF text', {
+          description: `${scannedPdf.filename}: ${scannedPdf.error ?? 'no extractable text layer'}`,
+        })
+      } else {
+        toast.warning('No supplier quote found in this message', {
+          description:
+            attachments.length > 0
+              ? 'The attachments did not contain a readable quotation. Open them to read the content.'
+              : 'The body contains no structured quotation.',
+        })
+      }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['email-messages'] }),
         queryClient.invalidateQueries({ queryKey: ['email-accounts'] }),
@@ -139,10 +180,22 @@ export function EmailQuoteCard({ message }: { message: EmailMessage }) {
           ) : null}
         </>
       ) : (
-        <p className="mt-2 text-xs text-muted-foreground">
-          No structured supplier quotation was found in this reply. Re-run the parser after the
-          message is synced again, or use the action below.
-        </p>
+        <>
+          <p className="mt-2 text-xs text-muted-foreground">
+            No structured supplier quotation was found in this reply. Re-run the parser after the
+            message is synced again, or use the action below.
+          </p>
+          {attachments.length > 0 ? (
+            <ul className="mt-2 space-y-1 text-xs text-muted-foreground">
+              {attachments.map((attachment) => (
+                <li key={attachment.attachment_id} className="break-words">
+                  <span className="font-medium text-foreground">{attachment.filename}</span>:{' '}
+                  {describeAttachment(attachment)}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </>
       )}
 
       <div className="mt-3 flex flex-wrap items-center gap-2">

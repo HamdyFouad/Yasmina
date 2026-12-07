@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -284,6 +285,7 @@ class EmailMessageView:
     received_at: datetime
     is_unread: bool
     has_attachments: bool
+    attachments: tuple[dict[str, Any], ...]
     parsed_quote_json: dict[str, Any] | None
     quote_parse_status: str | None
     draft_offer_id: UUID | None
@@ -313,6 +315,7 @@ class EmailMessageView:
             "received_at": self.received_at.isoformat(),
             "is_unread": self.is_unread,
             "has_attachments": self.has_attachments,
+            "attachments": list(self.attachments),
             "parsed_quote": self.parsed_quote_json,
             "quote_parse_status": self.quote_parse_status,
             "draft_offer_id": str(self.draft_offer_id) if self.draft_offer_id else None,
@@ -350,6 +353,7 @@ class EmailMessageRepository:
         has_attachments: bool,
         matched_supplier_id: UUID | None,
         matched_tender_id: UUID | None,
+        attachments: Sequence[Mapping[str, Any]] | None = None,
         commit: bool = True,
     ) -> EmailMessage:
         row = (
@@ -382,6 +386,7 @@ class EmailMessageRepository:
                 received_at=received_at,
                 is_unread=is_unread,
                 has_attachments=has_attachments,
+                attachments_json=[dict(item) for item in attachments or ()],
                 matched_supplier_id=matched_supplier_id,
                 matched_tender_id=matched_tender_id,
             )
@@ -400,6 +405,8 @@ class EmailMessageRepository:
             row.received_at = received_at
             row.is_unread = is_unread
             row.has_attachments = has_attachments
+            if attachments is not None:
+                row.attachments_json = [dict(item) for item in attachments]
             row.matched_supplier_id = matched_supplier_id or row.matched_supplier_id
             row.matched_tender_id = matched_tender_id or row.matched_tender_id
         if commit:
@@ -407,6 +414,30 @@ class EmailMessageRepository:
         else:
             await self.session.flush()
         return row
+
+    async def update_attachments(
+        self,
+        message_id: UUID,
+        attachments: Sequence[Mapping[str, Any]],
+    ) -> None:
+        """Replace the stored attachment metadata for one synced message."""
+
+        row = await self.session.get(EmailMessage, message_id)
+        if row is None:
+            return
+        row.attachments_json = [dict(item) for item in attachments]
+        row.has_attachments = bool(attachments)
+        await self.session.commit()
+
+    async def update_body(self, message_id: UUID, body_text: str) -> None:
+        """Store a fuller body fetched during a re-parse."""
+
+        row = await self.session.get(EmailMessage, message_id)
+        if row is None:
+            return
+        row.body_text = body_text
+        row.snippet = body_text[:280]
+        await self.session.commit()
 
     def _statement(
         self,
@@ -494,6 +525,7 @@ class EmailMessageRepository:
                 received_at=row[0].received_at,
                 is_unread=row[0].is_unread,
                 has_attachments=row[0].has_attachments,
+                attachments=tuple(row[0].attachments_json or ()),
                 parsed_quote_json=row[0].parsed_quote_json,
                 quote_parse_status=row[0].quote_parse_status,
                 draft_offer_id=row[0].draft_offer_id,

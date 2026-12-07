@@ -2158,6 +2158,9 @@ class EmailMessage(Base):
     has_attachments: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
+    attachments_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
     parsed_quote_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     quote_parse_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
     draft_offer_id: Mapped[UUID | None] = mapped_column(

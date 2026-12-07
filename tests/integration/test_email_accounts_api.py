@@ -23,7 +23,14 @@ from src.repositories.email_repository import (
     ConnectedEmailAccountView,
     EmailMessageView,
 )
-from src.services.email_accounts import EmailAccountServiceError, EmailSyncResult
+from src.services.email_accounts import (
+    EmailAccountServiceError,
+    EmailAttachmentBlocked,
+    EmailAttachmentData,
+    EmailAttachmentUnavailable,
+    EmailNotFoundError,
+    EmailSyncResult,
+)
 from src.services.email_oauth import (
     InMemoryOAuthStateStore,
     build_state_nonce,
@@ -84,7 +91,39 @@ MESSAGE = EmailMessageView(
     body_text="We can offer.",
     received_at=NOW,
     is_unread=True,
-    has_attachments=False,
+    has_attachments=True,
+    attachments=(
+        {
+            "attachment_id": "a-1",
+            "filename": "angebot.pdf",
+            "content_type": "application/pdf",
+            "size": 2048,
+            "inline": False,
+            "supported": True,
+            "scan_status": "clean",
+            "text_status": "extracted",
+            "text_chars": 1200,
+            "page_count": 2,
+            "table_count": 1,
+            "ocr_pages": 0,
+            "error": None,
+        },
+        {
+            "attachment_id": "a-2",
+            "filename": "scan.pdf",
+            "content_type": "application/pdf",
+            "size": 4096,
+            "inline": False,
+            "supported": True,
+            "scan_status": "clean",
+            "text_status": "no_text",
+            "text_chars": 0,
+            "page_count": 1,
+            "table_count": 0,
+            "ocr_pages": 0,
+            "error": "PDF has no text layer (scanned image); OCR is unavailable on this host",
+        },
+    ),
     parsed_quote_json={
         "line_items": [
             {
@@ -150,6 +189,7 @@ class FakeService:
         self.sent: list[dict[str, object]] = []
         self.disconnected: list[object] = []
         self.reparsed: list[tuple[object, str]] = []
+        self.attachments: list[tuple[object, str, str, bool]] = []
 
     async def connect_code(self, code: str, *, actor: str, region_domain: str):
         self.connected.append((code, actor, region_domain))
@@ -173,6 +213,31 @@ class FakeService:
     async def reparse_message(self, message_id, *, actor: str):
         self.reparsed.append((message_id, actor))
         return MESSAGE, True, True
+
+    async def attachment_bytes(
+        self,
+        message_id,
+        attachment_id,
+        *,
+        actor: str,
+        download: bool = False,
+    ):
+        self.attachments.append((message_id, attachment_id, actor, download))
+        if attachment_id == "missing":
+            raise EmailNotFoundError("attachment not found")
+        if attachment_id == "infected":
+            raise EmailAttachmentBlocked("attachment failed the malware scan (Eicar-Test)")
+        if attachment_id == "offline":
+            raise EmailAttachmentUnavailable(
+                "attachment malware scan is currently unavailable; refusing to open it"
+            )
+        if attachment_id == "broken":
+            raise EmailAccountServiceError("attachment download failed: Zoho 500")
+        return EmailAttachmentData(
+            data=b"%PDF-1.4 quote body",
+            filename="angebot.pdf",
+            content_type="application/pdf",
+        )
 
     async def disconnect(self, account_id, *, actor: str):
         self.disconnected.append((account_id, actor))
@@ -313,6 +378,12 @@ def test_sync_send_messages_and_disconnect() -> None:
     assert listed.json()["messages"][0]["quote_parse_status"] == "extracted"
     assert listed.json()["messages"][0]["draft_offer_number"] == "DRAFT-ABC123"
     assert listed.json()["messages"][0]["parsed_quote"]["line_items"][0]["unit_price_net"] == "25.60"
+    attachments = listed.json()["messages"][0]["attachments"]
+    assert attachments[0]["filename"] == "angebot.pdf"
+    assert attachments[0]["text_status"] == "extracted"
+    assert attachments[0]["text_chars"] == 1200
+    assert attachments[1]["text_status"] == "no_text"
+    assert attachments[1]["error"].startswith("PDF has no text layer")
     assert messages.filters["direction"] is EmailDirection.INBOUND
     assert messages.filters["supplier_replies"] is True
     assert sent.status_code == 200
@@ -380,3 +451,66 @@ def test_sync_failure_returns_structured_502_detail() -> None:
     assert response.status_code == 502, response.text
     assert "Mailbox sync failed" in response.json()["detail"]
     assert "Zoho Mail API returned 403" in response.json()["detail"]
+
+
+def test_attachment_view_streams_inline_and_supports_download() -> None:
+    client, _, service, settings, _ = make_client()
+    headers = auth(settings, Role.SALES)
+    with client:
+        inline = client.get(
+            f"/api/v1/email-accounts/messages/{MESSAGE.id}/attachments/a-1",
+            headers=headers,
+        )
+        download = client.get(
+            f"/api/v1/email-accounts/messages/{MESSAGE.id}/attachments/a-1",
+            params={"download": "true"},
+            headers=headers,
+        )
+
+    assert inline.status_code == 200, inline.text
+    assert inline.content == b"%PDF-1.4 quote body"
+    assert inline.headers["content-type"] == "application/pdf"
+    assert inline.headers["content-disposition"].startswith("inline;")
+    assert 'filename="angebot.pdf"' in inline.headers["content-disposition"]
+    assert inline.headers["x-content-type-options"] == "nosniff"
+    assert inline.headers["cache-control"] == "no-store"
+    assert download.status_code == 200, download.text
+    assert download.headers["content-disposition"].startswith("attachment;")
+    assert service.attachments == [
+        (MESSAGE.id, "a-1", "admin-user", False),
+        (MESSAGE.id, "a-1", "admin-user", True),
+    ]
+
+
+def test_attachment_view_errors_are_structured() -> None:
+    client, _, _, settings, _ = make_client()
+    headers = auth(settings, Role.VIEWER)
+    with client:
+        missing = client.get(
+            f"/api/v1/email-accounts/messages/{MESSAGE.id}/attachments/missing",
+            headers=headers,
+        )
+        infected = client.get(
+            f"/api/v1/email-accounts/messages/{MESSAGE.id}/attachments/infected",
+            headers=headers,
+        )
+        offline = client.get(
+            f"/api/v1/email-accounts/messages/{MESSAGE.id}/attachments/offline",
+            headers=headers,
+        )
+        broken = client.get(
+            f"/api/v1/email-accounts/messages/{MESSAGE.id}/attachments/broken",
+            headers=headers,
+        )
+        anonymous = client.get(
+            f"/api/v1/email-accounts/messages/{MESSAGE.id}/attachments/a-1",
+        )
+
+    assert missing.status_code == 404
+    assert infected.status_code == 422
+    assert "malware scan" in infected.json()["detail"]
+    assert offline.status_code == 503
+    assert "scan is currently unavailable" in offline.json()["detail"]
+    assert broken.status_code == 502
+    assert "download failed" in broken.json()["detail"]
+    assert anonymous.status_code == 401

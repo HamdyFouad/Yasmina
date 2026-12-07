@@ -261,6 +261,38 @@ class ZohoMessageContent:
     html: str | None
     text: str | None
     subject: str | None = None
+    folder_id: str | None = None
+    attachments: tuple[ZohoAttachment, ...] = ()
+
+
+def _attachments_from(data: dict[str, Any]) -> list[ZohoAttachment]:
+    """Parse Zoho attachment rows from content/attachmentinfo payloads."""
+
+    rows = data.get("attachments")
+    if not isinstance(rows, list):
+        return []
+    result: list[ZohoAttachment] = []
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        attachment_id = _first(item, "attachmentId", "attachment_id", "id")
+        name = _first(item, "attachmentName", "attachment_name", "name")
+        if attachment_id is None or name is None:
+            continue
+        size_raw = _first(item, "attachmentSize", "attachment_size", "size")
+        try:
+            size = int(size_raw) if size_raw is not None else None
+        except (TypeError, ValueError):
+            size = None
+        result.append(
+            ZohoAttachment(
+                attachment_id=str(attachment_id),
+                name=str(name),
+                size=size,
+                inline=_as_bool(_first(item, "isInline", "inline", "is_inline")),
+            )
+        )
+    return result
 
 
 def _scope_list(raw: str | None) -> tuple[str, ...]:
@@ -734,6 +766,10 @@ class ZohoMailClient:
                 if _first(item, "subject", "messageSubject")
                 else None
             ),
+            folder_id=(
+                str(_first(item, "folderId", "folder_id")) if _first(item, "folderId", "folder_id") else None
+            ),
+            attachments=tuple(_attachments_from(item)),
         )
 
     async def attachment_info(
@@ -754,30 +790,7 @@ class ZohoMailClient:
             )
         )
         data = payload if isinstance(payload, dict) else {}
-        rows = data.get("attachments")
-        if not isinstance(rows, list):
-            return []
-        result: list[ZohoAttachment] = []
-        for item in rows:
-            if not isinstance(item, dict):
-                continue
-            attachment_id = _first(item, "attachmentId", "attachment_id", "id")
-            name = _first(item, "attachmentName", "attachment_name", "name")
-            if attachment_id is None or name is None:
-                continue
-            size_raw = _first(item, "attachmentSize", "attachment_size", "size")
-            try:
-                size = int(size_raw) if size_raw is not None else None
-            except (TypeError, ValueError):
-                size = None
-            result.append(
-                ZohoAttachment(
-                    attachment_id=str(attachment_id),
-                    name=str(name),
-                    size=size,
-                )
-            )
-        return result
+        return _attachments_from(data)
 
     async def download_attachment(
         self,

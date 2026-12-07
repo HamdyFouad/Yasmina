@@ -11,6 +11,7 @@ from uuid import uuid4
 import pytest
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
+from reportlab.pdfgen import canvas
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle
 from sqlalchemy import delete, select
 
@@ -247,10 +248,11 @@ async def test_email_sync_send_and_linking() -> None:
 
 
 class QuoteFakeMail(FakeMail):
-    def __init__(self, tender_number: str) -> None:
+    def __init__(self, tender_number: str, *, from_email: str = "supplier@example.de") -> None:
         super().__init__(tender_number)
         self.started_at = datetime.now(UTC)
         self.calls = 0
+        self.from_email = from_email
 
     async def messages(  # type: ignore[no-untyped-def]
         self,
@@ -272,7 +274,7 @@ class QuoteFakeMail(FakeMail):
                 message_id="quote-in-1",
                 thread_id="quote-thread-1",
                 folder_id="inbox",
-                from_email="supplier@example.de",
+                from_email=self.from_email,
                 from_name="Supplier",
                 to_emails=("sales@oneeuro.net",),
                 cc_emails=(),
@@ -501,11 +503,14 @@ class AttachmentMail(QuoteFakeMail):
         *,
         filename: str = "quote.csv",
         payload: bytes | None = None,
+        from_email: str = "supplier@example.de",
+        body_text: str = "Please see the attached quotation.",
     ) -> None:
-        super().__init__(tender_number)
+        super().__init__(tender_number, from_email=from_email)
         self.downloaded = 0
         self.filename = filename
         self.payload = payload
+        self.body_text = body_text
 
     async def messages(  # type: ignore[no-untyped-def]
         self,
@@ -558,7 +563,7 @@ class AttachmentMail(QuoteFakeMail):
         return ZohoMessageContent(
             message_id=message_id,
             html=None,
-            text="Please see the attached quotation.",
+            text=self.body_text,
             subject=f"Re: RFQ {self.tender_number}",
         )
 
@@ -920,7 +925,7 @@ async def test_email_sync_extracts_pdf_attachment_quote_into_draft_offer() -> No
             supplier = Supplier(
                 id=supplier_id,
                 name=f"PDF-SUP-{suffix}",
-                email="pdf-supplier@example.de",
+                email=f"pdf-supplier-{suffix}@example.de",
                 country_code="DE",
             )
             tender = Tender(
@@ -957,6 +962,7 @@ async def test_email_sync_extracts_pdf_attachment_quote_into_draft_offer() -> No
                 tender.tender_number,
                 filename="angebot-1778283.pdf",
                 payload=_quote_pdf_bytes(),
+                from_email=f"pdf-supplier-{suffix}@example.de",
             )
             service = EmailAccountService(
                 session,
@@ -977,6 +983,20 @@ async def test_email_sync_extracts_pdf_attachment_quote_into_draft_offer() -> No
             messages = await service.messages.list_messages(tender_id=tender_id)
             assert len(messages) == 1
             message = messages[0]
+            assert len(message.attachments) == 1
+            attachment_meta = message.attachments[0]
+            assert attachment_meta["filename"] == "angebot-1778283.pdf"
+            assert attachment_meta["text_status"] == "extracted"
+            assert attachment_meta["scan_status"] == "clean"
+            assert attachment_meta["text_chars"] > 0
+            assert attachment_meta["content_type"] == "application/pdf"
+            fetched_attachment = await service.attachment_bytes(
+                message.id,
+                "a-1",
+                actor="test",
+            )
+            assert fetched_attachment.data.startswith(b"%PDF")
+            assert fetched_attachment.filename == "angebot-1778283.pdf"
             parsed = message.parsed_quote_json
             assert parsed is not None
             assert len(parsed["line_items"]) >= 2
@@ -992,7 +1012,7 @@ async def test_email_sync_extracts_pdf_attachment_quote_into_draft_offer() -> No
             offer = stored.offer
             assert offer.supplier_id == supplier_id
             assert offer.supplier_name == f"PDF-SUP-{suffix}"
-            assert offer.supplier_email == "pdf-supplier@example.de"
+            assert offer.supplier_email == f"pdf-supplier-{suffix}@example.de"
             assert offer.source_email_id == message.id
             assert offer.source_email_subject is not None
             assert "angebot-1778283.pdf" in (offer.notes or "")
@@ -1087,5 +1107,118 @@ async def test_email_sync_refreshes_after_a_401_and_retries() -> None:
         if account_id is not None:
             async with factory() as session:
                 await EmailAccountRepository(session).delete(account_id)
+                await session.commit()
+        await dispose_engine()
+
+
+def _scan_only_pdf() -> bytes:
+    buffer = BytesIO()
+    document = canvas.Canvas(buffer, pagesize=A4)
+    document.rect(72, 700, 200, 50, stroke=1, fill=0)
+    document.showPage()
+    document.save()
+    return buffer.getvalue()
+
+
+async def test_email_sync_records_scanned_pdf_status_and_keeps_full_body() -> None:
+    suffix = datetime.now(UTC).strftime("%H%M%S%f")
+    config = settings()
+    factory = get_session_factory(config)
+    supplier_id = uuid4()
+    tender_id = uuid4()
+    account_id = None
+    long_body = (
+        "Vielen Dank fuer Ihre Anfrage.\n" + ("Wir liefern die Ware gerne.\n" * 120) + "Freundliche Gruesse"
+    )
+    try:
+        async with factory() as session:
+            supplier = Supplier(
+                id=supplier_id,
+                name=f"SCAN-SUP-{suffix}",
+                email=f"scan-supplier-{suffix}@example.de",
+                country_code="DE",
+            )
+            tender = Tender(
+                id=tender_id,
+                tender_number=f"TENDER-SCAN-{suffix}",
+                title="Hygiene paper",
+                client_name="Stadt Muster",
+                procedure=ProcurementProcedure.OPEN_PROCEDURE,
+                source_format=TenderSourceFormat.PORTAL,
+                submission_deadline=datetime.now(UTC) + timedelta(days=10),
+                currency=Currency.EUR,
+                status=TenderStatus.PUBLISHED,
+                vat_rate=Decimal("0.1900"),
+                cpv_codes=["33760000"],
+                metadata_json={},
+            )
+            session.add_all([supplier, tender])
+            await session.commit()
+
+            cipher = EmailTokenCipher.from_settings(config)
+            accounts = EmailAccountRepository(session)
+            account = await accounts.upsert_connected(
+                email_address=f"sales+scan-{suffix}@oneeuro.net",
+                display_name="Sales scan",
+                provider_account_id="scan-42",
+                scopes=("ZohoMail.accounts.READ", "ZohoMail.messages.ALL"),
+                encrypted_access_token=cipher.encrypt("access-1"),
+                encrypted_refresh_token=cipher.encrypt("refresh-1"),
+                token_expires_at=datetime.now(UTC) + timedelta(hours=1),
+                connected_by="admin",
+            )
+            account_id = account.id
+            mail = AttachmentMail(
+                tender.tender_number,
+                filename="scan.pdf",
+                payload=_scan_only_pdf(),
+                from_email=f"scan-supplier-{suffix}@example.de",
+                body_text=long_body,
+            )
+            service = EmailAccountService(
+                session,
+                config,
+                oauth=FakeOAuth(),  # type: ignore[arg-type]
+                mail=mail,  # type: ignore[arg-type]
+                cipher=cipher,
+                scanner=FakeScanner(),  # type: ignore[arg-type]
+            )
+
+            result = await service.sync_account(account.id, actor="test")
+            assert result.attachments_scanned == 1
+            assert result.quotes_extracted == 0
+
+            messages = await service.messages.list_messages(tender_id=tender_id)
+            assert len(messages) == 1
+            message = messages[0]
+            assert message.quote_parse_status == "no_quote_found"
+            assert message.has_attachments is True
+            assert len(message.attachments) == 1
+            entry = message.attachments[0]
+            assert entry["filename"] == "scan.pdf"
+            assert entry["text_status"] == "no_text"
+            assert "no text layer" in entry["error"]
+            assert message.body_text == long_body
+            assert len(message.body_text or "") > 1000
+            assert (message.body_text or "").endswith("Freundliche Gruesse")
+
+            view, created, extracted = await service.reparse_message(message.id, actor="test")
+            assert created is False
+            assert extracted is False
+            assert view.quote_parse_status == "no_quote_found"
+            assert len(view.attachments) == 1
+            assert view.attachments[0]["text_status"] == "no_text"
+
+            await accounts.delete(account.id)
+            account_id = None
+            await session.execute(delete(Tender).where(Tender.id == tender_id))
+            await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
+            await session.commit()
+    finally:
+        if account_id is not None:
+            async with factory() as session:
+                await EmailAccountRepository(session).delete(account_id)
+                await session.execute(delete(Tender).where(Tender.id == tender_id))
+                await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
                 await session.commit()
         await dispose_engine()

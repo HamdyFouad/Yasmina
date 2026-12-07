@@ -7,7 +7,7 @@ from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 
 from src.api.deps import (
     get_app_settings,
@@ -28,6 +28,8 @@ from src.repositories.email_repository import (
 from src.services.email_accounts import (
     EmailAccountService,
     EmailAccountServiceError,
+    EmailAttachmentBlocked,
+    EmailAttachmentUnavailable,
     EmailNotFoundError,
     EmailReauthRequired,
 )
@@ -233,6 +235,52 @@ async def reparse_email_message(
         "draft_offer_created": draft_offer_created,
         "message": message.as_dict(),
     }
+
+
+@router.get("/messages/{message_id}/attachments/{attachment_id}")
+async def download_email_attachment(
+    message_id: UUID,
+    attachment_id: str,
+    download: bool = Query(default=False),
+    principal: Principal = Depends(require_roles(Role.ADMIN, Role.SALES, Role.APPROVER, Role.VIEWER)),
+    service: EmailAccountService = Depends(get_email_account_service),
+) -> Response:
+    """Stream one attachment inline (viewer) or as a download, after a clean scan."""
+
+    try:
+        attachment = await service.attachment_bytes(
+            message_id,
+            attachment_id,
+            actor=principal.sub,
+            download=download,
+        )
+    except EmailNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except EmailAttachmentUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except EmailAttachmentBlocked as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+    except EmailAccountServiceError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    disposition = "attachment" if download else "inline"
+    safe_name = attachment.filename.replace('"', "'").replace("\r", " ").replace("\n", " ")
+    encoded = quote(attachment.filename, safe="")
+    return Response(
+        content=attachment.data,
+        media_type=attachment.content_type,
+        headers={
+            "Content-Disposition": (f"{disposition}; filename=\"{safe_name}\"; filename*=UTF-8''{encoded}"),
+            "Content-Length": str(len(attachment.data)),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.post("/{account_id}/sync")

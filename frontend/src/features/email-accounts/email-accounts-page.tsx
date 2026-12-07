@@ -7,6 +7,7 @@ import {
   Inbox,
   Loader2,
   Mail,
+  MailOpen,
   Paperclip,
   RefreshCw,
   Reply,
@@ -31,6 +32,8 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
+import { EmailAttachments } from '@/features/email-accounts/email-attachments'
+import { EmailMessageReader } from '@/features/email-accounts/email-message-reader'
 import { EmailQuoteCard } from '@/features/email-accounts/email-quote-card'
 import { NativeEmailDialog } from '@/features/email-accounts/native-email-dialog'
 import { useAutoEmailSync } from '@/features/email-accounts/use-auto-email-sync'
@@ -443,6 +446,7 @@ function MessageList({
   filter,
   onFilter,
   onReply,
+  onRead,
   highlightId,
   onMarkRead,
   markingId,
@@ -452,6 +456,7 @@ function MessageList({
   filter: MessageFilter
   onFilter: (filter: MessageFilter) => void
   onReply: (message: EmailMessage) => void
+  onRead: (message: EmailMessage) => void
   highlightId?: string | null
   onMarkRead?: (message: EmailMessage) => void
   markingId?: string | null
@@ -525,7 +530,9 @@ function MessageList({
                       {message.has_attachments ? (
                         <span className="inline-flex items-center gap-1">
                           <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
-                          Attachment
+                          {(message.attachments ?? []).length > 0
+                            ? `${(message.attachments ?? []).length} attachment(s)`
+                            : 'Attachment'}
                         </span>
                       ) : null}
                       <time dateTime={message.received_at}>{formatTimestamp(message.received_at)}</time>
@@ -534,6 +541,22 @@ function MessageList({
                   <p className="mt-2 line-clamp-2 text-sm text-muted-foreground">
                     {message.snippet || '(no preview)'}
                   </p>
+                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => onRead(message)}
+                    >
+                      <MailOpen aria-hidden="true" />
+                      Read full message
+                    </Button>
+                    <span className="text-xs text-muted-foreground">
+                      {(message.body_text ?? message.snippet ?? '').length.toLocaleString('de-DE')}{' '}
+                      characters
+                    </span>
+                  </div>
+                  <EmailAttachments message={message} className="mt-2" />
                   <EmailQuoteCard message={message} />
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     <Badge variant={message.direction === 'inbound' ? 'default' : 'secondary'}>
@@ -594,6 +617,7 @@ export function EmailAccountsPage() {
   const [sendOpen, setSendOpen] = React.useState(false)
   const [disconnectOpen, setDisconnectOpen] = React.useState(false)
   const [replyMessage, setReplyMessage] = React.useState<EmailMessage | null>(null)
+  const [readerMessage, setReaderMessage] = React.useState<EmailMessage | null>(null)
   const [markingId, setMarkingId] = React.useState<string | null>(null)
   const autoMarkedRef = React.useRef<string | null>(null)
 
@@ -808,8 +832,16 @@ export function EmailAccountsPage() {
               setReplyMessage(message)
               setSendOpen(true)
             }}
+            onRead={(message) => setReaderMessage(message)}
           />
         )
+      ) : null}
+
+      {readerMessage !== null ? (
+        <EmailMessageReader
+          message={readerMessage}
+          onClose={() => setReaderMessage(null)}
+        />
       ) : null}
 
       <SendEmailDialog

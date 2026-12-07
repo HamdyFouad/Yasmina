@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import logging
+import mimetypes
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -21,6 +22,7 @@ from src.integrations.clamav_client import ClamAVError, ClamAVScanner
 from src.models.email_quotes import ExtractedSupplierQuote
 from src.models.enums import (
     AuditEventType,
+    DocumentExtractionStatus,
     EmailAccountStatus,
     EmailDirection,
     EmailProvider,
@@ -37,6 +39,7 @@ from src.services.audit_service import AuditService, AuditServiceError
 from src.services.email_oauth import (
     EmailTokenCipher,
     ZohoAccount,
+    ZohoAttachment,
     ZohoMailClient,
     ZohoMailError,
     ZohoMessageContent,
@@ -51,11 +54,15 @@ from src.services.email_quote_parser import (
     ParsedEmailQuote,
     QuoteAttachmentText,
 )
+from src.services.pdf_text import ocr_available
 from src.services.tender_documents import extract_document_text
 
 __all__ = [
     "EmailAccountService",
     "EmailAccountServiceError",
+    "EmailAttachmentBlocked",
+    "EmailAttachmentData",
+    "EmailAttachmentUnavailable",
     "EmailNotFoundError",
     "EmailReauthRequired",
     "EmailSyncResult",
@@ -77,6 +84,14 @@ class EmailNotFoundError(EmailAccountServiceError):
 
 class EmailReauthRequired(EmailAccountServiceError):
     """Raised when Zoho rejects a refresh token."""
+
+
+class EmailAttachmentUnavailable(EmailAccountServiceError):
+    """Raised when an attachment cannot be served safely right now."""
+
+
+class EmailAttachmentBlocked(EmailAccountServiceError):
+    """Raised when an attachment fails the malware scan."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +118,15 @@ class EmailSyncResult:
             "quotes_extracted": self.quotes_extracted,
             "draft_offers_created": self.draft_offers_created,
         }
+
+
+@dataclass(frozen=True, slots=True)
+class EmailAttachmentData:
+    """Scanned attachment bytes ready to be streamed to an authenticated user."""
+
+    data: bytes
+    filename: str
+    content_type: str
 
 
 def strip_html(value: str | None) -> str:
@@ -463,10 +487,22 @@ class EmailAccountService:
                 content = await self._content(account, actor, summary)
                 body = content.text or strip_html(content.html) or summary.summary
                 subject = summary.subject or content.subject or "(no subject)"
+                folder_id = summary.folder_id or content.folder_id
+                attachment_metadata: tuple[dict[str, Any], ...] = ()
                 attachment_texts: tuple[QuoteAttachmentText, ...] = ()
-                if direction is EmailDirection.INBOUND and summary.has_attachments and summary.folder_id:
-                    attachment_texts, scanned = await self._attachment_texts(
-                        account, actor=actor, summary=summary
+                looks_attached = "attach" in body.casefold() or "anhang" in body.casefold()
+                wants_attachments = (
+                    summary.has_attachments
+                    or bool(content.attachments)
+                    or (looks_attached and bool(folder_id))
+                )
+                if direction is EmailDirection.INBOUND and folder_id and wants_attachments:
+                    attachment_metadata, attachment_texts, scanned = await self._attachment_details(
+                        account,
+                        actor=actor,
+                        summary=summary,
+                        folder_id=folder_id,
+                        content=content,
                     )
                     attachments_scanned += scanned
                 attachment_body = "\n".join(item.text for item in attachment_texts)
@@ -495,7 +531,7 @@ class EmailAccountService:
                     account_id=account.id,
                     provider_message_id=summary.message_id,
                     provider_thread_id=summary.thread_id,
-                    folder_id=summary.folder_id,
+                    folder_id=folder_id,
                     direction=direction,
                     from_email=summary.from_email,
                     from_name=summary.from_name,
@@ -506,9 +542,10 @@ class EmailAccountService:
                     body_text=body,
                     received_at=summary.received_at,
                     is_unread=summary.is_unread,
-                    has_attachments=summary.has_attachments,
+                    has_attachments=summary.has_attachments or bool(attachment_metadata),
                     matched_supplier_id=supplier_id,
                     matched_tender_id=tender_id,
+                    attachments=attachment_metadata,
                 )
                 stored += 1
                 if last_received is None or summary.received_at > last_received:
@@ -608,86 +645,161 @@ class EmailAccountService:
             start += len(batch)
         return summaries[:max_messages]
 
-    async def _attachment_texts(
+    async def _attachment_details(
         self,
         account: ConnectedEmailAccount,
         *,
         actor: str,
         summary: ZohoMessageSummary,
-    ) -> tuple[tuple[QuoteAttachmentText, ...], int]:
-        if self.scanner is None or not summary.folder_id:
-            return (), 0
+        folder_id: str | None,
+        content: ZohoMessageContent | None = None,
+    ) -> tuple[tuple[dict[str, Any], ...], tuple[QuoteAttachmentText, ...], int]:
+        """Download, scan and text-extract one message's attachments.
+
+        Metadata is always returned (even for skipped/unsupported files) so the
+        dashboard can list attachments and explain why no quote was parsed.
+        """
+
+        if not folder_id:
+            return (), (), 0
         account_id = account.provider_account_id or ""
+        attachments: list[ZohoAttachment] = []
         try:
-            attachments = await self._with_fresh_token(
-                account,
-                actor,
-                lambda token: self.mail.attachment_info(
-                    token,
-                    account_id,
-                    summary.folder_id or "",
-                    summary.message_id,
-                ),
+            attachments = list(
+                await self._with_fresh_token(
+                    account,
+                    actor,
+                    lambda token: self.mail.attachment_info(
+                        token,
+                        account_id,
+                        folder_id,
+                        summary.message_id,
+                    ),
+                )
             )
         except ZohoMailError as exc:
             logger.warning("attachment info failed message=%s: %s", summary.message_id, exc)
-            return (), 0
-        extracted: list[QuoteAttachmentText] = []
-        scanned = 0
+        if not attachments and content is not None:
+            attachments = list(content.attachments)
+
         supported = {".pdf", ".xlsx", ".xls", ".csv", ".docx"}
+        max_bytes = self.settings.email_sync_attachment_max_bytes
+        metadata: list[dict[str, Any]] = []
+        texts: list[QuoteAttachmentText] = []
+        scanned = 0
         for attachment in attachments:
-            suffix = Path(attachment.name).suffix.casefold()
-            if suffix not in supported:
+            filename = Path(attachment.name).name or "attachment"
+            suffix = Path(filename).suffix.casefold()
+            content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+            entry: dict[str, Any] = {
+                "attachment_id": attachment.attachment_id,
+                "filename": filename,
+                "content_type": content_type,
+                "size": attachment.size,
+                "inline": attachment.inline,
+                "supported": suffix in supported,
+                "scan_status": "skipped",
+                "text_status": "not_attempted",
+                "text_chars": 0,
+                "page_count": None,
+                "table_count": None,
+                "ocr_pages": None,
+                "error": None,
+            }
+            if attachment.size is not None and attachment.size > max_bytes:
+                entry["text_status"] = "too_large"
+                entry["error"] = f"attachment exceeds {max_bytes} bytes"
+                metadata.append(entry)
                 continue
-            if (
-                attachment.size is not None
-                and attachment.size > self.settings.email_sync_attachment_max_bytes
-            ):
-                logger.warning("attachment too large message=%s name=%s", summary.message_id, attachment.name)
-                continue
+
             attachment_id = attachment.attachment_id
 
             async def download(token: str, attachment_id: str = attachment_id) -> bytes:
                 return await self.mail.download_attachment(
                     token,
                     account_id,
-                    summary.folder_id or "",
+                    folder_id or "",
                     summary.message_id,
                     attachment_id,
                 )
 
             try:
                 data = await self._with_fresh_token(account, actor, download)
-            except ZohoMailError as exc:
-                logger.warning("attachment download failed message=%s: %s", summary.message_id, exc)
+            except (ZohoMailError, EmailAccountServiceError) as exc:
+                entry["text_status"] = "download_failed"
+                entry["error"] = str(exc)[:500]
+                metadata.append(entry)
                 continue
-            if len(data) > self.settings.email_sync_attachment_max_bytes:
+            if len(data) > max_bytes:
+                entry["text_status"] = "too_large"
+                entry["error"] = f"attachment exceeds {max_bytes} bytes"
+                metadata.append(entry)
                 continue
             scanned += 1
+
+            if self.scanner is not None:
+                try:
+                    verdict = await self.scanner.scan_bytes(data)
+                except ClamAVError as exc:
+                    # Text extraction works on bytes in memory and never serves
+                    # them, so an unavailable scanner must not hide quotes. The
+                    # viewer endpoint still fails closed for such attachments.
+                    entry["scan_status"] = "unavailable"
+                    entry["error"] = f"malware scan unavailable: {exc}"[:500]
+                    logger.warning(
+                        "attachment scan unavailable message=%s name=%s: %s",
+                        summary.message_id,
+                        filename,
+                        exc,
+                    )
+                else:
+                    entry["scan_status"] = "clean" if verdict.clean else "infected"
+                    if not verdict.clean:
+                        entry["text_status"] = "quarantined"
+                        entry["error"] = f"malware signature {verdict.signature or 'detected'}"
+                        metadata.append(entry)
+                        continue
+
+            if suffix not in supported:
+                entry["text_status"] = "unsupported"
+                metadata.append(entry)
+                continue
             try:
-                verdict = await self.scanner.scan_bytes(data)
-            except ClamAVError as exc:
-                logger.warning(
-                    "attachment scan failed message=%s name=%s: %s", summary.message_id, attachment.name, exc
+                result = await run_in_threadpool(
+                    extract_document_text,
+                    filename,
+                    data,
+                    text_limit=self.settings.email_sync_attachment_text_limit,
                 )
+            except Exception as exc:  # extraction must never break the sync
+                entry["text_status"] = "failed"
+                entry["error"] = str(exc)[:500]
+                metadata.append(entry)
                 continue
-            if not verdict.clean:
-                logger.warning(
-                    "attachment quarantined message=%s name=%s signature=%s",
-                    summary.message_id,
-                    attachment.name,
-                    verdict.signature,
-                )
-                continue
-            result = await run_in_threadpool(
-                extract_document_text,
-                attachment.name,
-                data,
-                text_limit=self.settings.email_sync_attachment_text_limit,
-            )
+
+            extra = result.metadata or {}
+            entry["page_count"] = extra.get("page_count")
+            entry["table_count"] = extra.get("table_count")
+            entry["ocr_pages"] = extra.get("ocr_pages")
             if result.text:
-                extracted.append(QuoteAttachmentText(filename=attachment.name, text=result.text))
-        return tuple(extracted), scanned
+                entry["text_status"] = "extracted"
+                entry["text_chars"] = len(result.text)
+                texts.append(QuoteAttachmentText(filename=filename, text=result.text))
+            elif result.status is DocumentExtractionStatus.FAILED:
+                entry["text_status"] = "failed"
+                entry["error"] = (result.error or "text extraction failed")[:500]
+            else:
+                entry["text_status"] = "no_text"
+                if suffix == ".pdf":
+                    entry["error"] = (
+                        "PDF has no text layer (scanned image); OCR is unavailable on this host"
+                        if not ocr_available()
+                        else "PDF text layer and OCR produced no text"
+                    )
+                else:
+                    entry["error"] = (result.error or "no readable text")[:500]
+            metadata.append(entry)
+        return tuple(metadata), tuple(texts), scanned
 
     async def _parse_and_create_draft(
         self,
@@ -776,8 +888,21 @@ class EmailAccountService:
                 )
                 content = await self._content(account, actor, summary)
                 body_html = content.html
-                if row.has_attachments and row.folder_id:
-                    attachments, _ = await self._attachment_texts(account, actor=actor, summary=summary)
+                folder_id = row.folder_id or content.folder_id
+                if folder_id and (
+                    row.has_attachments or bool(content.attachments) or summary.has_attachments
+                ):
+                    metadata, attachments, _ = await self._attachment_details(
+                        account,
+                        actor=actor,
+                        summary=summary,
+                        folder_id=folder_id,
+                        content=content,
+                    )
+                    await self.messages.update_attachments(row.id, metadata)
+                if content.text and len(content.text) > len(row.body_text or ""):
+                    await self.messages.update_body(row.id, content.text)
+                    row.body_text = content.text
             except (ZohoMailError, EmailAccountServiceError) as exc:
                 logger.warning("reparse refresh failed message=%s: %s", message_id, exc)
         context = (
@@ -865,6 +990,76 @@ class EmailAccountService:
                 text=summary.summary or None,
                 subject=summary.subject or None,
             )
+
+    async def attachment_bytes(
+        self,
+        message_id: UUID,
+        attachment_id: str,
+        *,
+        actor: str,
+        download: bool = False,
+    ) -> EmailAttachmentData:
+        """Fetch one stored attachment for viewing/download after a clean scan."""
+
+        row = await self.messages.get(message_id)
+        if row is None:
+            raise EmailNotFoundError("email message not found")
+        account = await self.accounts.get(row.account_id)
+        if account is None:
+            raise EmailNotFoundError("connected email account not found")
+        metadata = next(
+            (
+                item
+                for item in (row.attachments_json or ())
+                if str(item.get("attachment_id")) == str(attachment_id)
+            ),
+            None,
+        )
+        if metadata is None:
+            raise EmailNotFoundError("attachment not found")
+        filename = str(metadata.get("filename") or "attachment")
+        content_type = str(metadata.get("content_type") or "application/octet-stream")
+        if not account.provider_account_id or not row.folder_id:
+            raise EmailAccountServiceError("attachment is not available from the mailbox")
+
+        async def fetch(token: str) -> bytes:
+            return await self.mail.download_attachment(
+                token,
+                account.provider_account_id or "",
+                row.folder_id or "",
+                row.provider_message_id,
+                str(attachment_id),
+            )
+
+        try:
+            data = await self._with_fresh_token(account, actor, fetch)
+        except ZohoMailError as exc:
+            raise EmailAccountServiceError(f"attachment download failed: {exc}") from exc
+        if self.scanner is not None:
+            try:
+                verdict = await self.scanner.scan_bytes(data)
+            except ClamAVError as exc:
+                raise EmailAttachmentUnavailable(
+                    "attachment malware scan is currently unavailable; refusing to open it"
+                ) from exc
+            if not verdict.clean:
+                raise EmailAttachmentBlocked(
+                    f"attachment failed the malware scan ({verdict.signature or 'infected'})"
+                )
+        try:
+            await self.audit.append(
+                event_type=AuditEventType.EMAIL_ATTACHMENT_VIEWED,
+                actor=actor,
+                entity_type="email_message",
+                entity_id=str(row.id),
+                payload={
+                    "attachment": filename,
+                    "action": "download" if download else "view",
+                },
+            )
+        except AuditServiceError:
+            logger.warning("attachment audit append failed", exc_info=True)
+        return EmailAttachmentData(data=data, filename=filename, content_type=content_type)
 
     async def send_message(
         self,
@@ -1028,6 +1223,7 @@ class EmailAccountService:
             received_at=row.received_at,
             is_unread=row.is_unread,
             has_attachments=row.has_attachments,
+            attachments=tuple(row.attachments_json or ()),
             parsed_quote_json=row.parsed_quote_json,
             quote_parse_status=row.quote_parse_status,
             draft_offer_id=row.draft_offer_id,

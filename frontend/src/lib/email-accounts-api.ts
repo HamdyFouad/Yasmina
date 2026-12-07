@@ -2,6 +2,7 @@ import { api } from '@/lib/api-client'
 import type {
   ConnectedEmailAccount,
   EmailAccountsResponse,
+  EmailAttachment,
   EmailMessage,
   EmailMessagesResponse,
   EmailOAuthAuthorizeResponse,
@@ -89,3 +90,46 @@ export async function fetchEmailMessages(
 }
 
 export type { EmailMessage }
+
+export interface EmailAttachmentBlob {
+  blob: Blob
+  filename: string
+  contentType: string
+}
+
+function dispositionFilename(header: string | null | undefined): string | null {
+  if (!header) return null
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(header)?.[1]
+  const plain = /filename="?([^";]+)"?/i.exec(header)?.[1]
+  const raw = encoded ?? plain
+  if (raw === undefined) return null
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
+
+export async function fetchEmailAttachment(
+  messageId: string,
+  attachment: EmailAttachment,
+  download = false,
+): Promise<EmailAttachmentBlob> {
+  const response = await api.get<Blob>(
+    `/email-accounts/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(
+      attachment.attachment_id,
+    )}`,
+    {
+      params: download ? { download: true } : {},
+      responseType: 'blob',
+    },
+  )
+  const header = response.headers['content-disposition']
+  const filename =
+    dispositionFilename(typeof header === 'string' ? header : null) ?? attachment.filename
+  const contentType =
+    typeof response.headers['content-type'] === 'string' && response.headers['content-type']
+      ? response.headers['content-type']
+      : attachment.content_type || 'application/octet-stream'
+  return { blob: response.data, filename, contentType }
+}

@@ -43,6 +43,34 @@ export type EmailDirection = 'inbound' | 'outbound'
 
 export type EmailQuoteParseStatus = 'extracted' | 'no_quote_found'
 
+export type EmailAttachmentTextStatus =
+  | 'extracted'
+  | 'no_text'
+  | 'unsupported'
+  | 'failed'
+  | 'quarantined'
+  | 'too_large'
+  | 'download_failed'
+  | 'not_attempted'
+
+export type EmailAttachmentScanStatus = 'skipped' | 'clean' | 'infected' | 'unavailable'
+
+export interface EmailAttachment {
+  attachment_id: string
+  filename: string
+  content_type: string
+  size: number | null
+  inline: boolean
+  supported: boolean
+  scan_status: EmailAttachmentScanStatus
+  text_status: EmailAttachmentTextStatus
+  text_chars: number
+  page_count: number | null
+  table_count: number | null
+  ocr_pages: number | null
+  error: string | null
+}
+
 export interface EmailQuoteLine {
   position_number: string | null
   description: string
@@ -86,6 +114,7 @@ export interface EmailMessage {
   received_at: string
   is_unread: boolean
   has_attachments: boolean
+  attachments: EmailAttachment[]
   parsed_quote: ParsedSupplierQuote | null
   quote_parse_status: EmailQuoteParseStatus | null
   draft_offer_id: string | null

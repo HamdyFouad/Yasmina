@@ -94,6 +94,7 @@ def test_initial_migration_renders_offline(monkeypatch) -> None:  # type: ignore
     assert "CREATE TABLE awarded_contracts" in sql
     assert "CREATE TABLE private_opportunities" in sql
     assert "CREATE TABLE private_sources" in sql
+    assert "ALTER TABLE email_messages ADD COLUMN attachments_json" in sql
     assert "uq_private_sources_url" in sql
     assert "ALTER TABLE private_opportunities ADD COLUMN private_source_id" in sql
     assert "fk_private_opportunities_private_source_id" in sql

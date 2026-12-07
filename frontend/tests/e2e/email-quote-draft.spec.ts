@@ -229,7 +229,10 @@ test('shows extracted quote and opens the auto-created draft offer', async ({ pa
   await page.getByText('Extraction evidence').click()
   await expect(page.getByText('PDF attachment: angebot-1778283.pdf', { exact: false })).toBeVisible()
 
-  await page.goto('/offers')
+  // Navigate in-app so the short-lived access token is reused (a full reload
+  // races the rotating refresh cookie with the pending notification requests).
+  await page.getByRole('link', { name: 'Offers', exact: true }).click()
+  await expect(page).toHaveURL(/\/offers/)
   await expect(page.getByText(OFFER_NUMBER).first()).toBeVisible()
   await expect(page.getByText('Draft').first()).toBeVisible()
   await expect(page.getByText('Supplier GmbH').first()).toBeVisible()
