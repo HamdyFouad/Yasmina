@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from uuid import UUID
 
 import pytest
 from sqlalchemy import delete, func, select
@@ -12,13 +13,17 @@ from sqlalchemy import delete, func, select
 from src.config import Settings
 from src.db import dispose_engine, get_session_factory
 from src.models.enums import PrivateCompanyType, PrivateOpportunityStatus, PrivateRecordType
-from src.models.orm import AuditLog, Customer, PrivateOpportunity, Supplier
+from src.models.orm import AuditLog, Customer, PrivateOpportunity, PrivateSource, Supplier
 from src.repositories.private_purchase_repository import (
     PrivateOpportunityFilter,
     PrivateOpportunityInput,
     PrivateOpportunityRepository,
 )
-from src.services.private_procurement import PrivateProcurementService
+from src.repositories.private_source_repository import PrivateSourceRepository
+from src.services.private_procurement import (
+    PrivateFetchedPage,
+    PrivateProcurementService,
+)
 
 DATABASE_URL = os.getenv("YASMINA_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(
@@ -328,5 +333,157 @@ async def test_private_csv_import_is_idempotent_and_preserves_workflow() -> None
                     PrivateOpportunity.source_domain.in_([domain, supplier_domain])
                 )
             )
+            await session.commit()
+        await dispose_engine()
+
+
+class _PageFetcher:
+    """Deterministic stand-in for the robots-aware web fetcher."""
+
+    def __init__(self, pages: dict[str, PrivateFetchedPage]) -> None:
+        self.pages = pages
+        self.fetched: list[str] = []
+
+    async def search(self, *args: object, **kwargs: object) -> list[object]:
+        return []
+
+    async def fetch(self, url: str) -> PrivateFetchedPage:
+        self.fetched.append(url)
+        return self.pages[url]
+
+
+def _page(url: str, title: str, body: str, *, html: str | None = None) -> PrivateFetchedPage:
+    return PrivateFetchedPage(
+        url=url,
+        final_url=url,
+        title=title,
+        text=body,
+        html=html or f"<html><body><p>{body}</p></body></html>",
+        status_code=200,
+    )
+
+
+async def test_private_sources_persist_fetch_and_delete_without_data_loss() -> None:
+    suffix = datetime.now(UTC).strftime("%H%M%S%f")
+    config = settings()
+    factory = get_session_factory(config)
+    domain = f"custom-source-{suffix}.example"
+    source_url = f"https://{domain}/"
+    child_url = f"https://{domain}/rfq/reinigung-2026"
+    pages = {
+        source_url: _page(
+            source_url,
+            "Lieferantenportal",
+            "Lieferantenportal des Unternehmens mit Ausschreibungen und RFQs.",
+            html=(
+                "<html><body><p>Lieferantenportal mit Ausschreibungen.</p>"
+                '<a href="/rfq/reinigung-2026">Ausschreibung Reinigung 2026</a>'
+                "</body></html>"
+            ),
+        ),
+        child_url: _page(
+            child_url,
+            "Ausschreibung Reinigung 2026",
+            "Ausschreibung Reinigungsmittel und Müllsäcke. Abgabefrist: 15.03.2026. "
+            "Lieferung an Musterstraße 12, 80331 München. CPV 19640000.",
+        ),
+    }
+    try:
+        async with factory() as session:
+            service = PrivateProcurementService(
+                session,
+                config,
+                source=_PageFetcher(pages),
+                sources=PrivateSourceRepository(session),
+            )
+            created = await service.add_source(
+                url=source_url,
+                record_type="corporate_buyer_portal",
+                name="Custom Buyer",
+                cpv_categories=["waste_bags"],
+                bundesland="Bayern",
+                notes="Test portal",
+                actor="tester",
+            )
+            source_id = UUID(created["id"])
+            assert created["cpv_categories"] == ["waste_bags"]
+            assert created["cpv_codes"] == []
+
+            first = await service.fetch_sources(actor="tester")
+            assert first["count"] == 1
+            assert first["inserted"] == 2
+            assert first["updated"] == 0
+            assert first["sources"][0]["status"] == "ok"
+
+            session.expire_all()
+            rows = (
+                (
+                    await session.execute(
+                        select(PrivateOpportunity).where(PrivateOpportunity.source_domain == domain)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert len(rows) == 2
+            assert {row.source_url for row in rows} == {source_url, child_url}
+            assert all(str(row.private_source_id) == str(source_id) for row in rows)
+            rfq = next(row for row in rows if row.source_url == child_url)
+            assert rfq.deadline_date == date(2026, 3, 15)
+            assert rfq.bundesland == "Bayern"
+            assert rfq.company_name == "Custom Buyer"
+            assert rfq.private_source_id == source_id
+
+            listing = await service.list_sources()
+            assert listing["count"] == 1
+            assert listing["enabled"] == 1
+            assert listing["sources"][0]["opportunity_count"] == 2
+            assert listing["sources"][0]["status"] == "ok"
+
+            second = await service.fetch_sources(actor="tester")
+            assert second["inserted"] == 0
+            assert second["updated"] == 2
+
+            before = await session.scalar(
+                select(func.count())
+                .select_from(PrivateOpportunity)
+                .where(PrivateOpportunity.source_domain == domain)
+            )
+            matching = PrivateOpportunityFilter(cpv_prefixes=("1964",))
+            assert await PrivateOpportunityRepository(session).list_opportunities(matching, limit=10)
+            unrelated = PrivateOpportunityFilter(cpv_prefixes=("9091",))
+            await PrivateOpportunityRepository(session).list_opportunities(unrelated, limit=10)
+            after = await session.scalar(
+                select(func.count())
+                .select_from(PrivateOpportunity)
+                .where(PrivateOpportunity.source_domain == domain)
+            )
+            assert before == after == 2
+
+            disabled = await service.set_source_enabled(source_id, False, actor="tester")
+            assert disabled["enabled"] is False
+            skipped = await service.fetch_sources(actor="tester")
+            assert skipped["count"] == 0
+
+            deleted = await service.delete_source(source_id, actor="tester")
+            assert deleted["deleted"] is True
+            session.expire_all()
+            remaining = (
+                (
+                    await session.execute(
+                        select(PrivateOpportunity).where(PrivateOpportunity.source_domain == domain)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert len(remaining) == 2
+            assert all(row.private_source_id is None for row in remaining)
+    finally:
+        async with factory() as session:
+            await session.execute(
+                delete(PrivateOpportunity).where(PrivateOpportunity.source_domain == domain)
+            )
+            await session.execute(delete(PrivateSource).where(PrivateSource.source_domain == domain))
             await session.commit()
         await dispose_engine()

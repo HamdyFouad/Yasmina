@@ -103,6 +103,39 @@ async def test_private_purchases_migration_upgrades_and_downgrades() -> None:
                 "SELECT 1 FROM pg_constraint "
                 "WHERE conname='ck_private_opportunities_private_volume_non_negative'"
             )
+            assert await conn.fetchval("SELECT to_regclass('public.private_sources') IS NOT NULL")
+            source_columns = {
+                row["column_name"]
+                for row in await conn.fetch(
+                    "SELECT column_name FROM information_schema.columns WHERE table_name='private_sources'"
+                )
+            }
+            assert {
+                "name",
+                "url",
+                "source_domain",
+                "record_type",
+                "cpv_categories",
+                "cpv_codes",
+                "bundesland",
+                "notes",
+                "enabled",
+                "status",
+                "last_error",
+                "last_fetched_at",
+                "fetched_count",
+                "inserted_count",
+                "updated_count",
+                "created_by",
+            } <= source_columns
+            assert await conn.fetchval("SELECT 1 FROM pg_constraint WHERE conname='uq_private_sources_url'")
+            assert await conn.fetchval(
+                "SELECT 1 FROM pg_constraint WHERE conname='fk_private_opportunities_private_source_id'"
+            )
+            assert await conn.fetchval(
+                "SELECT 1 FROM information_schema.columns "
+                "WHERE table_name='private_opportunities' AND column_name='private_source_id'"
+            )
         finally:
             await conn.close()
 
@@ -110,6 +143,7 @@ async def test_private_purchases_migration_upgrades_and_downgrades() -> None:
         conn = await asyncpg.connect(target_dsn)
         try:
             assert await conn.fetchval("SELECT to_regclass('public.private_opportunities') IS NULL") is True
+            assert await conn.fetchval("SELECT to_regclass('public.private_sources') IS NULL") is True
             # Existing award data and supplier relationship column survive the downgrade.
             assert await conn.fetchval("SELECT to_regclass('public.awarded_contracts') IS NOT NULL")
             assert await conn.fetchval(
@@ -123,6 +157,7 @@ async def test_private_purchases_migration_upgrades_and_downgrades() -> None:
         conn = await asyncpg.connect(target_dsn)
         try:
             assert await conn.fetchval("SELECT to_regclass('public.private_opportunities') IS NOT NULL")
+            assert await conn.fetchval("SELECT to_regclass('public.private_sources') IS NOT NULL")
         finally:
             await conn.close()
     finally:

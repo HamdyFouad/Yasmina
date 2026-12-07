@@ -82,6 +82,7 @@ export interface PrivateDiscoveryResult {
   updated: number
   skipped: number
   errors: string[]
+  sources?: PrivateSourceFetchResult | null
 }
 
 export interface PrivateImportSummary {
@@ -94,6 +95,64 @@ export interface PrivateImportSummary {
   errors: string[]
   record_types: Record<string, number>
   cpv_categories: string[]
+}
+
+export type PrivateSourceStatus =
+  | 'new'
+  | 'ok'
+  | 'partial'
+  | 'robots_denied'
+  | 'blocked'
+  | 'unreachable'
+  | 'error'
+
+export interface PrivateSource {
+  id: string
+  name: string
+  url: string
+  source_domain: string
+  record_type: PrivateRecordType
+  cpv_categories: string[]
+  cpv_codes: string[]
+  bundesland: string | null
+  notes: string | null
+  enabled: boolean
+  status: PrivateSourceStatus
+  last_error: string | null
+  last_fetched_at: string | null
+  fetched_count: number
+  inserted_count: number
+  updated_count: number
+  opportunity_count: number
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface PrivateSourceListResponse {
+  sources: PrivateSource[]
+  count: number
+  enabled: number
+}
+
+export interface PrivateSourceRun {
+  source_id: string
+  name: string
+  url: string
+  status: PrivateSourceStatus
+  fetched: number
+  inserted: number
+  updated: number
+  errors: string[]
+}
+
+export interface PrivateSourceFetchResult {
+  sources: PrivateSourceRun[]
+  count: number
+  fetched: number
+  inserted: number
+  updated: number
+  skipped: number
+  errors: string[]
 }
 
 export interface PrivateOutreachDraft {

@@ -20,6 +20,9 @@ from src.api.schemas import (
     PrivateDiscoveryPayload,
     PrivateOutreachGeneratePayload,
     PrivateOutreachSavePayload,
+    PrivateSourceFetchPayload,
+    PrivateSourcePayload,
+    PrivateSourceStatusPayload,
     PrivateStatusPayload,
 )
 from src.api.security import Principal, Role
@@ -54,6 +57,10 @@ RecordTypeFilter = Literal[
 
 def _not_found() -> HTTPException:
     return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="private opportunity not found")
+
+
+def _source_not_found() -> HTTPException:
+    return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="private source not found")
 
 
 def _value_error(exc: ValueError) -> HTTPException:
@@ -204,10 +211,95 @@ async def discover_private_purchases(
             bundesland=body.bundesland,
             keyword=body.keyword,
             max_results=body.max_results,
+            include_sources=body.include_sources,
             actor=principal.sub,
         )
     except ValueError as exc:
         raise _value_error(exc) from exc
+
+
+@router.get("/sources")
+async def list_private_sources(
+    principal: Principal = Depends(require_roles(*READ_ROLES)),
+    service: PrivateProcurementService = Depends(get_private_purchases_service),
+) -> dict[str, Any]:
+    """List the operator-added private source URLs and their fetch state."""
+
+    return await service.list_sources()
+
+
+@router.post("/sources", status_code=status.HTTP_201_CREATED)
+async def create_private_source(
+    payload: PrivateSourcePayload,
+    principal: Principal = Depends(require_roles(*WRITE_ROLES)),
+    service: PrivateProcurementService = Depends(get_private_purchases_service),
+) -> dict[str, Any]:
+    """Register a private portal/RFQ/supplier URL for direct fetching."""
+
+    try:
+        return await service.add_source(
+            url=payload.url,
+            record_type=payload.record_type,
+            name=payload.name,
+            cpv_categories=payload.cpv_categories,
+            cpv_codes=payload.cpv_codes,
+            bundesland=payload.bundesland,
+            notes=payload.notes,
+            actor=principal.sub,
+        )
+    except ValueError as exc:
+        raise _value_error(exc) from exc
+
+
+@router.post("/sources/fetch")
+async def fetch_private_sources(
+    payload: PrivateSourceFetchPayload | None = None,
+    principal: Principal = Depends(require_roles(*WRITE_ROLES)),
+    service: PrivateProcurementService = Depends(get_private_purchases_service),
+) -> dict[str, Any]:
+    """Fetch all (or selected) enabled custom sources with per-source isolation."""
+
+    body = payload or PrivateSourceFetchPayload()
+    try:
+        return await service.fetch_sources(
+            source_ids=body.source_ids or None,
+            actor=principal.sub,
+        )
+    except ValueError as exc:
+        raise _value_error(exc) from exc
+
+
+@router.patch("/sources/{source_id}")
+async def update_private_source(
+    source_id: UUID,
+    payload: PrivateSourceStatusPayload,
+    principal: Principal = Depends(require_roles(*WRITE_ROLES)),
+    service: PrivateProcurementService = Depends(get_private_purchases_service),
+) -> dict[str, Any]:
+    """Enable or disable a custom source without touching its opportunities."""
+
+    try:
+        return await service.set_source_enabled(
+            source_id,
+            payload.enabled,
+            actor=principal.sub,
+        )
+    except LookupError as exc:
+        raise _source_not_found() from exc
+
+
+@router.delete("/sources/{source_id}")
+async def delete_private_source(
+    source_id: UUID,
+    principal: Principal = Depends(require_roles(*WRITE_ROLES)),
+    service: PrivateProcurementService = Depends(get_private_purchases_service),
+) -> dict[str, Any]:
+    """Remove a custom source; already fetched opportunities are kept."""
+
+    try:
+        return await service.delete_source(source_id, actor=principal.sub)
+    except LookupError as exc:
+        raise _source_not_found() from exc
 
 
 @router.post("/import")

@@ -284,6 +284,10 @@ class Settings(BaseSettings):
         "bund.de,ted.europa.eu,europa.eu,service.bund.de,evergabe-online.de"
     )
     private_discovery_request_delay_seconds: float = Field(default=1.5, ge=0.0, le=60.0)
+    # Operator-added custom sources (budget: pages followed per source and the
+    # maximum number of enabled sources touched by one run).
+    private_source_max_pages: int = Field(default=4, ge=0, le=20)
+    private_source_max_sources: int = Field(default=100, ge=1, le=500)
 
     # --- HITL approval -----------------------------------------------------
     # The API signs approvals with the private key held server-side; the public

@@ -2,6 +2,7 @@ import * as React from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ExternalLink,
+  Link2,
   Loader2,
   Mail,
   MapPin,
@@ -48,14 +49,23 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
+import {
+  COMPANY_TYPE_LABELS,
+  STATUS_LABELS,
+  TYPE_LABELS,
+  statusTone,
+} from '@/features/private-purchases/labels'
 import { PrivatePurchasesImportDialog } from '@/features/private-purchases/private-purchases-import-dialog'
+import { PrivateSourceDialog } from '@/features/private-purchases/private-source-dialog'
 import { CpvFilter } from '@/features/tenders/cpv-filter'
 import { useCpvFilterState } from '@/features/tenders/use-cpv-filter-state'
 import { apiErrorMessage } from '@/lib/api-error'
+import { BUNDESLAENDER } from '@/lib/bundeslaender'
 import { downloadExport, type ExportFormat } from '@/lib/export-download'
 import {
   discoverPrivatePurchases,
   fetchPrivatePurchases,
+  fetchPrivateSources,
   generatePrivateDraft,
   promotePrivateCustomer,
   promotePrivateSupplier,
@@ -73,52 +83,6 @@ import type {
 } from '@/types/private-purchases'
 
 const PAGE_LIMIT = 100
-const BUNDESLAENDER = [
-  'Baden-Württemberg',
-  'Bayern',
-  'Berlin',
-  'Brandenburg',
-  'Bremen',
-  'Hamburg',
-  'Hessen',
-  'Mecklenburg-Vorpommern',
-  'Niedersachsen',
-  'Nordrhein-Westfalen',
-  'Rheinland-Pfalz',
-  'Saarland',
-  'Sachsen',
-  'Sachsen-Anhalt',
-  'Schleswig-Holstein',
-  'Thüringen',
-]
-const STATUS_LABELS: Record<string, string> = {
-  new: 'New',
-  reviewed: 'Reviewed',
-  contacted: 'Contacted',
-  promoted: 'Promoted',
-  archived: 'Archived',
-}
-const TYPE_LABELS: Record<string, string> = {
-  private_rfp: 'Private RFP',
-  corporate_buyer_portal: 'Buyer portal',
-  private_supplier: 'Private supplier',
-}
-const COMPANY_TYPE_LABELS: Record<string, string> = {
-  private_enterprise: 'Private enterprise',
-  manufacturer: 'Manufacturer',
-  wholesaler: 'Wholesaler',
-  hospitality_healthcare: 'Hospitality / Healthcare',
-  facility_service: 'Facility service',
-  b2b_marketplace: 'B2B marketplace',
-  other: 'Other',
-}
-
-function statusTone(status: string): 'default' | 'secondary' | 'warning' | 'success' {
-  if (status === 'new') return 'default'
-  if (status === 'contacted') return 'warning'
-  if (status === 'promoted') return 'success'
-  return 'secondary'
-}
 
 function recordTone(type: string): 'default' | 'secondary' | 'warning' {
   if (type === 'private_supplier') return 'secondary'
@@ -490,6 +454,7 @@ export function PrivatePurchasesPage() {
   const [draftOpportunity, setDraftOpportunity] = React.useState<PrivateOpportunity | null>(null)
   const [draft, setDraft] = React.useState<PrivateDraftResponse | null>(null)
   const [importOpen, setImportOpen] = React.useState(false)
+  const [sourceOpen, setSourceOpen] = React.useState(false)
 
   const categoriesQuery = useQuery({
     queryKey: ['tenders', 'cpv-categories'],
@@ -497,6 +462,10 @@ export function PrivatePurchasesPage() {
     staleTime: 300_000,
   })
   const cpv = useCpvFilterState(categoriesQuery.data?.categories ?? [])
+  const sourcesQuery = useQuery({
+    queryKey: ['private-purchases', 'sources'],
+    queryFn: fetchPrivateSources,
+  })
 
   const updateParam = (key: string, value: string): void => {
     const next = new URLSearchParams(searchParams)
@@ -542,17 +511,20 @@ export function PrivatePurchasesPage() {
       })
     },
     onSuccess: async (result) => {
+      const sourceCount = result.sources?.count ?? 0
+      const sourceSuffix = sourceCount > 0 ? ` · ${sourceCount} custom source(s) fetched` : ''
       if (result.errors.length > 0) {
         toast.error('Private discovery completed with errors', {
           description: result.errors.slice(0, 2).join(' · '),
         })
       } else if (result.stored === 0) {
         toast.warning('No private leads stored', {
-          description: 'The search returned no private-sector pages for the selected filters.',
+          description:
+            'The search and the custom sources returned no private-sector pages for the selected filters.',
         })
       } else {
         toast.success('Private discovery complete', {
-          description: `${result.stored} lead(s) stored: ${result.inserted} new, ${result.updated} updated.`,
+          description: `${result.stored} lead(s) stored: ${result.inserted} new, ${result.updated} updated${sourceSuffix}.`,
         })
       }
       await queryClient.invalidateQueries({ queryKey: ['private-purchases'] })
@@ -628,10 +600,19 @@ export function PrivatePurchasesPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Private Purchases"
-        description="Discover private-sector RFPs, corporate buyer portals and B2B suppliers across DACH/EU — separate from public tenders."
+        title="Private Sector"
+        description="Private-sector RFPs, corporate buyer portals and B2B suppliers from custom source URLs and CPV-driven discovery — separate from public tenders."
         actions={
           <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setSourceOpen(true)}
+            >
+              <Link2 aria-hidden="true" />
+              Add Source URL
+            </Button>
             <Button
               type="button"
               size="sm"
@@ -653,7 +634,7 @@ export function PrivatePurchasesPage() {
               ) : (
                 <Play aria-hidden="true" />
               )}
-              Run Private Discovery
+              Run Private Discovery & Fetch
             </Button>
             <ExportMenu onExport={handleExport} />
           </div>
@@ -666,7 +647,7 @@ export function PrivatePurchasesPage() {
         </p>
       ) : null}
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <Metric
           label="Total private leads"
           value={stats?.total ?? 0}
@@ -681,6 +662,11 @@ export function PrivatePurchasesPage() {
           label="Suppliers & manufacturers"
           value={stats?.private_supplier ?? 0}
           hint="Private manufacturers, wholesalers and B2B suppliers."
+        />
+        <Metric
+          label="Custom sources"
+          value={sourcesQuery.data?.enabled ?? 0}
+          hint={`${sourcesQuery.data?.count ?? 0} registered · fetched directly with robots compliance.`}
         />
         <Metric
           label="Top Bundesland"
@@ -956,6 +942,8 @@ export function PrivatePurchasesPage() {
       {importOpen ? (
         <PrivatePurchasesImportDialog onClose={() => setImportOpen(false)} />
       ) : null}
+
+      {sourceOpen ? <PrivateSourceDialog onClose={() => setSourceOpen(false)} /> : null}
     </div>
   )
 }

@@ -93,6 +93,10 @@ def test_initial_migration_renders_offline(monkeypatch) -> None:  # type: ignore
     assert "ALTER TABLE tenders ADD COLUMN document_access_reason" in sql
     assert "CREATE TABLE awarded_contracts" in sql
     assert "CREATE TABLE private_opportunities" in sql
+    assert "CREATE TABLE private_sources" in sql
+    assert "uq_private_sources_url" in sql
+    assert "ALTER TABLE private_opportunities ADD COLUMN private_source_id" in sql
+    assert "fk_private_opportunities_private_source_id" in sql
     assert "uq_awarded_contracts_portal_notice" in sql
     assert "uq_private_opportunities_source_url" in sql
     assert "ALTER TABLE suppliers ADD COLUMN relationship_type" in sql
@@ -114,6 +118,6 @@ def test_initial_migration_renders_offline(monkeypatch) -> None:  # type: ignore
     assert sql.rstrip().endswith("COMMIT;")
 
     # Every domain table is created exactly once.
-    assert sql.count("CREATE TABLE ") == 45  # 44 domain tables + alembic_version
+    assert sql.count("CREATE TABLE ") == 46  # 45 domain tables + alembic_version
 
     reset_settings_cache()

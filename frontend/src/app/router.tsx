@@ -108,6 +108,15 @@ export const router = createBrowserRouter([
             ),
           },
           {
+            path: 'private-sector',
+            element: (
+              <LazyPage>
+                <PrivatePurchasesPage />
+              </LazyPage>
+            ),
+          },
+          {
+            // Backwards-compatible path for links created before the rename.
             path: 'private-purchases',
             element: (
               <LazyPage>

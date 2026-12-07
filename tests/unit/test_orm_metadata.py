@@ -52,6 +52,7 @@ EXPECTED_TABLES = {
     "email_messages",
     "awarded_contracts",
     "private_opportunities",
+    "private_sources",
 }
 
 

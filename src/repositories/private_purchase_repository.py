@@ -55,6 +55,7 @@ class PrivateOpportunityInput:
     estimated_volume_net: Decimal | None = None
     currency: str = "EUR"
     raw_metadata: dict[str, Any] = field(default_factory=dict)
+    private_source_id: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +144,7 @@ def _values(record: PrivateOpportunityInput) -> dict[str, Any]:
         "estimated_volume_net": record.estimated_volume_net,
         "currency": record.currency or "EUR",
         "raw_metadata": record.raw_metadata,
+        "private_source_id": record.private_source_id,
     }
 
 
@@ -184,8 +186,14 @@ class PrivateOpportunityRepository:
         if not records:
             return 0, 0
         # A company/domain/type is one durable lead even if search results use
-        # different deep links; reuse the first stored source_url.
-        domains = {record.source_domain for record in records if record.source_domain}
+        # different deep links; reuse the first stored source_url. Custom
+        # sources are exempt: each of their pages is a distinct opportunity
+        # (an RFQ listing legitimately holds many URLs for one buyer).
+        domains = {
+            record.source_domain
+            for record in records
+            if record.source_domain and record.private_source_id is None
+        }
         canonical: dict[tuple[str, str, str], str] = {}
         if domains:
             existing_rows = (
@@ -207,7 +215,9 @@ class PrivateOpportunityRepository:
                     )
                 ] = str(source_url)
         canonicalized = [
-            replace(
+            record
+            if record.private_source_id is not None
+            else replace(
                 record,
                 source_url=canonical.get(
                     (
@@ -239,6 +249,11 @@ class PrivateOpportunityRepository:
             statement = pg_insert(PrivateOpportunity).values(rows[start : start + _UPSERT_BATCH_SIZE])
             updates = {column: getattr(statement.excluded, column) for column in _UPSERT_UPDATE_COLUMNS}
             updates["updated_at"] = func.now()
+            # Keep an existing source link when a later search/import has none.
+            updates["private_source_id"] = func.coalesce(
+                statement.excluded.private_source_id,
+                PrivateOpportunity.private_source_id,
+            )
             statement = statement.on_conflict_do_update(
                 constraint="uq_private_opportunities_source_url",
                 set_=updates,

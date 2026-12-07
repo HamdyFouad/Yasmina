@@ -89,7 +89,7 @@ export function PrivatePurchasesImportDialog({ onClose }: { onClose: () => void 
     }
     if (!selected.name.toLowerCase().endsWith('.csv')) {
       setFile(null)
-      setFileError('Choose a .csv file exported from Private Purchases or the seed dataset.')
+      setFileError('Choose a .csv file exported from Private Sector or the seed dataset.')
       return
     }
     setFile(selected)

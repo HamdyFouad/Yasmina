@@ -29,7 +29,7 @@ from src.models.enums import (
     PrivateRecordType,
     SupplierRelationshipType,
 )
-from src.models.orm import PrivateOpportunity
+from src.models.orm import PrivateOpportunity, PrivateSource
 from src.repositories.master_data_repository import (
     CustomerInput,
     CustomerRepository,
@@ -43,7 +43,18 @@ from src.repositories.private_purchase_repository import (
     PrivateOpportunityInput,
     PrivateOpportunityRepository,
 )
-from src.scrapers.base_scraper import BaseScraper, ScraperError
+from src.repositories.private_source_repository import (
+    PrivateSourceConflict,
+    PrivateSourceInput,
+    PrivateSourceRepository,
+)
+from src.scrapers.base_scraper import (
+    BaseScraper,
+    RobotsDeniedError,
+    ScraperError,
+    ScraperHTTPError,
+    ScraperRobotsError,
+)
 from src.scrapers.models import extract_cpv_codes
 from src.services.audit_service import AuditService, AuditServiceError
 from src.services.award_intelligence import normalize_winner_key, resolve_bundesland
@@ -51,6 +62,7 @@ from src.services.cpv_registry import (
     CPV_CATEGORY_BY_SLUG,
     CpvSelection,
     category_for_cpv,
+    default_cpv_selection,
     resolve_cpv_selection,
     split_cpv_values,
 )
@@ -63,12 +75,15 @@ __all__ = [
     "PrivateProcurementService",
     "PrivateQuery",
     "PrivateSearchHit",
+    "PrivateSourceLink",
     "WebPrivateDiscoverySource",
     "build_private_outreach_draft",
     "build_private_dataset",
     "normalize_source_url",
     "private_opportunity_payload",
+    "private_source_payload",
     "resolve_private_bundesland",
+    "validate_private_source_url",
 ]
 
 logger = logging.getLogger("yasmina.private_procurement")
@@ -557,6 +572,229 @@ def _prepare_record(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class PrivateSourceLink:
+    """One same-host page that looks like an RFQ/tender detail page."""
+
+    url: str
+    title: str
+
+
+_OPPORTUNITY_LINK_RE = re.compile(
+    r"ausschreib|rfq|rfp|anfrage|bedarf|tender|procure|einkauf|lieferant|"
+    r"opportunit|auftrag|sourcing|registrier|vergabe|bid\b",
+    re.IGNORECASE,
+)
+_SOURCE_SKIP_SUFFIXES = (
+    ".pdf",
+    ".zip",
+    ".doc",
+    ".docx",
+    ".xls",
+    ".xlsx",
+    ".ppt",
+    ".pptx",
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".gif",
+    ".svg",
+    ".webp",
+    ".mp4",
+    ".mp3",
+)
+
+
+def validate_private_source_url(url: str, settings: Settings) -> tuple[str, str]:
+    """Normalize and SSRF-check one operator-supplied custom source URL."""
+
+    raw = (url or "").strip()
+    if not raw:
+        raise ValueError("source URL is required")
+    if len(raw) > 1000:
+        raise ValueError("source URL exceeds 1000 characters")
+    if "://" not in raw:
+        raw = f"https://{raw}"
+    parts = urlsplit(raw)
+    if parts.scheme not in {"http", "https"}:
+        raise ValueError("source URL must use http or https")
+    if parts.username or parts.password:
+        raise ValueError("source URL must not embed credentials")
+    host = (parts.hostname or "").lower()
+    if not host or "." not in host:
+        raise ValueError("source URL must contain a public domain name")
+    if not _is_public_host(host):
+        raise ValueError("source URL must point at a public internet host")
+    if _is_excluded_domain(host, settings):
+        raise ValueError(
+            "public-sector procurement portals belong to Tenders; add a private "
+            "buyer, supplier or B2B marketplace URL instead"
+        )
+    normalized = normalize_source_url(raw)
+    if not normalized:
+        raise ValueError("source URL could not be normalized")
+    return normalized, host.removeprefix("www.")
+
+
+def _source_tag_selection(
+    categories: Sequence[str] | None,
+    codes: Sequence[str] | None,
+) -> CpvSelection | None:
+    category_tokens = split_cpv_values(categories)
+    code_tokens = split_cpv_values(codes)
+    if not category_tokens and not code_tokens:
+        return None
+    selection = resolve_cpv_selection(category_tokens, code_tokens, explicit=True)
+    return None if selection.is_empty else selection
+
+
+def _source_tags(
+    categories: Sequence[str] | None,
+    codes: Sequence[str] | None,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Validate the operator's CPV tags without expanding them to a bundle."""
+
+    slugs: list[str] = []
+    for slug in split_cpv_values(categories):
+        normalized = slug.strip().lower()
+        if normalized not in CPV_CATEGORY_BY_SLUG:
+            allowed = ", ".join(sorted(CPV_CATEGORY_BY_SLUG))
+            raise ValueError(f"unknown CPV category {slug!r}; expected one of {allowed}")
+        if normalized not in slugs:
+            slugs.append(normalized)
+    code_tokens = split_cpv_values(codes)
+    normalized_codes: tuple[str, ...] = ()
+    if code_tokens:
+        normalized_codes = resolve_cpv_selection((), code_tokens, explicit=True).codes
+    return tuple(slugs), normalized_codes
+
+
+def _source_status_for_error(exc: BaseException) -> str:
+    if isinstance(exc, RobotsDeniedError):
+        return "robots_denied"
+    if isinstance(exc, ScraperRobotsError):
+        return "robots_denied"
+    if isinstance(exc, ScraperHTTPError):
+        if exc.status_code in {401, 403, 429}:
+            return "blocked"
+        return "unreachable"
+    if isinstance(exc, ScraperError):
+        return "unreachable"
+    return "error"
+
+
+def _prepare_source_record(
+    source: PrivateSource,
+    page: PrivateFetchedPage,
+    selection: CpvSelection,
+    *,
+    link_title: str = "",
+) -> PrivateOpportunityInput | None:
+    """Build one opportunity row from a page fetched for a custom source."""
+
+    if len(page.text.strip()) < 40:
+        return None
+    soup = BeautifulSoup(page.html, "html.parser")
+    meta = soup.find("meta", attrs={"name": "description"})
+    description = str(meta.get("content") or "") if meta is not None else ""
+    title = (page.title or link_title or source.name)[:512]
+    url = normalize_source_url(page.final_url or page.url)
+    domain = (urlsplit(url).hostname or "").lower().removeprefix("www.")
+    if not domain:
+        return None
+    record_type = PrivateRecordType(source.record_type)
+    street, postal, city = _address(page.text)
+    category_slug = next(iter(source.cpv_categories or ()), None)
+    extracted_categories, extracted_codes = _cpv_for_page(page.text, selection, category_slug)
+    categories = tuple(dict.fromkeys((*tuple(source.cpv_categories or ()), *extracted_categories)))
+    cpv_codes = tuple(dict.fromkeys((*tuple(source.cpv_codes or ()), *extracted_codes)))
+    matched = _matched_keywords(page.text, selection)
+    country = "DE"
+    tld = domain.rsplit(".", 1)[-1]
+    if tld == "at":
+        country = "AT"
+    elif tld == "ch":
+        country = "CH"
+    same_host = domain == source.source_domain
+    return PrivateOpportunityInput(
+        record_type=record_type,
+        source_domain=domain,
+        source_url=url,
+        source_label=source.name[:256],
+        company_name=(source.name if same_host else _company_name(soup, title, domain))[:256],
+        company_type=_company_type(page.text, record_type),
+        title=title,
+        description=(description or _description(page.text) or "")[:1500] or None,
+        street=street,
+        postal_code=postal,
+        city=city,
+        bundesland=source.bundesland or resolve_private_bundesland(city=city, postal_code=postal),
+        country=country,
+        contact_email=_first_email(page.text, page.html),
+        contact_phone=_first_phone(page.text, page.html),
+        website=url,
+        portal_registration_url=_portal_link(soup, url),
+        cpv_categories=categories,
+        cpv_codes=cpv_codes,
+        matched_keywords=matched,
+        deadline_date=_deadline(page.text),
+        estimated_volume_net=_volume(page.text),
+        raw_metadata={
+            "provider": "custom-source",
+            "source_id": str(source.id),
+            "source_name": source.name,
+            "source_url": source.url,
+            "notes": source.notes,
+            "record_type": record_type.value,
+            "html_title": page.title,
+            "link_title": link_title,
+        },
+        private_source_id=source.id,
+    )
+
+
+def _source_opportunity_links(
+    page: PrivateFetchedPage,
+    source: PrivateSource,
+    *,
+    limit: int,
+) -> list[PrivateSourceLink]:
+    """Collect same-host links that most likely point at concrete RFQ pages."""
+
+    if limit <= 0:
+        return []
+    soup = BeautifulSoup(page.html, "html.parser")
+    base = page.final_url or source.url
+    host = (urlsplit(source.url).hostname or "").lower()
+    seen: set[str] = {normalize_source_url(source.url)}
+    links: list[PrivateSourceLink] = []
+    for anchor in soup.select("a[href]"):
+        href = str(anchor.get("href") or "").strip()
+        if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
+            continue
+        absolute = urljoin(base, href)
+        parts = urlsplit(absolute)
+        if parts.scheme not in {"http", "https"}:
+            continue
+        if (parts.hostname or "").lower() != host:
+            continue
+        if (parts.path or "").lower().endswith(_SOURCE_SKIP_SUFFIXES):
+            continue
+        text = anchor.get_text(" ", strip=True)
+        if len(text) < 6 and len(href) < 12:
+            continue
+        if not _OPPORTUNITY_LINK_RE.search(f"{text} {href}"):
+            continue
+        normalized = normalize_source_url(absolute)
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        links.append(PrivateSourceLink(url=normalized, title=(text or normalized)[:512]))
+        if len(links) >= limit:
+            break
+    return links
+
+
 def resolve_private_bundesland(*, city: str | None = None, postal_code: str | None = None) -> str | None:
     return resolve_bundesland(city=city, postal_code=postal_code)
 
@@ -670,6 +908,7 @@ class PrivateProcurementService:
         audit: AuditService | None = None,
         suppliers: SupplierRepository | None = None,
         customers: CustomerRepository | None = None,
+        sources: PrivateSourceRepository | None = None,
     ) -> None:
         self.session = session
         self.settings = settings
@@ -678,6 +917,7 @@ class PrivateProcurementService:
         self.audit = audit or AuditService(session)
         self.suppliers = suppliers or SupplierRepository(session)
         self.customers = customers or CustomerRepository(session)
+        self.sources = sources or PrivateSourceRepository(session)
 
     @property
     def selection(self) -> CpvSelection:
@@ -739,6 +979,7 @@ class PrivateProcurementService:
         bundesland: str | None = None,
         keyword: str | None = None,
         max_results: int | None = None,
+        include_sources: bool = True,
         actor: str,
     ) -> dict[str, Any]:
         selection = _discovery_selection(cpv_categories, cpv_codes, select_all)
@@ -750,6 +991,19 @@ class PrivateProcurementService:
         )
         limit = max_results or self.settings.private_discovery_max_results_per_query
         errors: list[str] = []
+        source_result: dict[str, Any] | None = None
+        if include_sources:
+            try:
+                source_result = await self.fetch_sources(
+                    cpv_categories=cpv_categories,
+                    cpv_codes=cpv_codes,
+                    select_all=select_all,
+                    actor=actor,
+                )
+                errors.extend(source_result["errors"])
+            except Exception as exc:  # custom sources never break discovery
+                errors.append(f"custom sources: {type(exc).__name__}: {exc}"[:500])
+                source_result = None
         hits: list[PrivateSearchHit] = []
         for query in queries:
             try:
@@ -804,6 +1058,9 @@ class PrivateProcurementService:
             if record is not None:
                 records.append(record)
         inserted, updated = await self.repository.upsert_many(records)
+        if source_result is not None:
+            inserted += int(source_result["inserted"])
+            updated += int(source_result["updated"])
         try:
             await self.audit.append(
                 event_type=AuditEventType.PRIVATE_DISCOVERY_RUN,
@@ -819,6 +1076,14 @@ class PrivateProcurementService:
                     "errors": errors[:10],
                     "record_type": record_type,
                     "cpv_categories": list(selection.categories),
+                    "sources": None
+                    if source_result is None
+                    else {
+                        "count": source_result["count"],
+                        "fetched": source_result["fetched"],
+                        "inserted": source_result["inserted"],
+                        "updated": source_result["updated"],
+                    },
                 },
             )
         except AuditServiceError:
@@ -826,11 +1091,241 @@ class PrivateProcurementService:
         return {
             "queries": [query.text for query in queries],
             "results": len(hits),
-            "stored": len(records),
+            "stored": len(records) + (0 if source_result is None else int(source_result["fetched"])),
             "inserted": inserted,
             "updated": updated,
-            "skipped": len(hits) - len(records),
+            "skipped": (len(hits) - len(records))
+            + (0 if source_result is None else int(source_result["skipped"])),
             "errors": errors,
+            "sources": source_result,
+        }
+
+    async def list_sources(self) -> dict[str, Any]:
+        rows = await self.sources.list_sources()
+        counts = await self.sources.opportunity_counts()
+        return {
+            "sources": [private_source_payload(row, counts.get(row.id, 0)) for row in rows],
+            "count": len(rows),
+            "enabled": sum(1 for row in rows if row.enabled),
+        }
+
+    async def add_source(
+        self,
+        *,
+        url: str,
+        record_type: str = PrivateRecordType.CORPORATE_BUYER_PORTAL.value,
+        name: str | None = None,
+        cpv_categories: Sequence[str] | None = None,
+        cpv_codes: Sequence[str] | None = None,
+        bundesland: str | None = None,
+        notes: str | None = None,
+        actor: str,
+    ) -> dict[str, Any]:
+        normalized, domain = validate_private_source_url(url, self.settings)
+        try:
+            resolved_type = PrivateRecordType(record_type)
+        except ValueError as exc:
+            raise ValueError(f"unknown record_type {record_type!r}") from exc
+        category_tags, code_tags = _source_tags(cpv_categories, cpv_codes)
+        label = (name or "").strip()[:256] or domain
+        try:
+            row = await self.sources.create(
+                PrivateSourceInput(
+                    name=label,
+                    url=normalized,
+                    source_domain=domain,
+                    record_type=resolved_type,
+                    cpv_categories=category_tags,
+                    cpv_codes=code_tags,
+                    bundesland=(bundesland or "").strip()[:64] or None,
+                    notes=(notes or "").strip()[:2000] or None,
+                    created_by=actor[:128],
+                )
+            )
+        except PrivateSourceConflict as exc:
+            raise ValueError(str(exc)) from exc
+        try:
+            await self.audit.append(
+                event_type=AuditEventType.PRIVATE_SOURCE_CREATED,
+                actor=actor,
+                entity_type="private_source",
+                entity_id=str(row.id),
+                payload={
+                    "url": row.url,
+                    "record_type": _enum_value(row.record_type),
+                    "cpv_categories": list(row.cpv_categories or []),
+                    "bundesland": row.bundesland,
+                },
+            )
+        except AuditServiceError:
+            logger.warning("private source audit append failed", exc_info=True)
+        return private_source_payload(row)
+
+    async def set_source_enabled(
+        self,
+        source_id: UUID,
+        enabled: bool,
+        *,
+        actor: str,
+    ) -> dict[str, Any]:
+        row = await self.sources.set_enabled(source_id, enabled)
+        if row is None:
+            raise LookupError("private source not found")
+        try:
+            await self.audit.append(
+                event_type=AuditEventType.PRIVATE_SOURCE_UPDATED,
+                actor=actor,
+                entity_type="private_source",
+                entity_id=str(row.id),
+                payload={"url": row.url, "enabled": bool(row.enabled)},
+            )
+        except AuditServiceError:
+            logger.warning("private source audit append failed", exc_info=True)
+        counts = await self.sources.opportunity_counts()
+        return private_source_payload(row, counts.get(row.id, 0))
+
+    async def delete_source(self, source_id: UUID, *, actor: str) -> dict[str, Any]:
+        row = await self.sources.get(source_id)
+        if row is None:
+            raise LookupError("private source not found")
+        deleted = await self.sources.delete(source_id)
+        try:
+            await self.audit.append(
+                event_type=AuditEventType.PRIVATE_SOURCE_DELETED,
+                actor=actor,
+                entity_type="private_source",
+                entity_id=str(source_id),
+                payload={"url": row.url, "name": row.name},
+            )
+        except AuditServiceError:
+            logger.warning("private source audit append failed", exc_info=True)
+        return {"deleted": deleted, "source_id": str(source_id)}
+
+    async def fetch_sources(
+        self,
+        *,
+        source_ids: Sequence[UUID] | None = None,
+        cpv_categories: Sequence[str] | None = None,
+        cpv_codes: Sequence[str] | None = None,
+        select_all: bool | None = None,
+        actor: str,
+    ) -> dict[str, Any]:
+        """Fetch every enabled custom source, isolating each source's failures."""
+
+        caller_selection = _source_tag_selection(cpv_categories, cpv_codes)
+        if caller_selection is None and select_all is not False:
+            caller_selection = default_cpv_selection()
+        rows = await self.sources.list_sources(enabled_only=True)
+        if source_ids:
+            wanted = {str(value) for value in source_ids}
+            rows = [row for row in rows if str(row.id) in wanted]
+        rows = rows[: self.settings.private_source_max_sources]
+        runs: list[dict[str, Any]] = []
+        errors: list[str] = []
+        totals = {"fetched": 0, "inserted": 0, "updated": 0}
+        for row in rows:
+            selection = _source_tag_selection(
+                tuple(row.cpv_categories or ()),
+                tuple(row.cpv_codes or ()),
+            )
+            if selection is None:
+                selection = caller_selection or default_cpv_selection()
+            run = await self._fetch_one_source(row, selection, actor=actor)
+            runs.append(run)
+            for key in totals:
+                totals[key] += int(run[key])
+            errors.extend(run["errors"])
+        if runs:
+            try:
+                await self.audit.append(
+                    event_type=AuditEventType.PRIVATE_SOURCES_FETCHED,
+                    actor=actor,
+                    entity_type="private_source",
+                    entity_id="private-sources",
+                    payload={
+                        "sources": len(runs),
+                        "fetched": totals["fetched"],
+                        "inserted": totals["inserted"],
+                        "updated": totals["updated"],
+                        "errors": errors[:10],
+                    },
+                )
+            except AuditServiceError:
+                logger.warning("private source fetch audit append failed", exc_info=True)
+        return {
+            "sources": runs,
+            "count": len(runs),
+            "fetched": totals["fetched"],
+            "inserted": totals["inserted"],
+            "updated": totals["updated"],
+            "skipped": sum(1 for run in runs if run["status"] not in {"ok", "partial"}),
+            "errors": errors,
+        }
+
+    async def _fetch_one_source(
+        self,
+        source: PrivateSource,
+        selection: CpvSelection,
+        *,
+        actor: str,
+    ) -> dict[str, Any]:
+        errors: list[str] = []
+        records: list[PrivateOpportunityInput] = []
+        status = "ok"
+        try:
+            page = await self.source.fetch(source.url)
+            record = _prepare_source_record(source, page, selection)
+            if record is not None:
+                records.append(record)
+            for link in _source_opportunity_links(
+                page,
+                source,
+                limit=self.settings.private_source_max_pages,
+            ):
+                try:
+                    child_page = await self.source.fetch(link.url)
+                    child_record = _prepare_source_record(
+                        source,
+                        child_page,
+                        selection,
+                        link_title=link.title,
+                    )
+                except Exception as exc:  # one blocked page must not stop the source
+                    errors.append(f"{link.url}: {type(exc).__name__}: {exc}"[:300])
+                    continue
+                if child_record is not None:
+                    records.append(child_record)
+        except Exception as exc:
+            status = _source_status_for_error(exc)
+            errors.append(f"{source.url}: {type(exc).__name__}: {exc}"[:300])
+
+        inserted = updated = 0
+        if records:
+            try:
+                inserted, updated = await self.repository.upsert_many(records)
+            except Exception as exc:  # persistence failures stay source-local
+                status = "error"
+                errors.append(f"{source.url}: persist failed: {exc}"[:300])
+                inserted = updated = 0
+        if errors and status == "ok":
+            status = "partial"
+        await self.sources.record_run(
+            source.id,
+            status=status,
+            error="; ".join(errors) if errors else None,
+            fetched=len(records),
+            inserted=inserted,
+            updated=updated,
+        )
+        return {
+            "source_id": str(source.id),
+            "name": source.name,
+            "url": source.url,
+            "status": status,
+            "fetched": len(records),
+            "inserted": inserted,
+            "updated": updated,
+            "errors": errors[:5],
         }
 
     async def import_csv(
@@ -1229,6 +1724,30 @@ def private_opportunity_payload(row: PrivateOpportunity) -> dict[str, Any]:
         "outreach_draft_json": row.outreach_draft_json,
         "raw_metadata": row.raw_metadata or {},
         "discovered_at": row.discovered_at.isoformat() if row.discovered_at else None,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+def private_source_payload(row: PrivateSource, opportunity_count: int = 0) -> dict[str, Any]:
+    return {
+        "id": str(row.id),
+        "name": row.name,
+        "url": row.url,
+        "source_domain": row.source_domain,
+        "record_type": _enum_value(row.record_type),
+        "cpv_categories": list(row.cpv_categories or []),
+        "cpv_codes": list(row.cpv_codes or []),
+        "bundesland": row.bundesland,
+        "notes": row.notes,
+        "enabled": bool(row.enabled),
+        "status": row.status,
+        "last_error": row.last_error,
+        "last_fetched_at": row.last_fetched_at.isoformat() if row.last_fetched_at else None,
+        "fetched_count": int(row.fetched_count or 0),
+        "inserted_count": int(row.inserted_count or 0),
+        "updated_count": int(row.updated_count or 0),
+        "opportunity_count": int(opportunity_count),
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     }

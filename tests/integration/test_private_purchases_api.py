@@ -35,6 +35,33 @@ SETTINGS = Settings(
 ADMIN = {"Authorization": f"Bearer {create_access_token(SETTINGS, 'admin', [Role.ADMIN])}"}
 SALES = {"Authorization": f"Bearer {create_access_token(SETTINGS, 'sales', [Role.SALES])}"}
 VIEWER = {"Authorization": f"Bearer {create_access_token(SETTINGS, 'viewer', [Role.VIEWER])}"}
+SOURCE_ID = "55555555-5555-4555-8555-555555555555"
+
+
+def source_payload(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "id": SOURCE_ID,
+        "name": "Buyer Portal GmbH",
+        "url": "https://buyer-portal.example/",
+        "source_domain": "buyer-portal.example",
+        "record_type": "corporate_buyer_portal",
+        "cpv_categories": ["waste_bags"],
+        "cpv_codes": ["19640000-4"],
+        "bundesland": "Bayern",
+        "notes": "RFQ portal",
+        "enabled": True,
+        "status": "new",
+        "last_error": None,
+        "last_fetched_at": None,
+        "fetched_count": 0,
+        "inserted_count": 0,
+        "updated_count": 0,
+        "opportunity_count": 0,
+        "created_at": "2026-03-01T09:00:00Z",
+        "updated_at": "2026-03-01T09:00:00Z",
+    }
+    payload.update(overrides)
+    return payload
 
 
 def opportunity_row() -> SimpleNamespace:
@@ -141,6 +168,67 @@ class FakeService:
             "errors": ["Row 3: duplicate source_url https://example.test/ (already imported from row 2)"],
             "record_types": {"corporate_buyer_portal": 1},
             "cpv_categories": ["waste_bags"],
+        }
+
+    async def list_sources(self) -> dict[str, Any]:
+        self.calls.append(("list_sources", None))
+        return {"sources": [source_payload()], "count": 1, "enabled": 1}
+
+    async def add_source(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("add_source", kwargs))
+        url = str(kwargs["url"])
+        if "127.0.0.1" in url or "bund.de" in url:
+            raise ValueError("source URL must point at a public internet host")
+        if "duplicate" in url:
+            raise ValueError(f"a private source for {url} already exists")
+        return source_payload(
+            url=url,
+            record_type=str(kwargs["record_type"]),
+            name=kwargs["name"] or "buyer-portal.example",
+            cpv_categories=list(kwargs["cpv_categories"] or []),
+            cpv_codes=list(kwargs["cpv_codes"] or []),
+            bundesland=kwargs["bundesland"],
+            notes=kwargs["notes"],
+        )
+
+    async def set_source_enabled(
+        self,
+        source_id: Any,
+        enabled: bool,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        self.calls.append(("set_source_enabled", (source_id, enabled, kwargs)))
+        if str(source_id) != SOURCE_ID:
+            raise LookupError("private source not found")
+        return source_payload(enabled=enabled)
+
+    async def delete_source(self, source_id: Any, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("delete_source", (source_id, kwargs)))
+        if str(source_id) != SOURCE_ID:
+            raise LookupError("private source not found")
+        return {"deleted": True, "source_id": str(source_id)}
+
+    async def fetch_sources(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("fetch_sources", kwargs))
+        return {
+            "sources": [
+                {
+                    "source_id": SOURCE_ID,
+                    "name": "Buyer Portal GmbH",
+                    "url": "https://buyer-portal.example/",
+                    "status": "ok",
+                    "fetched": 2,
+                    "inserted": 1,
+                    "updated": 1,
+                    "errors": [],
+                }
+            ],
+            "count": 1,
+            "fetched": 2,
+            "inserted": 1,
+            "updated": 1,
+            "skipped": 0,
+            "errors": [],
         }
 
     async def promote_customer(self, opportunity_id: Any, **kwargs: Any) -> dict[str, Any]:
@@ -433,3 +521,95 @@ def test_private_purchases_csv_import_validation_errors() -> None:
     assert "missing required column(s): record_type" in missing_header.json()["detail"]
     assert no_rows.status_code == 422
     assert "no valid rows" in no_rows.json()["detail"]
+
+
+def test_private_sources_crud_fetch_and_roles() -> None:
+    client, service, _, _ = make_client()
+    base = "/api/v1/private-purchases/sources"
+    with client:
+        listed = client.get(base, headers=VIEWER)
+        created = client.post(
+            base,
+            json={
+                "url": "https://buyer-portal.example/",
+                "record_type": "corporate_buyer_portal",
+                "name": "Buyer Portal GmbH",
+                "cpv_categories": ["waste_bags"],
+                "cpv_codes": ["19640000-4"],
+                "bundesland": "Bayern",
+                "notes": "RFQ portal",
+            },
+            headers=SALES,
+        )
+        duplicate = client.post(
+            base,
+            json={"url": "https://duplicate.example/"},
+            headers=ADMIN,
+        )
+        unsafe = client.post(base, json={"url": "http://127.0.0.1/rfq"}, headers=ADMIN)
+        public_portal = client.post(base, json={"url": "https://bund.de/x"}, headers=ADMIN)
+        toggled = client.patch(f"{base}/{SOURCE_ID}", json={"enabled": False}, headers=ADMIN)
+        missing = client.patch(
+            f"{base}/{uuid4()}",
+            json={"enabled": False},
+            headers=ADMIN,
+        )
+        deleted = client.delete(f"{base}/{SOURCE_ID}", headers=ADMIN)
+        fetch = client.post(
+            f"{base}/fetch",
+            json={"source_ids": [SOURCE_ID]},
+            headers=ADMIN,
+        )
+        viewer_write = client.post(base, json={"url": "https://viewer.example/"}, headers=VIEWER)
+        anonymous = client.get(base)
+
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["count"] == 1
+    assert listed.json()["sources"][0]["url"] == "https://buyer-portal.example/"
+    assert created.status_code == 201, created.text
+    assert created.json()["cpv_codes"] == ["19640000-4"]
+    assert duplicate.status_code == 422
+    assert "already exists" in duplicate.json()["detail"]
+    assert unsafe.status_code == 422
+    assert public_portal.status_code == 422
+    assert toggled.status_code == 200, toggled.text
+    assert toggled.json()["enabled"] is False
+    assert missing.status_code == 404
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["deleted"] is True
+    assert fetch.status_code == 200, fetch.text
+    assert fetch.json()["inserted"] == 1
+    assert fetch.json()["updated"] == 1
+    assert viewer_write.status_code == 403
+    assert anonymous.status_code == 401
+
+    add_call = next(call for call in service.calls if call[0] == "add_source")
+    assert add_call[1]["record_type"] == "corporate_buyer_portal"
+    assert add_call[1]["cpv_categories"] == ["waste_bags"]
+    assert add_call[1]["actor"] == "sales"
+    toggle_call = next(call for call in service.calls if call[0] == "set_source_enabled")
+    assert str(toggle_call[1][0]) == SOURCE_ID
+    assert toggle_call[1][1] is False
+    assert toggle_call[1][2]["actor"] == "admin"
+    fetch_call = next(call for call in service.calls if call[0] == "fetch_sources")
+    assert [str(value) for value in fetch_call[1]["source_ids"]] == [SOURCE_ID]
+    assert fetch_call[1]["actor"] == "admin"
+
+
+def test_private_discovery_payload_controls_custom_sources() -> None:
+    client, service, _, _ = make_client()
+    with client:
+        response = client.post(
+            "/api/v1/private-purchases/discover",
+            json={
+                "select_all": False,
+                "cpv_categories": ["waste_bags"],
+                "include_sources": False,
+            },
+            headers=ADMIN,
+        )
+
+    assert response.status_code == 200, response.text
+    call = next(call for call in service.calls if call[0] == "discover")
+    assert call[1]["include_sources"] is False
+    assert call[1]["cpv_categories"] == ["waste_bags"]

@@ -72,7 +72,10 @@ from src.services.worker_lock import (
 )
 from src.workers.award_sync import run_award_sync_once
 from src.workers.email_sync import run_email_sync_once
-from src.workers.private_discovery import run_private_discovery_once
+from src.workers.private_discovery import (
+    run_private_discovery_once,
+    run_private_sources_once,
+)
 
 __all__ = [
     "PORTALS",
@@ -1258,6 +1261,20 @@ def _add_source_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _private_source_ids(values: list[str] | None) -> list[UUID] | None:
+    """Parse repeated ``--source-id`` values into UUIDs for the job filter."""
+
+    if not values:
+        return None
+    parsed: list[UUID] = []
+    for value in values:
+        try:
+            parsed.append(UUID(value))
+        except ValueError as exc:
+            raise SystemExit(f"invalid --source-id {value!r}") from exc
+    return parsed
+
+
 def _add_cpv_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--cpv-category",
@@ -1377,8 +1394,26 @@ def build_parser() -> argparse.ArgumentParser:
     private_discover.add_argument("--bundesland", default=None)
     private_discover.add_argument("--keyword", default=None)
     private_discover.add_argument("--max-results", type=int, default=None)
+    private_discover.add_argument(
+        "--no-sources",
+        action="store_true",
+        help="skip the operator-added custom source URLs",
+    )
     private_discover.add_argument("--json", action="store_true", dest="as_json")
     _add_cpv_arguments(private_discover)
+
+    private_sources = subparsers.add_parser(
+        "private-sources",
+        help="fetch enabled operator-added private source URLs directly",
+    )
+    private_sources.add_argument(
+        "--source-id",
+        action="append",
+        default=None,
+        help="limit the run to one or more private_sources ids (repeatable)",
+    )
+    private_sources.add_argument("--json", action="store_true", dest="as_json")
+    _add_cpv_arguments(private_sources)
 
     schedule = subparsers.add_parser("schedule", help="run the daily cron scheduler")
     schedule.add_argument("--portal", default="all", help="target id from portals.yaml, or all")
@@ -1624,6 +1659,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         bundesland=args.bundesland,
                         keyword=args.keyword,
                         max_results=args.max_results,
+                        include_sources=not args.no_sources,
                         actor="worker:private_discovery",
                     )
                 )
@@ -1631,13 +1667,39 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.as_json:
                 print(json.dumps(discovery_result, ensure_ascii=False))
             else:
+                source_summary = discovery_result.get("sources") or {}
                 print(
                     f"private discovery queries={len(discovery_result['queries'])} "
                     f"results={discovery_result['results']} stored={discovery_result['stored']} "
                     f"inserted={discovery_result['inserted']} updated={discovery_result['updated']} "
+                    f"sources={source_summary.get('count', 0)} "
                     f"errors={len(discovery_result['errors'])}"
                 )
             return 0 if not discovery_result["errors"] else 1
+
+        if args.command == "private-sources":
+            source_result = asyncio.run(
+                _run_with_shutdown(
+                    lambda stop: run_private_sources_once(
+                        settings,
+                        source_ids=_private_source_ids(args.source_id),
+                        cpv_categories=args.cpv_category,
+                        cpv_codes=args.cpv_code,
+                        select_all=args.cpv_select_all,
+                        actor="worker:private_sources",
+                    )
+                )
+            )
+            if args.as_json:
+                print(json.dumps(source_result, ensure_ascii=False))
+            else:
+                print(
+                    f"private sources count={source_result['count']} "
+                    f"fetched={source_result['fetched']} "
+                    f"inserted={source_result['inserted']} updated={source_result['updated']} "
+                    f"errors={len(source_result['errors'])}"
+                )
+            return 0 if not source_result["errors"] else 1
 
         runs = asyncio.run(
             _run_with_shutdown(

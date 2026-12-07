@@ -2371,6 +2371,12 @@ class PrivateOpportunity(Base, TimestampMixin):
         nullable=True,
         index=True,
     )
+    private_source_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("private_sources.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     outreach_draft_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     raw_metadata: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
@@ -2386,6 +2392,59 @@ class PrivateOpportunity(Base, TimestampMixin):
         ),
         Index("ix_private_opportunities_type_status", "record_type", "status"),
         Index("ix_private_opportunities_bundesland_type", "bundesland", "record_type"),
+    )
+
+
+class PrivateSource(Base, TimestampMixin):
+    """An operator-added private portal, RFQ page or supplier URL to fetch."""
+
+    __tablename__ = "private_sources"
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, default=uuid4, server_default=text("gen_random_uuid()")
+    )
+    name: Mapped[str] = mapped_column(String(256), nullable=False)
+    url: Mapped[str] = mapped_column(String(1000), nullable=False, unique=True)
+    source_domain: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    record_type: Mapped[PrivateRecordType] = mapped_column(
+        _enum(PrivateRecordType, "private_source_record_type", length=32),
+        nullable=False,
+        default=PrivateRecordType.CORPORATE_BUYER_PORTAL,
+        server_default=text("'corporate_buyer_portal'"),
+        index=True,
+    )
+    cpv_categories: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    cpv_codes: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    bundesland: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true"), index=True
+    )
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="new", server_default=text("'new'")
+    )
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_fetched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    fetched_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    inserted_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    updated_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    created_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('new', 'ok', 'partial', 'robots_denied', 'blocked', 'unreachable', 'error')",
+            name="private_source_status_valid",
+        ),
+        CheckConstraint(
+            "fetched_count >= 0 AND inserted_count >= 0 AND updated_count >= 0",
+            name="private_source_counts_non_negative",
+        ),
+        Index("ix_private_sources_enabled_status", "enabled", "status"),
     )
 
 

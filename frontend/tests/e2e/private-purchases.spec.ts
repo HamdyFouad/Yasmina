@@ -83,6 +83,33 @@ function listPayload(url: URL) {
   }
 }
 
+const SOURCE_ID = '66666666-6666-4666-8666-666666666666'
+
+function sourcePayload(overrides: Record<string, unknown> = {}) {
+  return {
+    id: SOURCE_ID,
+    name: 'Klinik Beispiel',
+    url: 'https://klinik-beispiel.de/lieferantenportal',
+    source_domain: 'klinik-beispiel.de',
+    record_type: 'corporate_buyer_portal',
+    cpv_categories: ['waste_bags'],
+    cpv_codes: ['19640000-4'],
+    bundesland: 'Bayern',
+    notes: 'Supplier onboarding',
+    enabled: true,
+    status: 'ok',
+    last_error: null,
+    last_fetched_at: '2026-03-01T10:00:00Z',
+    fetched_count: 2,
+    inserted_count: 1,
+    updated_count: 1,
+    opportunity_count: 2,
+    created_at: '2026-03-01T09:00:00Z',
+    updated_at: '2026-03-01T10:00:00Z',
+    ...overrides,
+  }
+}
+
 test('private purchases: CPV discovery, filters, promotion and draft-only outreach', async ({
   page,
 }) => {
@@ -98,6 +125,14 @@ test('private purchases: CPV discovery, filters, promotion and draft-only outrea
     const method = request.method()
     const path = url.pathname
 
+    if (path.endsWith('/sources')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ sources: [sourcePayload()], count: 1, enabled: 1 }),
+      })
+      return
+    }
     if (path.endsWith('/discover')) {
       discoveryBodies.push(request.postDataJSON() as Record<string, unknown>)
       await route.fulfill({
@@ -200,8 +235,8 @@ test('private purchases: CPV discovery, filters, promotion and draft-only outrea
     })
   })
 
-  await page.getByRole('link', { name: 'Private Purchases', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Private Purchases', level: 1 })).toBeVisible()
+  await page.getByRole('link', { name: 'Private Sector', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Private Sector', level: 1 })).toBeVisible()
   await expect(page.getByText('Total private leads', { exact: true })).toBeVisible()
   await expect(page.getByText('Klinik Beispiel GmbH', { exact: true }).first()).toBeVisible()
 
@@ -308,7 +343,7 @@ test('private purchases: Import CSV upserts leads and reports the summary', asyn
     })
   })
 
-  await page.getByRole('link', { name: 'Private Purchases', exact: true }).click()
+  await page.getByRole('link', { name: 'Private Sector', exact: true }).click()
   await page.getByRole('button', { name: 'Import CSV' }).click()
 
   const dialog = page.getByRole('dialog', { name: 'Import private purchases' })
@@ -348,4 +383,187 @@ test('private purchases: Import CSV upserts leads and reports the summary', asyn
   await dialog.getByRole('button', { name: 'Done' }).click()
   await expect(dialog).toBeHidden()
   expect(importBodies).toHaveLength(2)
+})
+
+test('private sector: add a source URL, fetch it and keep leads across CPV filters', async ({
+  page,
+}) => {
+  await login(page, fixtures.admin)
+
+  const createdSources: Record<string, unknown>[] = []
+  const fetchCalls: Record<string, unknown>[] = []
+  const listUrls: string[] = []
+  let sources = [sourcePayload()]
+  const createdId = '77777777-7777-4777-8777-777777777777'
+
+  await page.route('**/api/v1/private-purchases**', async (route: Route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    const path = url.pathname
+    const method = request.method()
+
+    if (path.endsWith('/sources/fetch')) {
+      fetchCalls.push(request.postDataJSON() as Record<string, unknown>)
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          sources: [
+            {
+              source_id: createdId,
+              name: 'Buyer Example',
+              url: 'https://buyer.example/lieferantenportal',
+              status: 'ok',
+              fetched: 2,
+              inserted: 1,
+              updated: 1,
+              errors: [],
+            },
+          ],
+          count: 1,
+          fetched: 2,
+          inserted: 1,
+          updated: 1,
+          skipped: 0,
+          errors: [],
+        }),
+      })
+      return
+    }
+    if (path.endsWith('/sources') && method === 'POST') {
+      const body = request.postDataJSON() as Record<string, unknown>
+      createdSources.push(body)
+      sources = [
+        ...sources,
+        sourcePayload({
+          id: createdId,
+          name: 'Buyer Example',
+          url: String(body.url),
+          record_type: body.record_type,
+          cpv_categories: body.cpv_categories,
+          status: 'new',
+          last_fetched_at: null,
+          fetched_count: 0,
+          inserted_count: 0,
+          updated_count: 0,
+          opportunity_count: 0,
+        }),
+      ]
+      await route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify(sources[sources.length - 1]),
+      })
+      return
+    }
+    if (path.endsWith('/sources') && method === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          sources,
+          count: sources.length,
+          enabled: sources.filter((source) => source.enabled).length,
+        }),
+      })
+      return
+    }
+    if (path.includes('/sources/') && method === 'PATCH') {
+      const body = request.postDataJSON() as Record<string, unknown>
+      const id = path.split('/').at(-1)
+      sources = sources.map((source) =>
+        source.id === id ? { ...source, enabled: Boolean(body.enabled) } : source,
+      )
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(sources.find((source) => source.id === id)),
+      })
+      return
+    }
+    if (path.includes('/sources/') && method === 'DELETE') {
+      const id = path.split('/').at(-1)
+      sources = sources.filter((source) => source.id !== id)
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ deleted: true, source_id: id }),
+      })
+      return
+    }
+    if (method === 'GET' && /\/api\/v1\/private-purchases\/?$/.test(path)) {
+      listUrls.push(url.toString())
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(listPayload(url)),
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{}',
+    })
+  })
+
+  await page.getByRole('link', { name: 'Private Sector', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Private Sector', level: 1 })).toBeVisible()
+  await expect(page.getByText('Custom sources', { exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Add Source URL' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Private sector sources' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByText('Registered sources (1)', { exact: true })).toBeVisible()
+
+  await dialog.getByLabel('Source URL').fill('https://buyer.example/lieferantenportal')
+  await dialog.getByLabel('Label (optional)').fill('Buyer Example')
+  await dialog.getByRole('checkbox', { name: 'Waste and refuse bags' }).check()
+  await dialog.getByRole('button', { name: 'Add source' }).click()
+
+  await expect(page.getByText('Private source added', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('Registered sources (2)', { exact: true })).toBeVisible()
+  expect(createdSources).toHaveLength(1)
+  expect(createdSources[0]).toMatchObject({
+    url: 'https://buyer.example/lieferantenportal',
+    record_type: 'corporate_buyer_portal',
+    cpv_categories: ['waste_bags'],
+  })
+
+  await dialog.getByRole('button', { name: 'Fetch now Buyer Example' }).click()
+  await expect(page.getByText('Private sources fetched', { exact: true })).toBeVisible()
+  expect(fetchCalls[0]).toMatchObject({ source_ids: [createdId] })
+
+  await dialog.getByRole('button', { name: 'Pause Buyer Example' }).click()
+  await expect(page.getByText('Source paused', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Done' }).click()
+  await expect(dialog).toBeHidden()
+
+  // Switching CPV filters must keep the stored leads visible (non-destructive).
+  await expect(page.getByText('Klinik Beispiel GmbH', { exact: true }).first()).toBeVisible()
+  await page.getByRole('checkbox', { name: /Select all categories/ }).uncheck()
+  await page.getByRole('button', { name: 'Choose codes' }).click()
+  await page.getByText('Waste and refuse bags', { exact: true }).click()
+  await page.getByRole('checkbox', { name: /Waste and refuse bags/ }).check()
+  await expect(page).toHaveURL(/cpv_categories=waste_bags/)
+  await expect
+    .poll(() => listUrls.at(-1) ?? '')
+    .toContain('cpv_categories=waste_bags')
+  await expect(page.getByText('Klinik Beispiel GmbH', { exact: true }).first()).toBeVisible()
+
+  // Back to Select All (default): no rows disappear and no CPV filter remains.
+  await page.getByRole('checkbox', { name: /Select all categories/ }).check()
+  await expect(page).not.toHaveURL(/cpv_categories=/)
+  await expect(page.getByText('Klinik Beispiel GmbH', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('Supplier GmbH', { exact: true }).first()).toBeVisible()
+
+  // Removing a source keeps its fetched leads in the workspace.
+  await page.getByRole('button', { name: 'Add Source URL' }).click()
+  const reopened = page.getByRole('dialog', { name: 'Private sector sources' })
+  await expect(reopened.getByText('Registered sources (2)', { exact: true })).toBeVisible()
+  await reopened.getByRole('button', { name: 'Remove Buyer Example' }).click()
+  await expect(page.getByText('Source removed', { exact: true })).toBeVisible()
+  await expect(reopened.getByText('Registered sources (1)', { exact: true })).toBeVisible()
+  await expect(reopened.getByRole('button', { name: 'Remove Buyer Example' })).toBeHidden()
+  await reopened.getByRole('button', { name: 'Done' }).click()
 })

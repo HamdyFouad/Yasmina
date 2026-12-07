@@ -9,6 +9,9 @@ import type {
   PrivateOpportunity,
   PrivateOpportunityStatus,
   PrivateOutreachDraft,
+  PrivateSource,
+  PrivateSourceFetchResult,
+  PrivateSourceListResponse,
   PrivateTypeFilter,
   PromoteCustomerResponse,
   PromoteSupplierResponse,
@@ -172,4 +175,58 @@ export function privateExportParams(params: PrivateListParams): Record<string, s
     ...(typeof cpv.cpv_codes === 'string' ? { cpv_codes: cpv.cpv_codes } : {}),
     select_all: String(cpv.select_all),
   }
+}
+
+export async function fetchPrivateSources(): Promise<PrivateSourceListResponse> {
+  const response = await api.get<PrivateSourceListResponse>('/private-purchases/sources')
+  return response.data
+}
+
+export interface PrivateSourceInput {
+  url: string
+  recordType: PrivateSource['record_type']
+  name?: string | null
+  categories?: string[]
+  codes?: string[]
+  bundesland?: string | null
+  notes?: string | null
+}
+
+export async function createPrivateSource(input: PrivateSourceInput): Promise<PrivateSource> {
+  const response = await api.post<PrivateSource>('/private-purchases/sources', {
+    url: input.url,
+    record_type: input.recordType,
+    ...(input.name ? { name: input.name } : {}),
+    cpv_categories: input.categories ?? [],
+    cpv_codes: input.codes ?? [],
+    ...(input.bundesland ? { bundesland: input.bundesland } : {}),
+    ...(input.notes ? { notes: input.notes } : {}),
+  })
+  return response.data
+}
+
+export async function setPrivateSourceEnabled(
+  id: string,
+  enabled: boolean,
+): Promise<PrivateSource> {
+  const response = await api.patch<PrivateSource>(
+    `/private-purchases/sources/${encodeURIComponent(id)}`,
+    { enabled },
+  )
+  return response.data
+}
+
+export async function deletePrivateSource(id: string): Promise<void> {
+  await api.delete(`/private-purchases/sources/${encodeURIComponent(id)}`)
+}
+
+export async function fetchPrivateSourcesNow(
+  sourceIds: string[] = [],
+): Promise<PrivateSourceFetchResult> {
+  const response = await api.post<PrivateSourceFetchResult>(
+    '/private-purchases/sources/fetch',
+    { source_ids: sourceIds },
+    { timeout: LONG_RUNNING_REQUEST_TIMEOUT_MS },
+  )
+  return response.data
 }

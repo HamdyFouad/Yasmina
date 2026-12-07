@@ -1,7 +1,9 @@
-# Private Purchases
+# Private Sector
 
-`/private-purchases` discovers private-sector B2B opportunities without mixing
-them into public tenders or award notices.
+The **Private Sector** workspace (`/private-sector`, with `/private-purchases`
+kept as a backwards-compatible alias) discovers private-sector B2B
+opportunities — custom portal/RFQ/supplier URLs and CPV-driven discovery —
+without mixing them into public tenders or award notices.
 
 ## Data model
 
@@ -76,6 +78,45 @@ path (`src/services/private_purchase_import.py` and
   rest of the file is still imported and the response returns `imported`,
   `updated`, `skipped`, `errors`, `record_types` and `cpv_categories`
 
+## Custom private sources
+
+`private_sources` (migration `0031_private_sector_sources`) stores operator-added
+portal/RFQ/supplier URLs: normalized unique `url`, domain, `record_type`,
+CPV tags, Bundesland, notes, `enabled`, the last run `status`/`last_error`/
+`last_fetched_at` and fetched/inserted/updated counters. Fetched opportunities
+keep a `private_source_id` link (migration 0031 adds the FK to
+`private_opportunities`), so per-source lead counts are available and deleting a
+source keeps its leads (`ON DELETE SET NULL`).
+
+`POST /api/v1/private-purchases/sources` validates the URL before storing it:
+
+- only `http`/`https`, no embedded credentials, max. 1,000 characters
+- loopback/private/link-local/reserved hosts are rejected (SSRF protection)
+- public-sector procurement portals (`bund.de`, `ted.europa.eu`, configured
+  exclusions) are rejected — they belong to the Tenders module
+- CPV category/code tags are validated against the shared 7-category registry
+
+Fetching (`POST /api/v1/private-purchases/sources/fetch`, the
+**Run Private Discovery & Fetch** button, or
+`python -m src.worker private-sources`) goes directly to the source with the
+robots-aware `BaseScraper` (robots.txt, crawl-delay, per-host spacing, UA
+rotation) instead of relying on a public search engine. For each source:
+
+- the source page itself becomes an opportunity of the configured `record_type`;
+  same-host links whose text/href looks like an RFQ/tender detail
+  (`ausschreibung`, `rfq`, `anfrage`, `bedarf`, `procurement`, `einkauf`,
+  `lieferant`, …) are followed up to `PRIVATE_SOURCE_MAX_PAGES` pages
+- the operator's CPV tags and Bundesland are merged with the CPV codes, deadline,
+  address/city and keywords extracted from the page
+- the source label is used as the company name for pages on the source host
+- failures are isolated per source and stored as `status`/`last_error`:
+  `robots_denied`, `blocked` (401/403/429), `unreachable`, `error`, `partial`
+  (some child pages failed) or `ok`; one blocked portal never fails the batch
+
+Rows are upserted on the normalized URL; a later web-search/CSV refresh keeps an
+existing `private_source_id`. Fetched rows never delete other rows and are not
+attached to customers/suppliers automatically — promotion stays a manual action.
+
 ## API
 
 - `GET /api/v1/private-purchases` — filters: `record_type` (`all`, `buyer`,
@@ -85,7 +126,13 @@ path (`src/services/private_purchase_import.py` and
 - `POST /api/v1/private-purchases/import` — multipart `.csv` upload (admin/sales)
   returning the import summary; never deletes existing rows
 - `POST /api/v1/private-purchases/discover` — CPV selection, record type,
-  Bundesland, keyword and `max_results`
+  Bundesland, keyword, `max_results` and `include_sources` (default `true`, also
+  fetches the enabled custom sources)
+- `GET|POST /api/v1/private-purchases/sources` — list / register custom sources
+- `PATCH|DELETE /api/v1/private-purchases/sources/{id}` — enable or pause a
+  source / remove it while keeping its leads
+- `POST /api/v1/private-purchases/sources/fetch` — fetch all or selected
+  (`source_ids`) enabled sources with per-source isolation
 - `GET /api/v1/private-purchases/{id}`
 - `PATCH /api/v1/private-purchases/{id}` — workflow status
 - `POST /api/v1/private-purchases/{id}/promote-customer`
@@ -96,15 +143,24 @@ path (`src/services/private_purchase_import.py` and
   dataset through the shared safe export pipeline (`SYSTEM_EXPORT_GENERATED`)
 
 Worker: `python -m src.worker private-discover [--cpv-category …]
-[--record-type …] [--bundesland …] [--keyword …] [--max-results N] [--json]`.
+[--record-type …] [--bundesland …] [--keyword …] [--max-results N]
+[--no-sources] [--json]` and `python -m src.worker private-sources
+[--source-id …] [--json]`.
 
 ## Dashboard
 
-The Sales navigation includes **Private Purchases**. The page reuses the
+The Sales navigation includes **Private Sector** (`/private-sector`, with
+`/private-purchases` kept as a backwards-compatible alias). The page reuses the
 hierarchical CPV filter (`Select All`, category/code selection, URL state),
-offers type/Bundesland/status/keyword filters, KPI cards, full-dataset Excel/PDF
-exports, a result table, a detail drawer and an editable draft drawer with
-**Save Draft** and **Save to Zoho Drafts** actions.
+offers type/Bundesland/status/keyword filters, KPI cards (including the enabled
+custom sources), full-dataset Excel/PDF exports, a result table, a detail drawer
+and an editable draft drawer with **Save Draft** and **Save to Zoho Drafts**
+actions.
+
+**Add Source URL** opens a dialog with the URL/record type/label form (CPV
+category chips, optional codes, Bundesland, notes) and the list of registered
+sources with pause/enable, *Fetch now*, *Fetch all enabled* and *Remove*
+actions. It shows each source's run status, last error and lead count.
 
 **Import CSV** in the page header opens a dialog with a file picker, the
 expected column reference and, after upload, an import summary (imported,

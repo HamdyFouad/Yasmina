@@ -50,6 +50,9 @@ __all__ = [
     "PrivateDiscoveryPayload",
     "PrivateOutreachGeneratePayload",
     "PrivateOutreachSavePayload",
+    "PrivateSourceFetchPayload",
+    "PrivateSourcePayload",
+    "PrivateSourceStatusPayload",
     "PrivateStatusPayload",
     "PurchaseOrderCreatePayload",
     "PurchaseOrderStatusPayload",
@@ -386,6 +389,31 @@ class PrivateDiscoveryPayload(BaseModel):
     bundesland: str | None = Field(default=None, max_length=64)
     keyword: str | None = Field(default=None, max_length=200)
     max_results: int | None = Field(default=None, ge=1, le=50)
+    include_sources: bool = True
+
+
+class PrivateSourcePayload(BaseModel):
+    """Operator-added private portal/RFQ/supplier URL to fetch directly."""
+
+    url: str = Field(min_length=4, max_length=1000)
+    record_type: Literal[
+        "private_rfp",
+        "private_supplier",
+        "corporate_buyer_portal",
+    ] = "corporate_buyer_portal"
+    name: str | None = Field(default=None, max_length=256)
+    cpv_categories: list[str] = Field(default_factory=list, max_length=7)
+    cpv_codes: list[str] = Field(default_factory=list, max_length=49)
+    bundesland: str | None = Field(default=None, max_length=64)
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class PrivateSourceStatusPayload(BaseModel):
+    enabled: bool
+
+
+class PrivateSourceFetchPayload(BaseModel):
+    source_ids: list[UUID] = Field(default_factory=list, max_length=100)
 
 
 class PrivateOutreachGeneratePayload(BaseModel):
