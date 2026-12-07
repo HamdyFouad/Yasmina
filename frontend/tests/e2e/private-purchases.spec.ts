@@ -567,3 +567,155 @@ test('private sector: add a source URL, fetch it and keep leads across CPV filte
   await expect(reopened.getByRole('button', { name: 'Remove Buyer Example' })).toBeHidden()
   await reopened.getByRole('button', { name: 'Done' }).click()
 })
+
+test('private sector: a no-result discovery keeps stored leads and explains why', async ({
+  page,
+}) => {
+  await login(page, fixtures.admin)
+
+  await page.route('**/api/v1/private-purchases**', async (route: Route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    const path = url.pathname
+
+    if (path.endsWith('/discover')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          queries: ['test query'],
+          results: 0,
+          stored: 0,
+          inserted: 0,
+          updated: 0,
+          skipped: 0,
+          errors: [],
+          sources: {
+            sources: [],
+            count: 0,
+            fetched: 0,
+            inserted: 0,
+            updated: 0,
+            skipped: 0,
+            errors: [],
+          },
+        }),
+      })
+      return
+    }
+    if (path.endsWith('/sources')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ sources: [], count: 0, enabled: 0 }),
+      })
+      return
+    }
+    if (request.method() === 'GET' && /\/api\/v1\/private-purchases\/?$/.test(path)) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(listPayload(url)),
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{}',
+    })
+  })
+
+  await page.getByRole('link', { name: 'Private Sector', exact: true }).click()
+  await expect(page.getByText('Klinik Beispiel GmbH', { exact: true }).first()).toBeVisible()
+  await expect(
+    page.getByText('Add a source URL to fetch private portals directly.', { exact: true }),
+  ).toBeVisible()
+
+  await page.getByRole('button', { name: 'Run Private Discovery & Fetch' }).click()
+
+  await expect(
+    page.getByText('No new private leads from this run', { exact: true }),
+  ).toBeVisible()
+  await expect(page.getByText(/Your 2 stored lead\(s\) are unchanged/)).toBeVisible()
+  await expect(page.getByText(/no custom sources are configured/)).toBeVisible()
+
+  // The stored leads stay visible after the empty run.
+  await expect(page.getByText('Klinik Beispiel GmbH', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('Supplier GmbH', { exact: true }).first()).toBeVisible()
+})
+
+test('private sector: discovery failures are summarized without leaking URLs', async ({
+  page,
+}) => {
+  await login(page, fixtures.admin)
+
+  await page.route('**/api/v1/private-purchases**', async (route: Route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    const path = url.pathname
+
+    if (path.endsWith('/discover')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          queries: ['suchanfrage'],
+          results: 0,
+          stored: 0,
+          inserted: 0,
+          updated: 0,
+          skipped: 0,
+          errors: [
+            'private_supplier: ScraperHTTPError: portal returned 403 for https://html.duckduckgo.com/html/?q=suchanfrage',
+          ],
+          sources: {
+            sources: [],
+            count: 0,
+            fetched: 0,
+            inserted: 0,
+            updated: 0,
+            skipped: 0,
+            errors: [],
+          },
+        }),
+      })
+      return
+    }
+    if (path.endsWith('/sources')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ sources: [], count: 0, enabled: 0 }),
+      })
+      return
+    }
+    if (request.method() === 'GET' && /\/api\/v1\/private-purchases\/?$/.test(path)) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(listPayload(url)),
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{}',
+    })
+  })
+
+  await page.getByRole('link', { name: 'Private Sector', exact: true }).click()
+  await expect(page.getByText('Klinik Beispiel GmbH', { exact: true }).first()).toBeVisible()
+
+  await page.getByRole('button', { name: 'Run Private Discovery & Fetch' }).click()
+
+  await expect(
+    page.getByText('Private discovery could not fetch new leads', { exact: true }),
+  ).toBeVisible()
+  await expect(page.getByText(/1 query\/source failure\(s\)/)).toBeVisible()
+  await expect(page.getByText(/ScraperHTTPError: portal returned 403/)).toBeVisible()
+  await expect(page.getByText(/Your 2 stored lead\(s\) are unchanged/)).toBeVisible()
+  await expect(page.getByText(/html\.duckduckgo\.com/)).toHaveCount(0)
+  await expect(page.getByText('Klinik Beispiel GmbH', { exact: true }).first()).toBeVisible()
+})

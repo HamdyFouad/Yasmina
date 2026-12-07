@@ -90,6 +90,15 @@ function recordTone(type: string): 'default' | 'secondary' | 'warning' {
   return 'default'
 }
 
+function summarizeDiscoveryFailure(value: string): string {
+  const cleaned = value
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/\s+for\s*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return cleaned.length > 120 ? `${cleaned.slice(0, 117)}…` : cleaned
+}
+
 function formatVolume(value: string | null, currency: string): string {
   if (value === null) return '—'
   const number = Number(value)
@@ -512,17 +521,35 @@ export function PrivatePurchasesPage() {
     },
     onSuccess: async (result) => {
       const sourceCount = result.sources?.count ?? 0
-      const sourceSuffix = sourceCount > 0 ? ` · ${sourceCount} custom source(s) fetched` : ''
+      const storedLeads = list.data?.stats?.total ?? 0
+      const storedLeadsLabel = storedLeads.toLocaleString('de-DE')
       if (result.errors.length > 0) {
-        toast.error('Private discovery completed with errors', {
-          description: result.errors.slice(0, 2).join(' · '),
-        })
+        const reason = summarizeDiscoveryFailure(result.errors[0] ?? '')
+        const detail = [
+          `${result.errors.length} query/source failure(s)`,
+          reason ? `first: ${reason}` : '',
+        ]
+          .filter(Boolean)
+          .join(' — ')
+        if (result.stored > 0) {
+          toast.warning('Private discovery finished with errors', {
+            description: `${detail}. ${result.stored} lead(s) were stored.`,
+          })
+        } else {
+          toast.error('Private discovery could not fetch new leads', {
+            description: `${detail}. Your ${storedLeadsLabel} stored lead(s) are unchanged — add a custom source URL for direct fetching or check the configured search provider.`,
+          })
+        }
       } else if (result.stored === 0) {
-        toast.warning('No private leads stored', {
-          description:
-            'The search and the custom sources returned no private-sector pages for the selected filters.',
+        const reason =
+          sourceCount === 0
+            ? 'The web search returned no private pages and no custom sources are configured.'
+            : 'The web search and the custom sources returned no new private pages.'
+        toast.warning('No new private leads from this run', {
+          description: `${reason} Your ${storedLeadsLabel} stored lead(s) are unchanged — add a source URL for direct fetching or change the CPV/keyword filters.`,
         })
       } else {
+        const sourceSuffix = sourceCount > 0 ? ` · ${sourceCount} custom source(s) fetched` : ''
         toast.success('Private discovery complete', {
           description: `${result.stored} lead(s) stored: ${result.inserted} new, ${result.updated} updated${sourceSuffix}.`,
         })
@@ -666,7 +693,11 @@ export function PrivatePurchasesPage() {
         <Metric
           label="Custom sources"
           value={sourcesQuery.data?.enabled ?? 0}
-          hint={`${sourcesQuery.data?.count ?? 0} registered · fetched directly with robots compliance.`}
+          hint={
+            (sourcesQuery.data?.count ?? 0) > 0
+              ? `${sourcesQuery.data?.count ?? 0} registered · fetched directly with robots compliance.`
+              : 'Add a source URL to fetch private portals directly.'
+          }
         />
         <Metric
           label="Top Bundesland"
