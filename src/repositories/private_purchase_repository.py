@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, exists, false, func, or_, select
+from sqlalchemy import Select, Text, cast, exists, false, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -84,7 +84,10 @@ def _cpv_condition(
         return false()
     element = func.jsonb_array_elements_text(column).table_valued("value").alias("private_cpv_filter")
     digits = func.regexp_replace(element.c.value, "[^0-9]", "", "g")
-    matches = or_(*(digits.like(f"{prefix}%") for prefix in cleaned))
+    # Stored codes may carry the CPV check digit (``19640000-4``); compare the
+    # eight-digit base so category prefixes and exact codes both match.
+    base = func.left(digits, 8)
+    matches = or_(*(base.like(f"{prefix}%") for prefix in cleaned))
     return exists(select(1).select_from(element).where(matches).correlate(PrivateOpportunity))
 
 
@@ -107,8 +110,8 @@ def _conditions(filters: PrivateOpportunityFilter) -> list[Any]:
                 PrivateOpportunity.description.ilike(pattern),
                 PrivateOpportunity.city.ilike(pattern),
                 PrivateOpportunity.bundesland.ilike(pattern),
-                PrivateOpportunity.cpv_codes.astext.ilike(pattern),
-                PrivateOpportunity.matched_keywords.astext.ilike(pattern),
+                cast(PrivateOpportunity.cpv_codes, Text).ilike(pattern),
+                cast(PrivateOpportunity.matched_keywords, Text).ilike(pattern),
             )
         )
     return conditions

@@ -9,6 +9,7 @@ export type PrivateCompanyType =
   | 'wholesaler'
   | 'hospitality_healthcare'
   | 'facility_service'
+  | 'b2b_marketplace'
   | 'other'
 
 export type PrivateOpportunityStatus =
@@ -81,6 +82,18 @@ export interface PrivateDiscoveryResult {
   updated: number
   skipped: number
   errors: string[]
+}
+
+export interface PrivateImportSummary {
+  filename: string
+  rows: number
+  stored: number
+  imported: number
+  updated: number
+  skipped: number
+  errors: string[]
+  record_types: Record<string, number>
+  cpv_categories: string[]
 }
 
 export interface PrivateOutreachDraft {

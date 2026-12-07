@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   Store,
   Truck,
+  Upload,
   Users,
 } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
@@ -47,6 +48,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
+import { PrivatePurchasesImportDialog } from '@/features/private-purchases/private-purchases-import-dialog'
 import { CpvFilter } from '@/features/tenders/cpv-filter'
 import { useCpvFilterState } from '@/features/tenders/use-cpv-filter-state'
 import { apiErrorMessage } from '@/lib/api-error'
@@ -107,6 +109,7 @@ const COMPANY_TYPE_LABELS: Record<string, string> = {
   wholesaler: 'Wholesaler',
   hospitality_healthcare: 'Hospitality / Healthcare',
   facility_service: 'Facility service',
+  b2b_marketplace: 'B2B marketplace',
   other: 'Other',
 }
 
@@ -486,6 +489,7 @@ export function PrivatePurchasesPage() {
   const [selected, setSelected] = React.useState<PrivateOpportunity | null>(null)
   const [draftOpportunity, setDraftOpportunity] = React.useState<PrivateOpportunity | null>(null)
   const [draft, setDraft] = React.useState<PrivateDraftResponse | null>(null)
+  const [importOpen, setImportOpen] = React.useState(false)
 
   const categoriesQuery = useQuery({
     queryKey: ['tenders', 'cpv-categories'],
@@ -628,6 +632,15 @@ export function PrivatePurchasesPage() {
         description="Discover private-sector RFPs, corporate buyer portals and B2B suppliers across DACH/EU — separate from public tenders."
         actions={
           <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setImportOpen(true)}
+            >
+              <Upload aria-hidden="true" />
+              Import CSV
+            </Button>
             <Button
               type="button"
               size="sm"
@@ -938,6 +951,10 @@ export function PrivatePurchasesPage() {
           }}
           onSaved={() => undefined}
         />
+      ) : null}
+
+      {importOpen ? (
+        <PrivatePurchasesImportDialog onClose={() => setImportOpen(false)} />
       ) : null}
     </div>
   )

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import Response
 
 from src.api.deps import (
@@ -31,6 +32,10 @@ from src.services.private_procurement import (
     build_private_dataset,
     private_opportunity_payload,
 )
+from src.services.private_purchase_import import (
+    MAX_PRIVATE_IMPORT_BYTES,
+    PrivateImportError,
+)
 
 __all__ = ["router"]
 
@@ -52,7 +57,7 @@ def _not_found() -> HTTPException:
 
 
 def _value_error(exc: ValueError) -> HTTPException:
-    return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+    return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc))
 
 
 def _cpv_labels(
@@ -201,6 +206,40 @@ async def discover_private_purchases(
             max_results=body.max_results,
             actor=principal.sub,
         )
+    except ValueError as exc:
+        raise _value_error(exc) from exc
+
+
+@router.post("/import")
+async def import_private_purchases_csv(
+    file: UploadFile = File(...),
+    principal: Principal = Depends(require_roles(*WRITE_ROLES)),
+    service: PrivateProcurementService = Depends(get_private_purchases_service),
+) -> dict[str, Any]:
+    """Upsert operator leads from a CSV export without deleting stored rows."""
+
+    filename = file.filename or "private-purchases.csv"
+    if Path(filename).suffix.lower() not in {".csv", ".txt"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="unsupported file type; expected a .csv file",
+        )
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="empty upload")
+    if len(data) > MAX_PRIVATE_IMPORT_BYTES:
+        limit = MAX_PRIVATE_IMPORT_BYTES // (1024 * 1024)
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"CSV file exceeds {limit} MB",
+        )
+    try:
+        return await service.import_csv(data, filename=filename, actor=principal.sub)
+    except PrivateImportError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
     except ValueError as exc:
         raise _value_error(exc) from exc
 

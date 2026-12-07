@@ -4,6 +4,7 @@ import type { TenderCpvFilter } from '@/lib/tenders-api'
 import type {
   PrivateDiscoveryResult,
   PrivateDraftResponse,
+  PrivateImportSummary,
   PrivateListResponse,
   PrivateOpportunity,
   PrivateOpportunityStatus,
@@ -85,6 +86,18 @@ export async function discoverPrivatePurchases(
     },
     { timeout: LONG_RUNNING_REQUEST_TIMEOUT_MS },
   )
+  return response.data
+}
+
+export async function importPrivatePurchases(
+  file: File,
+): Promise<PrivateImportSummary> {
+  const form = new FormData()
+  form.append('file', file)
+  const response = await api.post<PrivateImportSummary>('/private-purchases/import', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: LONG_RUNNING_REQUEST_TIMEOUT_MS,
+  })
   return response.data
 }
 

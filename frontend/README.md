@@ -93,6 +93,13 @@ Prerequisites: PostgreSQL/MinIO/ClamAV, Alembic migrations, an API on
 the fixture rows from `python scripts/seed_e2e.py` (repo root). The seed writes
 the git-ignored `tests/e2e/.fixtures.json` consumed by the spec. `CI=true` lets
 Playwright start Vite itself; locally an already running dev server is reused.
+
+On Windows, start the reused servers yourself before running the suite, bound to
+the config URLs: `npm run dev -- --host 127.0.0.1 --port 5173 --strictPort` and,
+in a hidden window, `node tests/e2e/mock-n8n-server.mjs` on `127.0.0.1:5678`.
+Playwright then reuses both instead of spawning Vite without `--host` (which
+binds only `::1`, so the `127.0.0.1` URL check fails) — a spawned web server can
+also keep the run alive at teardown on Windows.
 Reports and traces land in `playwright-report/` and `test-results/`.
 
 ## Views

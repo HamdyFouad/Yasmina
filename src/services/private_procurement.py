@@ -55,6 +55,7 @@ from src.services.cpv_registry import (
     split_cpv_values,
 )
 from src.services.data_exports import ExportColumn, ExportDataset, ExportTable
+from src.services.private_purchase_import import parse_private_purchase_csv
 
 __all__ = [
     "PrivateDiscoverySource",
@@ -830,6 +831,55 @@ class PrivateProcurementService:
             "updated": updated,
             "skipped": len(hits) - len(records),
             "errors": errors,
+        }
+
+    async def import_csv(
+        self,
+        data: bytes,
+        *,
+        filename: str = "upload.csv",
+        actor: str,
+    ) -> dict[str, Any]:
+        """Upsert private leads from a validated CSV file.
+
+        Existing rows are matched on the normalized ``source_url`` (and the
+        company/domain canonicalization of the repository), so workflow status,
+        customer/supplier links and saved drafts survive a re-import.
+        """
+
+        parsed = parse_private_purchase_csv(data, filename=filename)
+        if not parsed.rows:
+            detail = "; ".join(parsed.errors[:5]) or "no importable rows"
+            raise ValueError(f"no valid rows in {filename}: {detail}")
+        inserted, updated = await self.repository.upsert_many(parsed.records)
+        try:
+            await self.audit.append(
+                event_type=AuditEventType.PRIVATE_OPPORTUNITIES_IMPORTED,
+                actor=actor,
+                entity_type="private_opportunity",
+                entity_id="private-purchases",
+                payload={
+                    "filename": filename,
+                    "rows": parsed.data_rows,
+                    "stored": len(parsed.rows),
+                    "inserted": inserted,
+                    "updated": updated,
+                    "skipped": parsed.skipped,
+                    "errors": list(parsed.errors[:10]),
+                },
+            )
+        except AuditServiceError:
+            logger.warning("private import audit append failed", exc_info=True)
+        return {
+            "filename": filename,
+            "rows": parsed.data_rows,
+            "stored": len(parsed.rows),
+            "imported": inserted,
+            "updated": updated,
+            "skipped": parsed.skipped,
+            "errors": list(parsed.errors),
+            "record_types": parsed.record_types,
+            "cpv_categories": parsed.cpv_categories,
         }
 
     def build_filter(

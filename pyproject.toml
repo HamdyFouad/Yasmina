@@ -90,7 +90,7 @@ yasmina-admin = "src.admin:main"
 packages = ["src"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "alembic", "alembic.ini", "config", "tests", "docs", "AGENTS.md"]
+include = ["src", "alembic", "alembic.ini", "config", "data", "tests", "docs", "AGENTS.md"]
 
 # ---------------------------------------------------------------------------
 # Tooling

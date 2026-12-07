@@ -123,6 +123,26 @@ class FakeService:
         self.calls.append(("get", opportunity_id))
         return self.row if opportunity_id == self.row.id else None
 
+    async def import_csv(self, data: bytes, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("import", (data, kwargs)))
+        if b"MISSING_HEADER" in data:
+            from src.services.private_purchase_import import PrivateImportError
+
+            raise PrivateImportError("missing required column(s): record_type")
+        if b"NO_VALID_ROWS" in data:
+            raise ValueError("no valid rows in leads.csv: Row 2: company_name is required")
+        return {
+            "filename": kwargs["filename"],
+            "rows": 2,
+            "stored": 1,
+            "imported": 1,
+            "updated": 0,
+            "skipped": 1,
+            "errors": ["Row 3: duplicate source_url https://example.test/ (already imported from row 2)"],
+            "record_types": {"corporate_buyer_portal": 1},
+            "cpv_categories": ["waste_bags"],
+        }
+
     async def promote_customer(self, opportunity_id: Any, **kwargs: Any) -> dict[str, Any]:
         self.calls.append(("promote_customer", (opportunity_id, kwargs)))
         return {
@@ -341,3 +361,75 @@ def test_private_purchases_export_xlsx_pdf_and_audit() -> None:
         "SYSTEM_EXPORT_GENERATED",
     ]
     assert audit.entries[0]["payload"]["scope"] == "private_purchases"
+
+
+def test_private_purchases_csv_import_uploads_and_reports() -> None:
+    client, service, _, _ = make_client()
+    body = b"record_type,company_name,source_url\ncorporate_buyer_portal,Beispiel,https://example.test/\n"
+    with client:
+        response = client.post(
+            "/api/v1/private-purchases/import",
+            files={"file": ("leads.csv", body, "text/csv")},
+            headers=SALES,
+        )
+        viewer = client.post(
+            "/api/v1/private-purchases/import",
+            files={"file": ("leads.csv", body, "text/csv")},
+            headers=VIEWER,
+        )
+        anonymous = client.post(
+            "/api/v1/private-purchases/import",
+            files={"file": ("leads.csv", body, "text/csv")},
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "filename": "leads.csv",
+        "rows": 2,
+        "stored": 1,
+        "imported": 1,
+        "updated": 0,
+        "skipped": 1,
+        "errors": ["Row 3: duplicate source_url https://example.test/ (already imported from row 2)"],
+        "record_types": {"corporate_buyer_portal": 1},
+        "cpv_categories": ["waste_bags"],
+    }
+    assert viewer.status_code == 403
+    assert anonymous.status_code == 401
+    call = next(call for call in service.calls if call[0] == "import")
+    assert call[1][0] == body
+    assert call[1][1] == {"filename": "leads.csv", "actor": "sales"}
+
+
+def test_private_purchases_csv_import_validation_errors() -> None:
+    client, _, _, _ = make_client()
+    with client:
+        wrong_type = client.post(
+            "/api/v1/private-purchases/import",
+            files={"file": ("leads.xlsx", b"binary", "application/vnd.ms-excel")},
+            headers=ADMIN,
+        )
+        empty = client.post(
+            "/api/v1/private-purchases/import",
+            files={"file": ("leads.csv", b"", "text/csv")},
+            headers=ADMIN,
+        )
+        missing_header = client.post(
+            "/api/v1/private-purchases/import",
+            files={"file": ("leads.csv", b"MISSING_HEADER", "text/csv")},
+            headers=ADMIN,
+        )
+        no_rows = client.post(
+            "/api/v1/private-purchases/import",
+            files={"file": ("leads.csv", b"NO_VALID_ROWS", "text/csv")},
+            headers=ADMIN,
+        )
+
+    assert wrong_type.status_code == 400
+    assert "expected a .csv file" in wrong_type.json()["detail"]
+    assert empty.status_code == 400
+    assert empty.json()["detail"] == "empty upload"
+    assert missing_header.status_code == 422
+    assert "missing required column(s): record_type" in missing_header.json()["detail"]
+    assert no_rows.status_code == 422
+    assert "no valid rows" in no_rows.json()["detail"]

@@ -258,3 +258,94 @@ test('private purchases: CPV discovery, filters, promotion and draft-only outrea
   const download = await downloadPromise
   expect(download.suggestedFilename()).toBe('private-purchases-2026-03-01.xlsx')
 })
+
+test('private purchases: Import CSV upserts leads and reports the summary', async ({ page }) => {
+  await login(page, fixtures.admin)
+
+  const importBodies: string[] = []
+  const csv = [
+    'record_type,company_name,company_type,source_url,cpv_categories',
+    'corporate_buyer_portal,Beispiel Einkauf GmbH,private_enterprise,https://beispiel-einkauf.de/,waste_bags',
+    'private_supplier,Muster Verpackung GmbH,wholesaler,https://muster-verpackung.de/,films_packaging',
+  ].join('\n')
+
+  await page.route('**/api/v1/private-purchases**', async (route: Route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    const path = url.pathname
+
+    if (path.endsWith('/import')) {
+      importBodies.push(request.postDataBuffer()?.toString('utf8') ?? '')
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          filename: 'private-purchases.csv',
+          rows: 3,
+          stored: 2,
+          imported: 2,
+          updated: 0,
+          skipped: 1,
+          errors: ['Row 4: company_name is required'],
+          record_types: { corporate_buyer_portal: 1, private_supplier: 1 },
+          cpv_categories: ['films_packaging', 'waste_bags'],
+        }),
+      })
+      return
+    }
+    if (request.method() === 'GET' && /\/api\/v1\/private-purchases\/?$/.test(path)) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(listPayload(url)),
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{}',
+    })
+  })
+
+  await page.getByRole('link', { name: 'Private Purchases', exact: true }).click()
+  await page.getByRole('button', { name: 'Import CSV' }).click()
+
+  const dialog = page.getByRole('dialog', { name: 'Import private purchases' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByText('Expected columns')).toBeVisible()
+
+  await dialog.getByLabel('CSV file').setInputFiles({
+    name: 'private-purchases.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from(csv),
+  })
+  await dialog.getByRole('button', { name: 'Import CSV' }).click()
+
+  await expect(dialog.getByRole('heading', { name: 'Import summary' })).toBeVisible()
+  await expect(
+    dialog.getByText('private-purchases.csv · 3 data row(s) · 2 CPV categories'),
+  ).toBeVisible()
+  await expect(dialog.getByText('1 row issue(s)')).toBeVisible()
+  await expect(
+    page.getByText('Private purchases imported with skipped rows', { exact: true }),
+  ).toBeVisible()
+  expect(importBodies).toHaveLength(1)
+  expect(importBodies[0]).toContain('Beispiel Einkauf GmbH')
+  expect(importBodies[0]).toContain('muster-verpackung.de')
+
+  await dialog.getByRole('button', { name: 'Import another file' }).click()
+  await expect(dialog.getByRole('heading', { name: 'Import summary' })).toBeHidden()
+  await expect(dialog.getByRole('button', { name: 'Import CSV' })).toBeVisible()
+
+  await dialog.getByLabel('CSV file').setInputFiles({
+    name: 'leads.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from(csv),
+  })
+  await dialog.getByRole('button', { name: 'Import CSV' }).click()
+  await expect(dialog.getByRole('heading', { name: 'Import summary' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Done' }).click()
+  await expect(dialog).toBeHidden()
+  expect(importBodies).toHaveLength(2)
+})

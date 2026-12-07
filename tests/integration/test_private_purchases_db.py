@@ -12,7 +12,7 @@ from sqlalchemy import delete, func, select
 from src.config import Settings
 from src.db import dispose_engine, get_session_factory
 from src.models.enums import PrivateCompanyType, PrivateOpportunityStatus, PrivateRecordType
-from src.models.orm import Customer, PrivateOpportunity, Supplier
+from src.models.orm import AuditLog, Customer, PrivateOpportunity, Supplier
 from src.repositories.private_purchase_repository import (
     PrivateOpportunityFilter,
     PrivateOpportunityInput,
@@ -230,5 +230,103 @@ async def test_private_promotion_and_draft_persist_without_sending() -> None:
             )
             await session.execute(delete(Customer).where(Customer.name == company))
             await session.execute(delete(Supplier).where(Supplier.name == supplier_name))
+            await session.commit()
+        await dispose_engine()
+
+
+async def test_private_csv_import_is_idempotent_and_preserves_workflow() -> None:
+    suffix = datetime.now(UTC).strftime("%H%M%S%f")
+    config = settings()
+    factory = get_session_factory(config)
+    domain = f"import-{suffix}.example"
+    supplier_domain = f"supplier-import-{suffix}.example"
+    buyer_name = f"Import Buyer {suffix}"
+    supplier_name = f"Import Supplier {suffix}"
+    data = (
+        b"\xef\xbb\xbf"
+        + (
+            "record_type,company_name,company_type,source_url,title,description,"
+            "cpv_categories,cpv_codes,matched_keywords,street,postal_code,city,"
+            "bundesland,country,contact_email,contact_phone,website\n"
+            f"corporate_buyer_portal,{buyer_name},b2b_marketplace,https://{domain}/einkauf,"
+            "Lieferantenportal,Beschreibung fuer Hygiene,"
+            "waste_bags|cleaning_reinigung,,Einkauf,"
+            "Musterstr 1,10115,Berlin,,DE,buyer@example.test,+49 30 123456,"
+            f"https://{domain}\n"
+            f"private_supplier,{supplier_name},wholesaler,https://{supplier_domain}/,"
+            "Grosshandel,Beschreibung fuer PSA,ppe_safety,,PSA,"
+            "Musterstr 2,20095,Hamburg,,DE,sales@example.test,,"
+            f"https://{supplier_domain}\n"
+        ).encode()
+    )
+    try:
+        async with factory() as session:
+            service = PrivateProcurementService(session, config)
+            first = await service.import_csv(data, filename="leads.csv", actor="tester")
+            assert first["rows"] == 2
+            assert first["stored"] == 2
+            assert first["imported"] == 2
+            assert first["updated"] == 0
+            assert first["skipped"] == 0
+            assert first["record_types"] == {
+                "corporate_buyer_portal": 1,
+                "private_supplier": 1,
+            }
+            assert first["cpv_categories"] == [
+                "cleaning_reinigung",
+                "ppe_safety",
+                "waste_bags",
+            ]
+
+            stored = (
+                (
+                    await session.execute(
+                        select(PrivateOpportunity).where(PrivateOpportunity.source_domain == domain)
+                    )
+                )
+                .scalars()
+                .one()
+            )
+            stored.status = PrivateOpportunityStatus.REVIEWED
+            await session.commit()
+            opportunity_id = stored.id
+
+            second = await service.import_csv(data, filename="leads.csv", actor="tester")
+            assert second["imported"] == 0
+            assert second["updated"] == 2
+
+            session.expire_all()
+            refreshed = await session.get(PrivateOpportunity, opportunity_id)
+            assert refreshed is not None
+            assert refreshed.status is PrivateOpportunityStatus.REVIEWED
+            assert refreshed.company_type is PrivateCompanyType.B2B_MARKETPLACE
+            assert refreshed.contact_phone == "+49 30 123456"
+            assert refreshed.cpv_codes[:3] == ["19640000-4", "19641000-1", "19642000-8"]
+            assert refreshed.matched_keywords == ["Einkauf"]
+            assert refreshed.raw_metadata["import"]["row"] == 2
+
+            filters = PrivateOpportunityFilter(cpv_prefixes=("19640000",))
+            matching = await PrivateOpportunityRepository(session).list_opportunities(filters, limit=10)
+            assert opportunity_id in {row.id for row in matching}
+
+            search_filter = PrivateOpportunityFilter(search="Lieferantenportal")
+            searched = await PrivateOpportunityRepository(session).list_opportunities(search_filter, limit=10)
+            assert opportunity_id in {row.id for row in searched}
+
+            events = (
+                await session.execute(
+                    select(func.count())
+                    .select_from(AuditLog)
+                    .where(AuditLog.event_type == "PRIVATE_OPPORTUNITIES_IMPORTED")
+                )
+            ).scalar_one()
+            assert events >= 2
+    finally:
+        async with factory() as session:
+            await session.execute(
+                delete(PrivateOpportunity).where(
+                    PrivateOpportunity.source_domain.in_([domain, supplier_domain])
+                )
+            )
             await session.commit()
         await dispose_engine()

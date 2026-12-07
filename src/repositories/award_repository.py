@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, exists, false, func, or_, select, text
+from sqlalchemy import Select, Text, cast, exists, false, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -99,7 +99,7 @@ def _conditions(filters: AwardFilter) -> list[Any]:
                 AwardedContract.winner_name.ilike(pattern),
                 AwardedContract.title.ilike(pattern),
                 AwardedContract.contracting_authority.ilike(pattern),
-                AwardedContract.cpv_codes.astext.ilike(pattern),
+                cast(AwardedContract.cpv_codes, Text).ilike(pattern),
                 AwardedContract.category_label.ilike(pattern),
             )
         )
