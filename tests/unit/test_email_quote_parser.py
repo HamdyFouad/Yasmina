@@ -182,3 +182,74 @@ async def test_llm_enrichment_fills_missing_quote_fields() -> None:
     assert parsed.quote.total_amount_net == "125.00"
     assert parsed.quote.payment_terms == "30 days net"
     assert any(item.startswith("LLM:") for item in parsed.quote.source_evidence)
+
+
+def test_fragmented_cell_lines_are_reconstructed() -> None:
+    text = "\n".join(
+        [
+            "Quotation Q-2026-001",
+            "Item",
+            "Description",
+            "Qty",
+            "Unit",
+            "Unit Price",
+            "Total",
+            "1",
+            "Toilet paper 3-ply",
+            "100",
+            "rolls",
+            "12.50",
+            "1,250.00",
+            "2",
+            "Paper towels",
+            "40",
+            "packs",
+            "8.75",
+            "350.00",
+            "Subtotal: 1,810.00 EUR",
+            "VAT 19%: 343.90 EUR",
+            "Total: 2,153.90 EUR",
+            "Payment terms: Net 30",
+        ]
+    )
+    parsed = parse_supplier_quote(
+        subject="RFQ",
+        body_text="see attached",
+        attachments=(QuoteAttachmentText("quote.pdf", text),),
+    )
+
+    assert parsed.status is EmailQuoteParseStatus.EXTRACTED
+    assert [line.description for line in parsed.quote.line_items] == [
+        "Toilet paper 3-ply",
+        "Paper towels",
+    ]
+    first = parsed.quote.line_items[0]
+    assert first.quantity == "100"
+    assert first.unit == "rolls"
+    assert first.unit_price_net == "12.5"
+    assert first.total_net == "1250"
+    assert parsed.quote.total_amount_net == "2153.9"
+    assert parsed.quote.quote_reference == "Q-2026-001"
+    assert parsed.quote.payment_terms == "Net 30"
+
+
+def test_english_pipe_table_headers_map_qty_and_prices() -> None:
+    text = (
+        "[Table]\n"
+        "Item | Description | Qty | Unit | Unit Price | Total\n"
+        "1 | Toilet paper 3-ply | 100 | rolls | 12.50 | 1,250.00\n"
+    )
+    parsed = parse_supplier_quote(
+        subject="RFQ",
+        body_text="see attached",
+        attachments=(QuoteAttachmentText("quote.pdf", text),),
+    )
+
+    assert parsed.status is EmailQuoteParseStatus.EXTRACTED
+    line = parsed.quote.line_items[0]
+    assert line.description == "Toilet paper 3-ply"
+    assert line.quantity == "100"
+    assert line.unit == "rolls"
+    assert line.unit_price_net == "12.5"
+    assert line.total_net == "1250"
+    assert parsed.quote.total_amount_net == "1250"

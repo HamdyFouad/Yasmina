@@ -8,6 +8,7 @@ import pytest
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.pdfgen import canvas
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 import src.services.pdf_text as pdf_text
@@ -154,3 +155,73 @@ def test_attachment_source_labels_distinguish_pdf_files() -> None:
     assert attachment_source_label("quote.pdf") == "PDF attachment: quote.pdf"
     assert attachment_source_label("QUOTE.PDF") == "PDF attachment: QUOTE.PDF"
     assert attachment_source_label("quote.xlsx") == "Attachment: quote.xlsx"
+
+
+def _fragmented_quote_pdf() -> bytes:
+    buffer = io.BytesIO()
+    document = canvas.Canvas(buffer, pagesize=A4)
+    y = 780
+    document.setFont("Helvetica-Bold", 11)
+    document.drawString(50, y, "Quotation Q-2026-001")
+    y -= 25
+    document.setFont("Helvetica", 9)
+    rows = [
+        ["Item", "Description", "Qty", "Unit", "Unit Price", "Total"],
+        ["1", "Toilet paper 3-ply", "100", "rolls", "12.50", "1,250.00"],
+        ["2", "Paper towels", "40", "packs", "8.75", "350.00"],
+        ["3", "Waste bags 120L", "50", "rolls", "4.20", "210.00"],
+    ]
+    xs = [50, 95, 300, 345, 400, 480]
+    for row in rows:
+        y -= 18
+        for x, cell in zip(xs, row, strict=False):
+            document.drawString(x, y, cell)
+    y -= 30
+    document.drawString(50, y, "Subtotal: 1,810.00 EUR")
+    y -= 15
+    document.drawString(50, y, "VAT 19%: 343.90 EUR")
+    y -= 15
+    document.drawString(50, y, "Total: 2,153.90 EUR")
+    y -= 30
+    document.drawString(50, y, "Payment terms: Net 30")
+    y -= 15
+    document.drawString(50, y, "Lead time: 5-7 working days")
+    y -= 15
+    document.drawString(50, y, "Validity: 30 days")
+    document.showPage()
+    document.save()
+    return buffer.getvalue()
+
+
+def test_borderless_table_rows_reach_the_quote_parser() -> None:
+    result = extract_pdf_text(_fragmented_quote_pdf())
+
+    text = result.text or ""
+    assert "[Page 1]" in text
+    assert "1 Toilet paper 3-ply 100 rolls 12.50 1,250.00" in text
+    assert "Subtotal: 1,810.00" in text
+
+    parsed = parse_supplier_quote(
+        subject="RFQ TED-297828-2026",
+        body_text="Please find attached our quotation.",
+        attachments=(QuoteAttachmentText("Q-2026-001_Quotation_EN.pdf", text),),
+    )
+
+    assert parsed.status is EmailQuoteParseStatus.EXTRACTED
+    assert parsed.quote.quote_reference == "Q-2026-001"
+    assert parsed.quote.total_amount_net == "2153.9"
+    assert parsed.quote.payment_terms == "Net 30"
+    assert parsed.quote.lead_time_text == "5-7 working days"
+    assert parsed.quote.quotation_validity == "30 days"
+    assert len(parsed.quote.line_items) == 3
+    first = parsed.quote.line_items[0]
+    assert first.description == "Toilet paper 3-ply"
+    assert first.quantity == "100"
+    assert first.unit == "rolls"
+    assert first.unit_price_net == "12.5"
+    assert first.total_net == "1250"
+    assert all(
+        evidence.startswith("PDF attachment: Q-2026-001_Quotation_EN.pdf")
+        for evidence in parsed.quote.source_evidence
+        if evidence.startswith("PDF attachment")
+    )

@@ -28,45 +28,84 @@ __all__ = [
 logger = logging.getLogger("yasmina.email_quote_parser")
 
 _HEADER_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("position", ("pos", "position", "item no", "nr.")),
-    ("description", ("artikel", "beschreibung", "spezifikation", "description", "produkt", "bezeichnung")),
-    ("quantity", ("menge", "quantity", "anzahl", "stückzahl")),
+    ("position", ("pos", "position", "item no", "item no.", "nr.")),
+    (
+        "description",
+        (
+            "artikel",
+            "beschreibung",
+            "spezifikation",
+            "description",
+            "produkt",
+            "product",
+            "bezeichnung",
+        ),
+    ),
+    ("quantity", ("menge", "quantity", "qty", "qty.", "anzahl", "stückzahl")),
     ("unit", ("verkaufseinheit", "einheit", "unit", "ve", "packung")),
-    ("unit_price", ("preis je", "einzelpreis", "unit price", "preis")),
-    ("total", ("gesamt", "summe", "total", "betrag")),
+    ("unit_price", ("preis je", "einzelpreis", "unit price", "price per", "price", "preis")),
+    (
+        "total",
+        ("line total", "total price", "net total", "gesamt", "summe", "total", "betrag", "amount"),
+    ),
     ("minimum_order_quantity", ("moq", "mindestbestellmenge", "mindestmenge", "minimum order")),
     ("lead_time", ("lieferzeit", "lead time", "delivery time", "liefertermin")),
 )
 
 _AMOUNT_RE = re.compile(r"[+-]?\d[\d.\s]*(?:[,.]\d{2})?")
 _TOTAL_RE = re.compile(
-    r"(?:gesamt(?:betrag|summe)?|summe|total)\s*(?:netto|net)?\s*[:\-]?\s*([+-]?\d[\d.,\s]*(?:[,.]\d{2})?)",
+    r"(?<![A-Za-z])(?:grand[ \t]*total|gesamt(?:betrag|summe)?|summe|total)"
+    r"[ \t]*(?:netto|net)?[ \t]*[:\-]?[ \t]*(?:€|eur|usd|chf)?[ \t]*"
+    r"([+-]?\d[\d., \t]*(?:[,.]\d{2}))",
     re.IGNORECASE,
 )
 _LEAD_RE = re.compile(
-    r"(?:lieferzeit|liefertermin|lead\s*time|delivery\s*time)\s*[:\-]?\s*([^\n;|]{1,100})",
+    r"(?:lieferzeit|liefertermin|lead[ \t]*time|delivery[ \t]*time)[ \t]*[:\-]?[ \t]*([^\n;|]{1,100})",
     re.IGNORECASE,
 )
 _MOQ_RE = re.compile(
-    r"(?:moq|mindestbestellmenge|mindestmenge|minimum\s+order\s+quantity)\s*[:\-]?\s*([^\n;|]{1,100})",
+    r"(?:moq|mindestbestellmenge|mindestmenge|minimum[ \t]+order[ \t]+quantity)"
+    r"[ \t]*[:\-]?[ \t]*([^\n;|]{1,100})",
     re.IGNORECASE,
 )
 _PAYMENT_RE = re.compile(
-    r"(?:zahlungsbedingungen|payment\s+terms)\s*[:\-]?\s*([^\n;|]{1,140})",
+    r"(?:zahlungsbedingungen|payment[ \t]+terms)[ \t]*[:\-]?[ \t]*([^\n;|]{1,140})",
     re.IGNORECASE,
 )
 _VALIDITY_RE = re.compile(
-    r"(?:angebotsgültigkeit|angebotsgueltigkeit|gültigkeit|gueltigkeit|gültig\s+bis|"
-    r"quotation\s+validity|valid\s+until)\s*[:\-]?\s*([^\n;|]{1,100})",
+    r"(?:angebotsgültigkeit|angebotsgueltigkeit|gültigkeit|gueltigkeit|gültig[ \t]+bis|"
+    r"quotation[ \t]+validity|validity|valid[ \t]+until)[ \t]*[:\-]?[ \t]*([^\n;|]{1,100})",
     re.IGNORECASE,
 )
 _QUOTE_REF_RE = re.compile(
-    r"(?:angebotsnummer|angebot\s*nr\.?|quote\s*(?:no|number|reference)|quotation\s+no)\s*[:\-]?\s*([A-Za-z0-9._/\-]{1,64})",
+    r"(?:angebotsnummer|angebot[ \t]*nr\.?|quote[ \t]*(?:no\.?|number|reference)|"
+    r"quotation[ \t]*(?:no\.?|number|reference)?|quotation[ \t]*#?)"
+    r"[ \t]*[:\-]?[ \t]*([A-Za-z0-9][A-Za-z0-9._/\-]{2,63})",
     re.IGNORECASE,
 )
-_LINE_ITEM_RE = re.compile(
-    r"^\s*(?:pos\.?\s*)?(?P<position>\d+(?:[.,]\d+)?)?\s*[-|]?\s*"
-    r"(?P<description>.{3,}?)\s+(?P<price>\d{1,3}(?:[.,]\d{3})*[.,]\d{2})\s*(?:€|eur)?\s*$",
+_AMOUNT_TOKEN_RE = re.compile(r"(?<![\d.,])\d{1,3}(?:[.,]\d{3})*[.,]\d{2}(?![\d.,])")
+_POSITION_RE = re.compile(r"^[ \t]*(?:pos\.?[ \t]*)?(?P<position>\d{1,3}(?:[.,]\d+)?)[ \t]+", re.IGNORECASE)
+_QUANTITY_UNIT_RE = re.compile(
+    r"(?P<quantity>\d{1,5}(?:[.,]\d+)?)[ \t]*"
+    r"(?P<unit>[A-Za-zÄÖÜäöüß][A-Za-zÄÖÜäöüß./\-]{0,15})?[ \t]*$"
+)
+_METADATA_LINE_RE = re.compile(
+    r"^[ \t]*(?:sub[ \t]*total|total|vat|tax|summe|zwischensumme|gesamt|netto|brutto|"
+    r"shipping|freight|discount|rabatt|payment|zahlung|lead[ \t]*time|lieferzeit|"
+    r"validity|gültig|gueltig|quotation|quote|angebot|invoice|rechnung|date|datum|"
+    r"page|seite)\b",
+    re.IGNORECASE,
+)
+_DESCRIPTION_LINE_RE = re.compile(r"^[ \t]*[A-Za-zÄÖÜäöüß][A-Za-zÄÖÜäöüß0-9 .,()/+&'\-]{5,}[ \t]*$")
+_NUMERIC_TOKEN_RE = re.compile(
+    r"^[ \t]*(?:€|eur|usd|chf)?[ \t]*\d{1,3}(?:[., \t]\d{3})*(?:[.,]\d{2})?[ \t]*"
+    r"(?:€|eur|usd|chf|%|rolls?|packs?|pcs\.?|stk\.?|stück|karton|palette|tage|days?)?[ \t]*$",
+    re.IGNORECASE,
+)
+_QUANTITY_TOKEN_RE = re.compile(r"^\d{1,5}(?:[.,]\d+)?$")
+_UNIT_TOKEN_RE = re.compile(
+    r"^(?:rolls?|packs?|pcs\.?|pieces?|units?|stk\.?|stück|karton|box(?:es)?|"
+    r"palette|bags?|sacks?|liter|l|kg|m)$",
     re.IGNORECASE,
 )
 
@@ -266,6 +305,48 @@ def _text_rows(text: str, source: str) -> tuple[list[ExtractedQuoteLine], list[s
     return lines, evidence
 
 
+def _parse_line_item(line: str, source: str) -> ExtractedQuoteLine | None:
+    """Parse one layout row (description, quantity/unit, unit price, total).
+
+    Rows with two amounts use the last as the line total and the one before as
+    the unit price; a single amount is treated as the unit price. A trailing
+    ``quantity unit`` pair before the amounts is split off the description.
+    """
+
+    amounts = list(_AMOUNT_TOKEN_RE.finditer(line))
+    if not amounts:
+        return None
+    prices = [value for match in amounts if (value := _parse_decimal(match.group(0))) is not None]
+    if not prices:
+        return None
+    description_part = line[: amounts[0].start()]
+    position: str | None = None
+    position_match = _POSITION_RE.match(description_part)
+    if position_match is not None:
+        position = position_match.group("position")
+        description_part = description_part[position_match.end() :]
+    quantity: str | None = None
+    unit: str | None = None
+    description = _clean(re.sub(r"[€$]+\s*$", "", description_part))
+    if len(prices) >= 2:
+        quantity_match = _QUANTITY_UNIT_RE.search(description)
+        if quantity_match is not None:
+            quantity = quantity_match.group("quantity")
+            unit = quantity_match.group("unit")
+            description = _clean(description[: quantity_match.start()])
+    if len(description) < 3:
+        return None
+    return ExtractedQuoteLine(
+        position_number=position,
+        description=description[:300],
+        quantity=quantity,
+        unit=unit,
+        unit_price_net=_decimal_text(prices[-2] if len(prices) >= 2 else prices[-1]),
+        total_net=_decimal_text(prices[-1]) if len(prices) >= 2 else None,
+        source=source,
+    )
+
+
 def _regex_lines(text: str, source: str) -> tuple[list[ExtractedQuoteLine], list[str]]:
     lines: list[ExtractedQuoteLine] = []
     evidence: list[str] = []
@@ -273,30 +354,98 @@ def _regex_lines(text: str, source: str) -> tuple[list[ExtractedQuoteLine], list
         line = raw_line.strip()
         if not line or "|" in line:
             continue
-        match = _LINE_ITEM_RE.match(line)
-        if match is None:
+        if _METADATA_LINE_RE.match(line):
             continue
-        price = _parse_decimal(match.group("price"))
-        if price is None:
+        item = _parse_line_item(line, source)
+        if item is None:
             continue
-        description = _clean(match.group("description"))
-        if not description:
+        lines.append(item)
+        evidence.append(f"{source}: {line}"[:500])
+    return lines, evidence
+
+
+def _fragmented_rows(
+    text: str,
+    source: str,
+) -> tuple[list[ExtractedQuoteLine], list[str]]:
+    """Reconstruct rows from PDFs that emit one table cell per line.
+
+    ``pypdf`` often returns borderless table cells as separate lines
+    (``Toilet paper`` / ``100`` / ``12.50`` / ``1,250.00``). This fallback groups
+    a description line with the numeric lines that follow it, using the last
+    amount as the line total and the amount before it as the unit price.
+    """
+
+    rows = [line.strip() for line in text.splitlines() if line.strip()]
+    lines: list[ExtractedQuoteLine] = []
+    evidence: list[str] = []
+    index = 0
+    while index < len(rows) and len(lines) < 60:
+        line = rows[index]
+        index += 1
+        if "|" in line or _METADATA_LINE_RE.match(line):
             continue
+        if len(line.split()) < 2 or not _DESCRIPTION_LINE_RE.match(line):
+            continue
+        window: list[str] = []
+        cursor = index
+        while cursor < len(rows) and len(window) < 8:
+            token = rows[cursor]
+            if not (_NUMERIC_TOKEN_RE.match(token) or _UNIT_TOKEN_RE.match(token)):
+                break
+            window.append(token)
+            cursor += 1
+        numeric = [token for token in window if _NUMERIC_TOKEN_RE.match(token)]
+        if len(numeric) < 2:
+            continue
+        amounts = [token for token in numeric if re.search(r"[.,]\d{2}\b", token)]
+        if not amounts:
+            continue
+        total = _parse_decimal(amounts[-1])
+        unit_price = _parse_decimal(amounts[-2]) if len(amounts) >= 2 else total
+        if total is None or unit_price is None:
+            continue
+        quantity = None
+        unit = None
+        first_amount_index = min(
+            offset for offset, token in enumerate(window) if re.search(r"[.,]\d{2}\b", token)
+        )
+        for offset, token in enumerate(window[:first_amount_index]):
+            if _QUANTITY_TOKEN_RE.match(token):
+                quantity = token
+                if offset + 1 < len(window) and _UNIT_TOKEN_RE.match(window[offset + 1]):
+                    unit = window[offset + 1].lower()
+                break
         lines.append(
             ExtractedQuoteLine(
-                position_number=match.group("position"),
-                description=description,
-                unit_price_net=_decimal_text(price),
+                position_number=None,
+                description=line[:300],
+                quantity=quantity,
+                unit=unit,
+                unit_price_net=_decimal_text(unit_price),
+                total_net=_decimal_text(total),
                 source=source,
             )
         )
-        evidence.append(f"{source}: {line}"[:500])
+        evidence.append(f"{source}: {line} | {' | '.join(window)}"[:500])
+        index = cursor
     return lines, evidence
 
 
 def _first_match(pattern: re.Pattern[str], text: str) -> str | None:
     match = pattern.search(text)
     return _clean(match.group(1)) if match else None
+
+
+def _quote_reference(text: str) -> str | None:
+    """Return a quote reference only when the captured token looks like an id."""
+
+    value = _first_match(_QUOTE_REF_RE, text)
+    if value is None:
+        return None
+    if len(value) < 3 or not re.search(r"\d", value):
+        return None
+    return value
 
 
 def _days_from_text(value: str | None) -> int | None:
@@ -380,6 +529,8 @@ def _attachment_lines(
     found, found_evidence = _text_rows(attachment.text, source)
     if not found:
         found, found_evidence = _regex_lines(attachment.text, source)
+    if not found:
+        found, found_evidence = _fragmented_rows(attachment.text, source)
     return found, found_evidence
 
 
@@ -459,7 +610,7 @@ def parse_supplier_quote(
     ) or _first_match(_MOQ_RE, combined)
     payment_terms = _first_match(_PAYMENT_RE, combined)
     quotation_validity = _first_match(_VALIDITY_RE, combined)
-    quote_reference = _first_match(_QUOTE_REF_RE, combined)
+    quote_reference = _quote_reference(combined)
 
     explicit_total = _parse_decimal(_first_match(_TOTAL_RE, combined))
     line_total = sum(

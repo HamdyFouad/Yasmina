@@ -65,6 +65,7 @@ export interface EmailAttachment {
   scan_status: EmailAttachmentScanStatus
   text_status: EmailAttachmentTextStatus
   text_chars: number
+  text_preview?: string | null
   page_count: number | null
   table_count: number | null
   ocr_pages: number | null

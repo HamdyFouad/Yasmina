@@ -195,6 +195,26 @@ export function EmailQuoteCard({ message }: { message: EmailMessage }) {
               ))}
             </ul>
           ) : null}
+          {attachments.some(
+            (attachment) => attachment.text_status === 'extracted' && attachment.text_preview,
+          ) ? (
+            <details className="mt-2 text-xs text-muted-foreground">
+              <summary className="cursor-pointer font-medium text-foreground">
+                Extracted text preview
+              </summary>
+              {attachments
+                .filter(
+                  (attachment) =>
+                    attachment.text_status === 'extracted' && Boolean(attachment.text_preview),
+                )
+                .map((attachment) => (
+                  <div key={attachment.attachment_id} className="mt-1 space-y-1">
+                    <p className="font-medium text-foreground">{attachment.filename}</p>
+                    <p className="whitespace-pre-wrap break-words">{attachment.text_preview}</p>
+                  </div>
+                ))}
+            </details>
+          ) : null}
         </>
       )}
 

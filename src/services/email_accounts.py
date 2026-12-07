@@ -701,6 +701,7 @@ class EmailAccountService:
                 "scan_status": "skipped",
                 "text_status": "not_attempted",
                 "text_chars": 0,
+                "text_preview": None,
                 "page_count": None,
                 "table_count": None,
                 "ocr_pages": None,
@@ -784,6 +785,7 @@ class EmailAccountService:
             if result.text:
                 entry["text_status"] = "extracted"
                 entry["text_chars"] = len(result.text)
+                entry["text_preview"] = " ".join(result.text.split())[:300]
                 texts.append(QuoteAttachmentText(filename=filename, text=result.text))
             elif result.status is DocumentExtractionStatus.FAILED:
                 entry["text_status"] = "failed"

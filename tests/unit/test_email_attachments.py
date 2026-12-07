@@ -214,6 +214,8 @@ async def test_clean_pdf_attachment_yields_text_for_the_quote_parser() -> None:
     assert entry["text_status"] == "extracted"
     assert entry["scan_status"] == "clean"
     assert entry["text_chars"] > 0
+    assert entry["text_preview"] is not None
+    assert "Toilettenpapier" in entry["text_preview"]
     assert entry["content_type"] == "application/pdf"
     assert entry["page_count"] is not None
     assert texts and "Toilettenpapier" in texts[0].text
