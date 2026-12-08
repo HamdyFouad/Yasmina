@@ -17,7 +17,12 @@ from src.api.deps import (
 from src.api.security import Role, create_access_token
 from src.config import Settings
 from src.main import create_app
-from src.models.enums import PrivateCompanyType, PrivateOpportunityStatus, PrivateRecordType
+from src.models.enums import (
+    PrivateCompanyType,
+    PrivateFitVerdict,
+    PrivateOpportunityStatus,
+    PrivateRecordType,
+)
 
 SETTINGS = Settings(
     _env_file=None,
@@ -92,6 +97,19 @@ def opportunity_row() -> SimpleNamespace:
         estimated_volume_net=None,
         currency="EUR",
         status=PrivateOpportunityStatus.NEW,
+        qualification_score=8,
+        fit_verdict=PrivateFitVerdict.PURSUE,
+        fit_reasons=[
+            {
+                "code": "cpv_category_match",
+                "label": "Core CPV category match",
+                "detail": "The lead covers waste and refuse bags.",
+            }
+        ],
+        risk_flags=[],
+        qualification_summary="Worth pursuing (8/10): core CPV category match.",
+        qualified_at=now,
+        qualification_profile_version=1,
         linked_supplier_id=None,
         linked_customer_id=None,
         outreach_draft_json=None,
@@ -122,6 +140,11 @@ class FakeService:
                 "corporate_buyer_portal": 0,
                 "private_supplier": 0,
                 "buyer_portals": 1,
+                "pursue": 1,
+                "review": 0,
+                "skip": 0,
+                "unqualified": 0,
+                "average_score": 8.0,
                 "top_bundeslaender": [{"bundesland": "Bayern", "count": 1}],
             },
         }
@@ -149,6 +172,32 @@ class FakeService:
     async def get(self, opportunity_id: Any) -> SimpleNamespace | None:
         self.calls.append(("get", opportunity_id))
         return self.row if opportunity_id == self.row.id else None
+
+    async def qualify_opportunity(
+        self,
+        opportunity_id: Any,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        self.calls.append(("qualify", (opportunity_id, kwargs)))
+        if opportunity_id != self.row.id:
+            raise LookupError("private opportunity not found")
+        self.row.qualification_score = 9
+        self.row.fit_verdict = PrivateFitVerdict.PURSUE
+        from src.services.private_procurement import private_opportunity_payload
+
+        return private_opportunity_payload(self.row)
+
+    async def qualify_batch(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("qualify_batch", kwargs))
+        return {
+            "evaluated": 2,
+            "skipped": 1,
+            "errors": [],
+            "pursue": 1,
+            "review": 1,
+            "skip": 0,
+            "profile_version": 2,
+        }
 
     async def import_csv(self, data: bytes, **kwargs: Any) -> dict[str, Any]:
         self.calls.append(("import", (data, kwargs)))
@@ -317,7 +366,10 @@ def test_private_purchases_list_filters_and_roles() -> None:
                 "select_all": "false",
                 "limit": 5,
                 "offset": 10,
-                "sort_by": "deadline_date",
+                "sort_by": "qualification_score",
+                "fit_verdict": "pursue",
+                "min_score": 7,
+                "max_score": 10,
             },
             headers=SALES,
         )
@@ -337,8 +389,55 @@ def test_private_purchases_list_filters_and_roles() -> None:
     assert list_call[1]["limit"] == 5
     assert list_call[1]["offset"] == 10
     assert list_call[1]["cpv_categories"] == ["waste_bags"]
+    assert list_call[1]["fit_verdict"] == "pursue"
+    assert list_call[1]["min_score"] == 7
+    assert list_call[1]["max_score"] == 10
     assert viewer.status_code == 200
     assert anonymous.status_code == 401
+
+
+def test_private_qualification_single_and_batch_endpoints() -> None:
+    client, service, _, _ = make_client()
+    row = service.row
+    with client:
+        single = client.post(
+            f"/api/v1/private-purchases/{row.id}/qualify",
+            params={"force": "true"},
+            headers=SALES,
+        )
+        missing = client.post(
+            f"/api/v1/private-purchases/{uuid4()}/qualify",
+            headers=SALES,
+        )
+        viewer = client.post(
+            f"/api/v1/private-purchases/{row.id}/qualify",
+            headers=VIEWER,
+        )
+        batch = client.post(
+            "/api/v1/private-purchases/qualify",
+            json={
+                "opportunity_ids": [str(row.id)],
+                "force": True,
+                "limit": 10,
+            },
+            headers=SALES,
+        )
+
+    assert single.status_code == 200, single.text
+    assert single.json()["qualification_score"] == 9
+    assert single.json()["fit_verdict"] == "pursue"
+    assert single.json()["fit_reasons"][0]["code"] == "cpv_category_match"
+    assert missing.status_code == 404
+    assert viewer.status_code == 403
+    assert batch.status_code == 200, batch.text
+    assert batch.json()["evaluated"] == 2
+    assert batch.json()["pursue"] == 1
+    assert batch.json()["review"] == 1
+    call = next(call for call in service.calls if call[0] == "qualify_batch")
+    assert call[1]["actor"] == "sales"
+    assert call[1]["opportunity_ids"] == [row.id]
+    assert call[1]["force"] is True
+    assert call[1]["limit"] == 10
 
 
 def test_private_purchases_detail_and_discovery() -> None:

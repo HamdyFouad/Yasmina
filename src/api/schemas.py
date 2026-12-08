@@ -434,6 +434,14 @@ class PrivateStatusPayload(BaseModel):
     status: Literal["new", "reviewed", "contacted", "promoted", "archived"]
 
 
+class PrivateQualifyPayload(BaseModel):
+    """Batch Go/No-Go re-evaluation request for private-sector leads."""
+
+    opportunity_ids: list[UUID] = Field(default_factory=list, max_length=500)
+    force: bool = False
+    limit: int | None = Field(default=None, ge=1, le=2000)
+
+
 class MatchPayload(BaseModel):
     query_embedding: list[float] | None = None
     limit: int = Field(default=5, ge=1, le=50)

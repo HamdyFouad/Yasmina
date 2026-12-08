@@ -298,6 +298,14 @@ class PrivateOpportunityStatus(StrEnum):
     ARCHIVED = "archived"
 
 
+class PrivateFitVerdict(StrEnum):
+    """Deterministic Go/No-Go recommendation for a private-sector lead."""
+
+    PURSUE = "pursue"
+    REVIEW = "review"
+    SKIP = "skip"
+
+
 class SupplierRelationshipType(StrEnum):
     SUBCONTRACTING_PARTNER = "subcontracting_partner"
     SUPPLIER = "supplier"
@@ -409,6 +417,7 @@ class AuditEventType(StrEnum):
     PRIVATE_OPPORTUNITIES_IMPORTED = "PRIVATE_OPPORTUNITIES_IMPORTED"
     PRIVATE_OPPORTUNITY_PROMOTED = "PRIVATE_OPPORTUNITY_PROMOTED"
     PRIVATE_OUTREACH_DRAFT_CREATED = "PRIVATE_OUTREACH_DRAFT_CREATED"
+    PRIVATE_QUALIFICATION_EVALUATED = "PRIVATE_QUALIFICATION_EVALUATED"
     PRIVATE_SOURCE_CREATED = "PRIVATE_SOURCE_CREATED"
     PRIVATE_SOURCE_DELETED = "PRIVATE_SOURCE_DELETED"
     PRIVATE_SOURCE_UPDATED = "PRIVATE_SOURCE_UPDATED"

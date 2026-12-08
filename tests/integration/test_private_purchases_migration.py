@@ -84,6 +84,14 @@ async def test_private_purchases_migration_upgrades_and_downgrades() -> None:
                 "outreach_draft_json",
                 "raw_metadata",
                 "discovered_at",
+                "qualification_score",
+                "fit_verdict",
+                "fit_reasons",
+                "risk_flags",
+                "qualification_summary",
+                "qualification_json",
+                "qualification_profile_version",
+                "qualified_at",
             } <= columns
             indexes = {
                 row["indexname"]
@@ -102,6 +110,10 @@ async def test_private_purchases_migration_upgrades_and_downgrades() -> None:
             assert await conn.fetchval(
                 "SELECT 1 FROM pg_constraint "
                 "WHERE conname='ck_private_opportunities_private_volume_non_negative'"
+            )
+            assert await conn.fetchval(
+                "SELECT 1 FROM pg_constraint "
+                "WHERE conname='ck_private_opportunities_private_qualification_score_range'"
             )
             assert await conn.fetchval("SELECT to_regclass('public.private_sources') IS NOT NULL")
             source_columns = {

@@ -71,6 +71,7 @@ from src.models.enums import (
     InvoiceStatus,
     MaterialType,
     PrivateCompanyType,
+    PrivateFitVerdict,
     PrivateOpportunityStatus,
     PrivateRecordType,
     ProcurementProcedure,
@@ -2361,6 +2362,22 @@ class PrivateOpportunity(Base, TimestampMixin):
         server_default=text("'new'"),
         index=True,
     )
+    qualification_score: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    fit_verdict: Mapped[PrivateFitVerdict | None] = mapped_column(
+        _enum(PrivateFitVerdict, "private_fit_verdict", length=16),
+        nullable=True,
+        index=True,
+    )
+    fit_reasons: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    risk_flags: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    qualification_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    qualification_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    qualification_profile_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    qualified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     linked_supplier_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
@@ -2393,8 +2410,17 @@ class PrivateOpportunity(Base, TimestampMixin):
             "estimated_volume_net IS NULL OR estimated_volume_net >= 0",
             name="private_volume_non_negative",
         ),
+        CheckConstraint(
+            "qualification_score IS NULL OR (qualification_score >= 1 AND qualification_score <= 10)",
+            name="private_qualification_score_range",
+        ),
         Index("ix_private_opportunities_type_status", "record_type", "status"),
         Index("ix_private_opportunities_bundesland_type", "bundesland", "record_type"),
+        Index(
+            "ix_private_opportunities_fit_verdict_score",
+            "fit_verdict",
+            "qualification_score",
+        ),
     )
 
 

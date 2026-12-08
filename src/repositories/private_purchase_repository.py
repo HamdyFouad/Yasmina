@@ -65,14 +65,19 @@ class PrivateOpportunityFilter:
     status: str | None = None
     search: str | None = None
     cpv_prefixes: tuple[str, ...] | None = None
+    fit_verdicts: tuple[str, ...] = ()
+    min_score: int | None = None
+    max_score: int | None = None
 
 
 _SORT_COLUMNS = {
     "discovered_at": PrivateOpportunity.discovered_at,
+    "updated_at": PrivateOpportunity.updated_at,
     "deadline_date": PrivateOpportunity.deadline_date,
     "company_name": PrivateOpportunity.company_name,
     "estimated_volume_net": PrivateOpportunity.estimated_volume_net,
     "bundesland": PrivateOpportunity.bundesland,
+    "qualification_score": PrivateOpportunity.qualification_score,
 }
 
 
@@ -100,6 +105,12 @@ def _conditions(filters: PrivateOpportunityFilter) -> list[Any]:
         conditions.append(PrivateOpportunity.bundesland == filters.bundesland)
     if filters.status:
         conditions.append(PrivateOpportunity.status == filters.status)
+    if filters.fit_verdicts:
+        conditions.append(PrivateOpportunity.fit_verdict.in_(list(filters.fit_verdicts)))
+    if filters.min_score is not None:
+        conditions.append(PrivateOpportunity.qualification_score >= filters.min_score)
+    if filters.max_score is not None:
+        conditions.append(PrivateOpportunity.qualification_score <= filters.max_score)
     if filters.cpv_prefixes is not None:
         conditions.append(_cpv_condition(PrivateOpportunity.cpv_codes, filters.cpv_prefixes))
     if filters.search:
@@ -280,7 +291,11 @@ class PrivateOpportunityRepository:
     ) -> list[PrivateOpportunity]:
         column = _SORT_COLUMNS.get(sort_by, PrivateOpportunity.discovered_at)
         ordering = column.desc() if sort_dir.lower() != "asc" else column.asc()
-        ordering = ordering.nulls_last() if sort_by in {"deadline_date", "estimated_volume_net"} else ordering
+        ordering = (
+            ordering.nulls_last()
+            if sort_by in {"deadline_date", "estimated_volume_net", "qualification_score"}
+            else ordering
+        )
         statement = (
             self._statement(filters)
             .order_by(ordering, PrivateOpportunity.id)
@@ -325,6 +340,21 @@ class PrivateOpportunityRepository:
             )
         ).all()
         counts = {str(record_type): int(count) for record_type, count in type_rows}
+        verdict_rows = (
+            await self.session.execute(
+                select(PrivateOpportunity.fit_verdict, func.count())
+                .where(PrivateOpportunity.fit_verdict.is_not(None))
+                .group_by(PrivateOpportunity.fit_verdict)
+            )
+        ).all()
+        verdicts = {str(verdict.value): int(count) for verdict, count in verdict_rows if verdict is not None}
+        average_score = (
+            await self.session.execute(
+                select(func.avg(PrivateOpportunity.qualification_score)).where(
+                    PrivateOpportunity.qualification_score.is_not(None)
+                )
+            )
+        ).scalar_one()
         return {
             "total": total,
             "private_rfp": counts.get(PrivateRecordType.PRIVATE_RFP.value, 0),
@@ -332,6 +362,11 @@ class PrivateOpportunityRepository:
             "private_supplier": counts.get(PrivateRecordType.PRIVATE_SUPPLIER.value, 0),
             "buyer_portals": counts.get(PrivateRecordType.PRIVATE_RFP.value, 0)
             + counts.get(PrivateRecordType.CORPORATE_BUYER_PORTAL.value, 0),
+            "pursue": verdicts.get("pursue", 0),
+            "review": verdicts.get("review", 0),
+            "skip": verdicts.get("skip", 0),
+            "unqualified": total - sum(verdicts.values()),
+            "average_score": round(float(average_score), 1) if average_score is not None else None,
             "top_bundeslaender": [
                 {"bundesland": str(state), "count": int(count)}
                 for state, count in state_rows

@@ -20,6 +20,7 @@ from src.api.schemas import (
     PrivateDiscoveryPayload,
     PrivateOutreachGeneratePayload,
     PrivateOutreachSavePayload,
+    PrivateQualifyPayload,
     PrivateSourceFetchPayload,
     PrivateSourcePayload,
     PrivateSourceStatusPayload,
@@ -97,12 +98,17 @@ async def list_private_purchases(
     cpv_categories: list[str] | None = Query(default=None),
     cpv_codes: list[str] | None = Query(default=None),
     select_all: bool | None = Query(default=None),
+    fit_verdict: Literal["all", "pursue", "review", "skip"] = Query(default="all"),
+    min_score: int | None = Query(default=None, ge=1, le=10),
+    max_score: int | None = Query(default=None, ge=1, le=10),
     sort_by: Literal[
         "discovered_at",
+        "updated_at",
         "deadline_date",
         "company_name",
         "estimated_volume_net",
         "bundesland",
+        "qualification_score",
     ] = Query(default="discovered_at"),
     sort_dir: Literal["asc", "desc"] = Query(default="desc"),
     limit: int = Query(default=50, ge=1, le=200),
@@ -119,6 +125,9 @@ async def list_private_purchases(
             cpv_categories=cpv_categories,
             cpv_codes=cpv_codes,
             select_all=select_all,
+            fit_verdict=fit_verdict,
+            min_score=min_score,
+            max_score=max_score,
             sort_by=sort_by,
             sort_dir=sort_dir,
             limit=limit,
@@ -133,6 +142,9 @@ async def list_private_purchases(
             "bundesland": bundesland,
             "status": status_filter,
             "search": search,
+            "fit_verdict": fit_verdict,
+            "min_score": None if min_score is None else str(min_score),
+            "max_score": None if max_score is None else str(max_score),
             **_cpv_labels(cpv_categories, cpv_codes, select_all),
         },
     }
@@ -151,6 +163,9 @@ async def export_private_purchases(
     cpv_categories: list[str] | None = Query(default=None),
     cpv_codes: list[str] | None = Query(default=None),
     select_all: bool | None = Query(default=None),
+    fit_verdict: Literal["all", "pursue", "review", "skip"] = Query(default="all"),
+    min_score: int | None = Query(default=None, ge=1, le=10),
+    max_score: int | None = Query(default=None, ge=1, le=10),
     service: PrivateProcurementService = Depends(get_private_purchases_service),
     audit: AuditService = Depends(get_audit_service),
     principal: Principal = Depends(require_roles(*READ_ROLES)),
@@ -163,6 +178,9 @@ async def export_private_purchases(
         cpv_categories=cpv_categories,
         cpv_codes=cpv_codes,
         select_all=select_all,
+        fit_verdict=fit_verdict,
+        min_score=min_score,
+        max_score=max_score,
     )
     rows = await service.all(filters)
     dataset = build_private_dataset(
@@ -174,6 +192,9 @@ async def export_private_purchases(
                 "Bundesland": bundesland,
                 "Status": status_filter,
                 "Search": search,
+                "Fit verdict": None if fit_verdict == "all" else fit_verdict,
+                "Minimum score": min_score,
+                "Maximum score": max_score,
                 **_cpv_labels(cpv_categories, cpv_codes, select_all),
             }.items()
             if value not in (None, "")
@@ -336,6 +357,23 @@ async def import_private_purchases_csv(
         raise _value_error(exc) from exc
 
 
+@router.post("/qualify")
+async def qualify_private_purchases(
+    payload: PrivateQualifyPayload | None = None,
+    principal: Principal = Depends(require_roles(*WRITE_ROLES)),
+    service: PrivateProcurementService = Depends(get_private_purchases_service),
+) -> dict[str, Any]:
+    """Recompute deterministic Go/No-Go scores for a bounded lead batch."""
+
+    body = payload or PrivateQualifyPayload()
+    return await service.qualify_batch(
+        actor=principal.sub,
+        opportunity_ids=body.opportunity_ids or None,
+        force=body.force,
+        limit=body.limit,
+    )
+
+
 @router.get("/{opportunity_id}")
 async def get_private_purchase(
     opportunity_id: UUID,
@@ -346,6 +384,25 @@ async def get_private_purchase(
     if row is None:
         raise _not_found()
     return private_opportunity_payload(row)
+
+
+@router.post("/{opportunity_id}/qualify")
+async def qualify_private_purchase(
+    opportunity_id: UUID,
+    force: bool = Query(default=False),
+    principal: Principal = Depends(require_roles(*WRITE_ROLES)),
+    service: PrivateProcurementService = Depends(get_private_purchases_service),
+) -> dict[str, Any]:
+    """Evaluate one lead and persist its score, verdict, reasons and risks."""
+
+    try:
+        return await service.qualify_opportunity(
+            opportunity_id,
+            actor=principal.sub,
+            force=force,
+        )
+    except LookupError as exc:
+        raise _not_found() from exc
 
 
 @router.patch("/{opportunity_id}")

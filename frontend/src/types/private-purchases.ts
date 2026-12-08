@@ -19,6 +19,14 @@ export type PrivateOpportunityStatus =
   | 'promoted'
   | 'archived'
 
+export type PrivateFitVerdict = 'pursue' | 'review' | 'skip'
+
+export interface PrivateFitFinding {
+  code: string
+  label: string
+  detail: string
+}
+
 export type PrivateTypeFilter = 'all' | 'buyer' | 'private_supplier'
 
 export interface PrivateOpportunity {
@@ -47,6 +55,13 @@ export interface PrivateOpportunity {
   estimated_volume_net: string | null
   currency: string
   status: PrivateOpportunityStatus
+  qualification_score: number | null
+  fit_verdict: PrivateFitVerdict | null
+  fit_reasons: PrivateFitFinding[]
+  risk_flags: PrivateFitFinding[]
+  qualification_summary: string | null
+  qualified_at: string | null
+  qualification_profile_version: number | null
   linked_supplier_id: string | null
   linked_customer_id: string | null
   outreach_draft_json: PrivateOutreachDraft | null
@@ -62,6 +77,11 @@ export interface PrivateStats {
   corporate_buyer_portal: number
   private_supplier: number
   buyer_portals: number
+  pursue: number
+  review: number
+  skip: number
+  unqualified: number
+  average_score: number | null
   top_bundeslaender: { bundesland: string; count: number }[]
 }
 
@@ -83,6 +103,17 @@ export interface PrivateDiscoveryResult {
   skipped: number
   errors: string[]
   sources?: PrivateSourceFetchResult | null
+  qualification?: PrivateQualificationRun | null
+}
+
+export interface PrivateQualificationRun {
+  evaluated: number
+  skipped: number
+  errors: { opportunity_id: string; error: string }[]
+  pursue: number
+  review: number
+  skip: number
+  profile_version?: number
 }
 
 export interface PrivateImportSummary {
@@ -95,6 +126,7 @@ export interface PrivateImportSummary {
   errors: string[]
   record_types: Record<string, number>
   cpv_categories: string[]
+  qualification?: PrivateQualificationRun | null
 }
 
 export type PrivateSourceStatus =

@@ -288,6 +288,9 @@ class Settings(BaseSettings):
     # maximum number of enabled sources touched by one run).
     private_source_max_pages: int = Field(default=4, ge=0, le=20)
     private_source_max_sources: int = Field(default=100, ge=1, le=500)
+    # Deterministic Go/No-Go scoring is refreshed after discovery/import/fetch
+    # and through the qualify endpoints; this caps one batch evaluation.
+    private_qualification_batch_limit: int = Field(default=500, ge=1, le=2000)
 
     # --- HITL approval -----------------------------------------------------
     # The API signs approvals with the private key held server-side; the public

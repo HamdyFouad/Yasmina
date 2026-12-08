@@ -9,7 +9,9 @@ import {
   Play,
   Search,
   ShieldCheck,
+  Sparkles,
   Store,
+  Target,
   Truck,
   Upload,
   Users,
@@ -51,8 +53,10 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import {
   COMPANY_TYPE_LABELS,
+  FIT_VERDICT_LABELS,
   STATUS_LABELS,
   TYPE_LABELS,
+  fitVerdictTone,
   statusTone,
 } from '@/features/private-purchases/labels'
 import { PrivatePurchasesImportDialog } from '@/features/private-purchases/private-purchases-import-dialog'
@@ -70,6 +74,8 @@ import {
   promotePrivateCustomer,
   promotePrivateSupplier,
   privateExportParams,
+  qualifyPrivateOpportunity,
+  qualifyPrivatePurchases,
   savePrivateDraft,
 } from '@/lib/private-purchases-api'
 import { fetchCpvCategories } from '@/lib/tenders-api'
@@ -77,6 +83,8 @@ import { formatDate, titleCase } from '@/lib/utils'
 import type {
   PrivateDiscoveryResult,
   PrivateDraftResponse,
+  PrivateFitFinding,
+  PrivateFitVerdict,
   PrivateOpportunity,
   PrivateOutreachDraft,
   PrivateTypeFilter,
@@ -147,6 +155,52 @@ function ResultChips({ opportunity }: { opportunity: PrivateOpportunity }) {
   )
 }
 
+function FitBadge({ opportunity }: { opportunity: PrivateOpportunity }) {
+  if (!opportunity.fit_verdict || opportunity.qualification_score == null) {
+    return (
+      <Badge variant="outline" className="text-[10px]">
+        Not scored
+      </Badge>
+    )
+  }
+  return (
+    <Badge variant={fitVerdictTone(opportunity.fit_verdict)}>
+      {FIT_VERDICT_LABELS[opportunity.fit_verdict]} · {opportunity.qualification_score}/10
+    </Badge>
+  )
+}
+
+function FindingList({
+  title,
+  findings,
+  empty,
+}: {
+  title: string
+  findings: PrivateFitFinding[]
+  empty: string
+}) {
+  return (
+    <div className="space-y-1">
+      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{title}</p>
+      {findings.length === 0 ? (
+        <p className="text-xs text-muted-foreground">{empty}</p>
+      ) : (
+        <ul className="space-y-1 text-sm">
+          {findings.map((finding) => (
+            <li key={finding.code} className="flex gap-2">
+              <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-current opacity-60" />
+              <span>
+                <span className="font-medium">{finding.label}.</span>{' '}
+                <span className="text-muted-foreground">{finding.detail}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 function DetailField({ label, value }: { label: string; value: React.ReactNode }) {
   return (
     <div className="space-y-0.5">
@@ -162,14 +216,18 @@ function OpportunityDetailSheet({
   onDraft,
   onPromoteCustomer,
   onPromoteSupplier,
+  onQualify,
   pending,
+  qualifying,
 }: {
   opportunity: PrivateOpportunity
   onClose: () => void
   onDraft: () => void
   onPromoteCustomer: () => void
   onPromoteSupplier: () => void
+  onQualify: () => void
   pending: boolean
+  qualifying: boolean
 }) {
   return (
     <Sheet open onOpenChange={(open) => (!open ? onClose() : undefined)}>
@@ -269,10 +327,47 @@ function OpportunityDetailSheet({
               Matched keywords: {opportunity.matched_keywords.join(', ')}
             </p>
           ) : null}
+          <div className="mt-5 space-y-3 rounded-lg border border-border bg-muted/30 p-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <p className="text-sm font-semibold">Qualification &amp; Go/No-Go</p>
+                <p className="text-xs text-muted-foreground">
+                  {opportunity.qualification_score !== null
+                    ? `Fit score ${opportunity.qualification_score}/10`
+                    : 'This lead has not been scored yet.'}
+                  {opportunity.qualified_at
+                    ? ` · evaluated ${formatDate(opportunity.qualified_at)}`
+                    : ''}
+                </p>
+              </div>
+              <FitBadge opportunity={opportunity} />
+            </div>
+            {opportunity.qualification_summary ? (
+              <p className="text-sm">{opportunity.qualification_summary}</p>
+            ) : null}
+            <FindingList
+              title="Why pursue"
+              findings={opportunity.fit_reasons ?? []}
+              empty="No positive fit signals were detected."
+            />
+            <FindingList
+              title="Why skip / risks"
+              findings={opportunity.risk_flags ?? []}
+              empty="No risk flags were detected."
+            />
+          </div>
         </div>
         <SheetFooter>
           <Button type="button" variant="outline" onClick={onClose}>
             Close
+          </Button>
+          <Button type="button" variant="outline" onClick={onQualify} disabled={qualifying}>
+            {qualifying ? (
+              <Loader2 className="animate-spin" aria-hidden="true" />
+            ) : (
+              <Target aria-hidden="true" />
+            )}
+            Re-evaluate fit
           </Button>
           <Button
             type="button"
@@ -458,6 +553,8 @@ export function PrivatePurchasesPage() {
   const bundesland = searchParams.get('bundesland') ?? ''
   const status = searchParams.get('status') ?? ''
   const search = searchParams.get('q') ?? ''
+  const verdictParam = searchParams.get('verdict') ?? 'all'
+  const sortParam = searchParams.get('sort') ?? 'fit'
   const [searchInput, setSearchInput] = React.useState(search)
   const [selected, setSelected] = React.useState<PrivateOpportunity | null>(null)
   const [draftOpportunity, setDraftOpportunity] = React.useState<PrivateOpportunity | null>(null)
@@ -487,13 +584,26 @@ export function PrivatePurchasesPage() {
   }
 
   const list = useQuery({
-    queryKey: ['private-purchases', { recordType, bundesland, status, search, cpv: cpv.filterKey }],
+    queryKey: [
+      'private-purchases',
+      { recordType, bundesland, status, search, verdict: verdictParam, sort: sortParam, cpv: cpv.filterKey },
+    ],
     queryFn: () =>
       fetchPrivatePurchases({
         recordType,
         bundesland: bundesland || null,
         status: status ? (status as PrivateOpportunity['status']) : null,
         search,
+        fitVerdict: verdictParam as PrivateFitVerdict | 'all',
+        sortBy:
+          sortParam === 'fit'
+            ? 'qualification_score'
+            : sortParam === 'deadline'
+              ? 'deadline_date'
+              : sortParam === 'volume'
+                ? 'estimated_volume_net'
+                : 'discovered_at',
+        sortDir: sortParam === 'deadline' ? 'asc' : 'desc',
         cpv: cpv.filter,
         limit: PAGE_LIMIT,
       }),
@@ -550,8 +660,12 @@ export function PrivatePurchasesPage() {
         })
       } else {
         const sourceSuffix = sourceCount > 0 ? ` · ${sourceCount} custom source(s) fetched` : ''
+        const qualified = result.qualification
+        const fitSuffix = qualified
+          ? ` · ${qualified.pursue} worth pursuing, ${qualified.review} need review`
+          : ''
         toast.success('Private discovery complete', {
-          description: `${result.stored} lead(s) stored: ${result.inserted} new, ${result.updated} updated${sourceSuffix}.`,
+          description: `${result.stored} lead(s) stored: ${result.inserted} new, ${result.updated} updated${sourceSuffix}${fitSuffix}.`,
         })
       }
       await queryClient.invalidateQueries({ queryKey: ['private-purchases'] })
@@ -587,6 +701,37 @@ export function PrivatePurchasesPage() {
     },
   })
 
+  const batchQualification = useMutation({
+    mutationFn: () => qualifyPrivatePurchases({ force: true }),
+    onSuccess: async (result) => {
+      const skipped = result.skipped > 0 ? ` · ${result.skipped} already current` : ''
+      toast.success(`Qualified ${result.evaluated} lead(s)`, {
+        description: `${result.pursue} worth pursuing · ${result.review} need review · ${result.skip} low fit${skipped}.`,
+      })
+      await queryClient.invalidateQueries({ queryKey: ['private-purchases'] })
+    },
+    onError: (error) => {
+      toast.error('Could not qualify private leads', { description: apiErrorMessage(error) })
+    },
+  })
+
+  const singleQualification = useMutation({
+    mutationFn: (id: string) => qualifyPrivateOpportunity(id, true),
+    onSuccess: async (updated) => {
+      setSelected(updated)
+      toast.success('Lead re-evaluated', {
+        description:
+          updated.fit_verdict !== null
+            ? `${FIT_VERDICT_LABELS[updated.fit_verdict]} · ${updated.qualification_score}/10`
+            : 'No score was returned.',
+      })
+      await queryClient.invalidateQueries({ queryKey: ['private-purchases'] })
+    },
+    onError: (error) => {
+      toast.error('Could not qualify this lead', { description: apiErrorMessage(error) })
+    },
+  })
+
   const draftGeneration = useMutation({
     mutationFn: ({ id, language }: { id: string; language: 'de' | 'de_en' }) =>
       generatePrivateDraft(id, language),
@@ -617,6 +762,7 @@ export function PrivatePurchasesPage() {
     bundesland: bundesland || null,
     status: status ? (status as PrivateOpportunity['status']) : null,
     search,
+    fitVerdict: verdictParam as PrivateFitVerdict | 'all',
     cpv: cpv.filter,
   })
 
@@ -663,6 +809,21 @@ export function PrivatePurchasesPage() {
               )}
               Run Private Discovery & Fetch
             </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => batchQualification.mutate()}
+              disabled={batchQualification.isPending || (list.data?.stats?.total ?? 0) === 0}
+              aria-busy={batchQualification.isPending}
+            >
+              {batchQualification.isPending ? (
+                <Loader2 className="animate-spin" aria-hidden="true" />
+              ) : (
+                <Sparkles aria-hidden="true" />
+              )}
+              Qualify Leads
+            </Button>
             <ExportMenu onExport={handleExport} />
           </div>
         }
@@ -674,11 +835,20 @@ export function PrivatePurchasesPage() {
         </p>
       ) : null}
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
         <Metric
           label="Total private leads"
           value={stats?.total ?? 0}
           hint="Private RFPs, buyer portals and supplier leads."
+        />
+        <Metric
+          label="Worth pursuing"
+          value={stats?.pursue ?? 0}
+          hint={
+            stats && stats.average_score !== null && stats.average_score !== undefined
+              ? `Average fit ${stats.average_score}/10 · ${stats.review} need review.`
+              : 'Run Qualify Leads to score stored opportunities.'
+          }
         />
         <Metric
           label="RFPs & buyer portals"
@@ -721,7 +891,7 @@ export function PrivatePurchasesPage() {
       />
 
       <search aria-label="Filter private purchases" className="rounded-lg border border-border bg-card p-4">
-        <div className="grid gap-3 lg:grid-cols-[1fr_1fr_1fr_1.6fr_auto] lg:items-end">
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4 xl:items-end">
           <div className="space-y-1">
             <Label htmlFor="private-type">Type</Label>
             <Select
@@ -775,6 +945,42 @@ export function PrivatePurchasesPage() {
                     {label}
                   </SelectItem>
                 ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="private-fit">Fit verdict</Label>
+            <Select
+              value={verdictParam}
+              onValueChange={(value) => updateParam('verdict', value === 'all' ? '' : value)}
+            >
+              <SelectTrigger id="private-fit">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All fit verdicts</SelectItem>
+                {Object.entries(FIT_VERDICT_LABELS).map(([value, label]) => (
+                  <SelectItem key={value} value={value}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="private-sort">Sort by</Label>
+            <Select
+              value={sortParam}
+              onValueChange={(value) => updateParam('sort', value === 'fit' ? '' : value)}
+            >
+              <SelectTrigger id="private-sort">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="fit">Fit score (high → low)</SelectItem>
+                <SelectItem value="newest">Newest first</SelectItem>
+                <SelectItem value="deadline">Deadline (soonest)</SelectItem>
+                <SelectItem value="volume">Estimated volume</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -841,6 +1047,7 @@ export function PrivatePurchasesPage() {
               <TableRow>
                 <TableHead>Company</TableHead>
                 <TableHead>Type</TableHead>
+                <TableHead>Fit</TableHead>
                 <TableHead>CPV</TableHead>
                 <TableHead>Region</TableHead>
                 <TableHead>Status</TableHead>
@@ -868,6 +1075,14 @@ export function PrivatePurchasesPage() {
                     <Badge variant={recordTone(opportunity.record_type)}>
                       {TYPE_LABELS[opportunity.record_type] ?? opportunity.record_type}
                     </Badge>
+                  </TableCell>
+                  <TableCell className="min-w-40">
+                    <FitBadge opportunity={opportunity} />
+                    {opportunity.qualification_summary ? (
+                      <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
+                        {opportunity.qualification_summary}
+                      </p>
+                    ) : null}
                   </TableCell>
                   <TableCell>
                     <ResultChips opportunity={opportunity} />
@@ -952,7 +1167,9 @@ export function PrivatePurchasesPage() {
           onDraft={() => openDraft(selected)}
           onPromoteCustomer={() => customerPromotion.mutate(selected.id)}
           onPromoteSupplier={() => supplierPromotion.mutate(selected.id)}
+          onQualify={() => singleQualification.mutate(selected.id)}
           pending={promotionPending}
+          qualifying={singleQualification.isPending}
         />
       ) : null}
 

@@ -48,6 +48,7 @@ from src.repositories.private_source_repository import (
     PrivateSourceInput,
     PrivateSourceRepository,
 )
+from src.repositories.tender_qualification_repository import CompanyProfileRepository
 from src.scrapers.base_scraper import (
     BaseScraper,
     RobotsDeniedError,
@@ -68,6 +69,11 @@ from src.services.cpv_registry import (
 )
 from src.services.data_exports import ExportColumn, ExportDataset, ExportTable
 from src.services.private_purchase_import import parse_private_purchase_csv
+from src.services.private_qualification import (
+    PrivateFitEvaluation,
+    PrivateFitSignals,
+    evaluate_private_fit,
+)
 
 __all__ = [
     "PrivateDiscoverySource",
@@ -895,6 +901,26 @@ def build_private_outreach_draft(
     }
 
 
+def _fit_signals(row: PrivateOpportunity) -> PrivateFitSignals:
+    return PrivateFitSignals(
+        record_type=_enum_value(row.record_type),
+        company_type=_enum_value(row.company_type),
+        cpv_categories=tuple(str(value) for value in row.cpv_categories or ()),
+        cpv_codes=tuple(str(value) for value in row.cpv_codes or ()),
+        matched_keywords=tuple(str(value) for value in row.matched_keywords or ()),
+        title=row.title,
+        description=row.description,
+        bundesland=row.bundesland,
+        country=row.country or "DE",
+        contact_email=row.contact_email,
+        contact_phone=row.contact_phone,
+        portal_registration_url=row.portal_registration_url,
+        website=row.website,
+        deadline_date=row.deadline_date,
+        estimated_volume_net=row.estimated_volume_net,
+    )
+
+
 class PrivateProcurementService:
     """Coordinate private discovery, lead persistence, promotion and drafts."""
 
@@ -999,6 +1025,7 @@ class PrivateProcurementService:
                     cpv_codes=cpv_codes,
                     select_all=select_all,
                     actor=actor,
+                    qualify=False,
                 )
                 errors.extend(source_result["errors"])
             except Exception as exc:  # custom sources never break discovery
@@ -1062,6 +1089,14 @@ class PrivateProcurementService:
             inserted += int(source_result["inserted"])
             updated += int(source_result["updated"])
         try:
+            qualification = await self.qualify_pending(
+                actor=actor,
+                limit=self.settings.private_qualification_batch_limit,
+            )
+        except Exception:  # scoring must never break discovery
+            logger.warning("private qualification refresh failed", exc_info=True)
+            qualification = None
+        try:
             await self.audit.append(
                 event_type=AuditEventType.PRIVATE_DISCOVERY_RUN,
                 actor=actor,
@@ -1098,6 +1133,7 @@ class PrivateProcurementService:
             + (0 if source_result is None else int(source_result["skipped"])),
             "errors": errors,
             "sources": source_result,
+            "qualification": qualification,
         }
 
     async def list_sources(self) -> dict[str, Any]:
@@ -1208,6 +1244,7 @@ class PrivateProcurementService:
         cpv_categories: Sequence[str] | None = None,
         cpv_codes: Sequence[str] | None = None,
         select_all: bool | None = None,
+        qualify: bool = True,
         actor: str,
     ) -> dict[str, Any]:
         """Fetch every enabled custom source, isolating each source's failures."""
@@ -1252,6 +1289,15 @@ class PrivateProcurementService:
                 )
             except AuditServiceError:
                 logger.warning("private source fetch audit append failed", exc_info=True)
+        qualification: dict[str, Any] | None = None
+        if qualify and runs:
+            try:
+                qualification = await self.qualify_pending(
+                    actor=actor,
+                    limit=self.settings.private_qualification_batch_limit,
+                )
+            except Exception:  # scoring must never break source fetching
+                logger.warning("private qualification refresh failed", exc_info=True)
         return {
             "sources": runs,
             "count": len(runs),
@@ -1260,6 +1306,7 @@ class PrivateProcurementService:
             "updated": totals["updated"],
             "skipped": sum(1 for run in runs if run["status"] not in {"ok", "partial"}),
             "errors": errors,
+            "qualification": qualification,
         }
 
     async def _fetch_one_source(
@@ -1348,6 +1395,14 @@ class PrivateProcurementService:
             raise ValueError(f"no valid rows in {filename}: {detail}")
         inserted, updated = await self.repository.upsert_many(parsed.records)
         try:
+            qualification = await self.qualify_pending(
+                actor=actor,
+                limit=self.settings.private_qualification_batch_limit,
+            )
+        except Exception:  # scoring must never break the import
+            logger.warning("private qualification refresh failed", exc_info=True)
+            qualification = None
+        try:
             await self.audit.append(
                 event_type=AuditEventType.PRIVATE_OPPORTUNITIES_IMPORTED,
                 actor=actor,
@@ -1375,6 +1430,7 @@ class PrivateProcurementService:
             "errors": list(parsed.errors),
             "record_types": parsed.record_types,
             "cpv_categories": parsed.cpv_categories,
+            "qualification": qualification,
         }
 
     def build_filter(
@@ -1387,6 +1443,9 @@ class PrivateProcurementService:
         cpv_categories: Sequence[str] | None = None,
         cpv_codes: Sequence[str] | None = None,
         select_all: bool | None = None,
+        fit_verdict: str | None = None,
+        min_score: int | None = None,
+        max_score: int | None = None,
     ) -> PrivateOpportunityFilter:
         selection = _filter_selection(cpv_categories, cpv_codes, select_all)
         return PrivateOpportunityFilter(
@@ -1395,6 +1454,9 @@ class PrivateProcurementService:
             status=status or None,
             search=search or None,
             cpv_prefixes=None if selection is None else tuple(selection.prefixes),
+            fit_verdicts=(fit_verdict,) if fit_verdict and fit_verdict != "all" else (),
+            min_score=min_score,
+            max_score=max_score,
         )
 
     async def list_opportunities(
@@ -1407,6 +1469,9 @@ class PrivateProcurementService:
         cpv_categories: Sequence[str] | None = None,
         cpv_codes: Sequence[str] | None = None,
         select_all: bool | None = None,
+        fit_verdict: str | None = None,
+        min_score: int | None = None,
+        max_score: int | None = None,
         sort_by: str = "discovered_at",
         sort_dir: str = "desc",
         limit: int = 50,
@@ -1420,6 +1485,9 @@ class PrivateProcurementService:
             cpv_categories=cpv_categories,
             cpv_codes=cpv_codes,
             select_all=select_all,
+            fit_verdict=fit_verdict,
+            min_score=min_score,
+            max_score=max_score,
         )
         rows = await self.repository.list_opportunities(
             filters,
@@ -1442,6 +1510,154 @@ class PrivateProcurementService:
 
     async def get(self, opportunity_id: UUID) -> PrivateOpportunity | None:
         return await self.repository.get(opportunity_id)
+
+    def _apply_qualification(
+        self,
+        row: PrivateOpportunity,
+        evaluation: PrivateFitEvaluation,
+    ) -> None:
+        row.qualification_score = evaluation.score
+        row.fit_verdict = evaluation.verdict
+        row.fit_reasons = [dict(item) for item in evaluation.fit_reasons]
+        row.risk_flags = [dict(item) for item in evaluation.risk_flags]
+        row.qualification_summary = evaluation.summary[:2000]
+        row.qualification_json = evaluation.as_json()
+        row.qualification_profile_version = evaluation.profile_version
+        row.qualified_at = evaluation.evaluated_at
+
+    def _qualification_is_current(
+        self,
+        row: PrivateOpportunity,
+        evaluation: PrivateFitEvaluation,
+    ) -> bool:
+        stored = row.qualification_json or {}
+        return (
+            row.fit_verdict is not None
+            and row.qualification_profile_version == evaluation.profile_version
+            and stored.get("fingerprint") == evaluation.fingerprint
+        )
+
+    async def _audit_qualification(
+        self,
+        actor: str,
+        rows: Sequence[PrivateOpportunity],
+        *,
+        batch: bool,
+    ) -> None:
+        counts = {"pursue": 0, "review": 0, "skip": 0}
+        for row in rows:
+            verdict = _enum_value(row.fit_verdict)
+            if verdict in counts:
+                counts[verdict] += 1
+        try:
+            await self.audit.append(
+                event_type=AuditEventType.PRIVATE_QUALIFICATION_EVALUATED,
+                actor=actor,
+                entity_type="private_opportunity",
+                entity_id="private-qualification" if batch else str(rows[0].id),
+                payload={
+                    "batch": batch,
+                    "evaluated": len(rows),
+                    **counts,
+                    "profile_version": rows[0].qualification_profile_version if rows else None,
+                    "opportunity_ids": [str(row.id) for row in rows[:50]],
+                },
+            )
+        except AuditServiceError:
+            logger.warning("private qualification audit append failed", exc_info=True)
+
+    async def qualify_opportunity(
+        self,
+        opportunity_id: UUID,
+        *,
+        actor: str,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Evaluate one lead against the current company profile."""
+
+        row = await self.repository.get(opportunity_id)
+        if row is None:
+            raise LookupError("private opportunity not found")
+        profile = await CompanyProfileRepository(self.session).get()
+        evaluation = evaluate_private_fit(_fit_signals(row), profile)
+        if not force and self._qualification_is_current(row, evaluation):
+            return private_opportunity_payload(row)
+        self._apply_qualification(row, evaluation)
+        await self.session.commit()
+        await self.session.refresh(row)
+        await self._audit_qualification(actor, [row], batch=False)
+        return private_opportunity_payload(row)
+
+    async def qualify_batch(
+        self,
+        *,
+        actor: str,
+        opportunity_ids: Sequence[UUID] | None = None,
+        force: bool = False,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Re-evaluate a bounded batch, skipping leads whose fingerprint is current."""
+
+        maximum = limit or self.settings.private_qualification_batch_limit
+        profile = await CompanyProfileRepository(self.session).get()
+        errors: list[dict[str, str]] = []
+        rows: list[PrivateOpportunity] = []
+        if opportunity_ids:
+            seen: set[UUID] = set()
+            for opportunity_id in list(opportunity_ids)[:maximum]:
+                if opportunity_id in seen:
+                    continue
+                seen.add(opportunity_id)
+                row = await self.repository.get(opportunity_id)
+                if row is None:
+                    errors.append({"opportunity_id": str(opportunity_id), "error": "not found"})
+                    continue
+                rows.append(row)
+        else:
+            rows = await self.repository.list_opportunities(
+                PrivateOpportunityFilter(),
+                sort_by="updated_at",
+                sort_dir="desc",
+                limit=maximum,
+            )
+        evaluated: list[PrivateOpportunity] = []
+        skipped = 0
+        for row in rows:
+            try:
+                evaluation = evaluate_private_fit(_fit_signals(row), profile)
+            except Exception as exc:  # one malformed lead must not stop the batch
+                errors.append({"opportunity_id": str(row.id), "error": str(exc)[:300]})
+                continue
+            if not force and self._qualification_is_current(row, evaluation):
+                skipped += 1
+                continue
+            self._apply_qualification(row, evaluation)
+            evaluated.append(row)
+        if evaluated:
+            await self.session.commit()
+            for row in evaluated:
+                await self.session.refresh(row)
+            await self._audit_qualification(actor, evaluated, batch=True)
+        counts = {"pursue": 0, "review": 0, "skip": 0}
+        for row in evaluated:
+            counts[_enum_value(row.fit_verdict)] += 1
+        return {
+            "evaluated": len(evaluated),
+            "skipped": skipped,
+            "errors": errors,
+            **counts,
+            "profile_version": profile.version,
+        }
+
+    async def qualify_pending(
+        self,
+        *,
+        actor: str,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Refresh stale/unqualified leads so every fetch/import ends scored."""
+
+        return await self.qualify_batch(actor=actor, limit=limit)
 
     async def promote_customer(self, opportunity_id: UUID, *, actor: str) -> dict[str, Any]:
         row = await self.repository.get(opportunity_id)
@@ -1719,6 +1935,13 @@ def private_opportunity_payload(row: PrivateOpportunity) -> dict[str, Any]:
         else None,
         "currency": row.currency,
         "status": _enum_value(row.status),
+        "qualification_score": row.qualification_score,
+        "fit_verdict": _enum_value(row.fit_verdict) if row.fit_verdict is not None else None,
+        "fit_reasons": list(row.fit_reasons or []),
+        "risk_flags": list(row.risk_flags or []),
+        "qualification_summary": row.qualification_summary,
+        "qualified_at": row.qualified_at.isoformat() if row.qualified_at else None,
+        "qualification_profile_version": row.qualification_profile_version,
         "linked_supplier_id": str(row.linked_supplier_id) if row.linked_supplier_id else None,
         "linked_customer_id": str(row.linked_customer_id) if row.linked_customer_id else None,
         "outreach_draft_json": row.outreach_draft_json,
@@ -1800,6 +2023,10 @@ def build_private_dataset(
             "deadline_date": row.deadline_date,
             "estimated_volume_net": row.estimated_volume_net,
             "status": _enum_value(row.status),
+            "qualification_score": row.qualification_score,
+            "fit_verdict": _enum_value(row.fit_verdict) if row.fit_verdict is not None else "",
+            "why_pursue": " | ".join(str(item.get("detail", "")) for item in (row.fit_reasons or [])),
+            "risks": " | ".join(str(item.get("detail", "")) for item in (row.risk_flags or [])),
             "source": row.source_domain,
         }
         for row in rows
@@ -1819,6 +2046,10 @@ def build_private_dataset(
         ExportColumn("deadline_date", "Deadline", kind="date", weight=1.0),
         ExportColumn("estimated_volume_net", "Volume", kind="currency", weight=1.2),
         ExportColumn("status", "Status", weight=1.0),
+        ExportColumn("qualification_score", "Fit score", weight=1.0),
+        ExportColumn("fit_verdict", "Fit verdict", weight=1.1),
+        ExportColumn("why_pursue", "Why pursue", weight=3.0, wrap=True),
+        ExportColumn("risks", "Risk flags", weight=3.0, wrap=True),
         ExportColumn("source", "Source", weight=1.5),
     )
     return ExportDataset(

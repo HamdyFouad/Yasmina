@@ -4,11 +4,13 @@ import type { TenderCpvFilter } from '@/lib/tenders-api'
 import type {
   PrivateDiscoveryResult,
   PrivateDraftResponse,
+  PrivateFitVerdict,
   PrivateImportSummary,
   PrivateListResponse,
   PrivateOpportunity,
   PrivateOpportunityStatus,
   PrivateOutreachDraft,
+  PrivateQualificationRun,
   PrivateSource,
   PrivateSourceFetchResult,
   PrivateSourceListResponse,
@@ -37,6 +39,11 @@ export interface PrivateListParams {
   status?: PrivateOpportunityStatus | null
   search?: string
   cpv?: TenderCpvFilter | undefined
+  fitVerdict?: PrivateFitVerdict | 'all'
+  minScore?: number | null
+  maxScore?: number | null
+  sortBy?: string
+  sortDir?: 'asc' | 'desc'
   limit?: number
   offset?: number
 }
@@ -50,6 +57,11 @@ export async function fetchPrivatePurchases(
       ...(params.bundesland ? { bundesland: params.bundesland } : {}),
       ...(params.status ? { status: params.status } : {}),
       ...(params.search ? { search: params.search } : {}),
+      fit_verdict: params.fitVerdict ?? 'all',
+      ...(params.minScore != null ? { min_score: params.minScore } : {}),
+      ...(params.maxScore != null ? { max_score: params.maxScore } : {}),
+      ...(params.sortBy ? { sort_by: params.sortBy } : {}),
+      ...(params.sortDir ? { sort_dir: params.sortDir } : {}),
       limit: params.limit ?? 100,
       offset: params.offset ?? 0,
       ...cpvParams(params.cpv),
@@ -171,10 +183,46 @@ export function privateExportParams(params: PrivateListParams): Record<string, s
     ...(params.bundesland ? { bundesland: params.bundesland } : {}),
     ...(params.status ? { status: params.status } : {}),
     ...(params.search ? { search: params.search } : {}),
+    fit_verdict: params.fitVerdict ?? 'all',
+    ...(params.minScore != null ? { min_score: String(params.minScore) } : {}),
+    ...(params.maxScore != null ? { max_score: String(params.maxScore) } : {}),
     ...(typeof cpv.cpv_categories === 'string' ? { cpv_categories: cpv.cpv_categories } : {}),
     ...(typeof cpv.cpv_codes === 'string' ? { cpv_codes: cpv.cpv_codes } : {}),
     select_all: String(cpv.select_all),
   }
+}
+
+export async function qualifyPrivateOpportunity(
+  id: string,
+  force = false,
+): Promise<PrivateOpportunity> {
+  const response = await api.post<PrivateOpportunity>(
+    `/private-purchases/${encodeURIComponent(id)}/qualify`,
+    undefined,
+    { params: { force } },
+  )
+  return response.data
+}
+
+export interface PrivateQualifyInput {
+  ids?: string[]
+  force?: boolean
+  limit?: number
+}
+
+export async function qualifyPrivatePurchases(
+  input: PrivateQualifyInput = {},
+): Promise<PrivateQualificationRun> {
+  const response = await api.post<PrivateQualificationRun>(
+    '/private-purchases/qualify',
+    {
+      opportunity_ids: input.ids ?? [],
+      force: input.force ?? false,
+      ...(input.limit !== undefined ? { limit: input.limit } : {}),
+    },
+    { timeout: LONG_RUNNING_REQUEST_TIMEOUT_MS },
+  )
+  return response.data
 }
 
 export async function fetchPrivateSources(): Promise<PrivateSourceListResponse> {

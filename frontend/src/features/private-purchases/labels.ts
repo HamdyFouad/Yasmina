@@ -1,4 +1,4 @@
-import type { PrivateSourceStatus } from '@/types/private-purchases'
+import type { PrivateFitVerdict, PrivateSourceStatus } from '@/types/private-purchases'
 
 export const STATUS_LABELS: Record<string, string> = {
   new: 'New',
@@ -34,7 +34,20 @@ export const SOURCE_STATUS_LABELS: Record<PrivateSourceStatus, string> = {
   error: 'Error',
 }
 
-export type Tone = 'default' | 'secondary' | 'warning' | 'success'
+export const FIT_VERDICT_LABELS: Record<PrivateFitVerdict, string> = {
+  pursue: 'Worth pursuing',
+  review: 'Needs review',
+  skip: 'Low fit',
+}
+
+export function fitVerdictTone(verdict: PrivateFitVerdict | null): Tone {
+  if (verdict === 'pursue') return 'success'
+  if (verdict === 'review') return 'warning'
+  if (verdict === 'skip') return 'secondary'
+  return 'outline'
+}
+
+export type Tone = 'default' | 'secondary' | 'warning' | 'success' | 'outline'
 
 export function statusTone(status: string): Tone {
   if (status === 'new') return 'default'
