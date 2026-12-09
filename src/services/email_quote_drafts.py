@@ -229,7 +229,14 @@ def _offer_number(message_id: UUID) -> str:
 
 def _totals(lines: list[CustomerOfferLine]) -> tuple[Decimal, Decimal, Decimal]:
     total_net = q2(sum((line.total_net for line in lines), start=Decimal("0.00")))
-    total_vat = q2(sum((q2(line.total_net * line.vat_rate) for line in lines), start=Decimal("0.00")))
+    # Match CustomerOffer's rate-grouped VAT rule: aggregate the taxable base per
+    # VAT rate first, then round the tax for that rate. Summing per-line VAT
+    # first can differ by one cent and makes the strict offer schema reject the
+    # auto-created draft.
+    by_rate: dict[Decimal, Decimal] = {}
+    for line in lines:
+        by_rate[line.vat_rate] = by_rate.get(line.vat_rate, Decimal("0.00")) + line.total_net
+    total_vat = q2(sum((q2(base * rate) for rate, base in by_rate.items()), start=Decimal("0.00")))
     return total_net, total_vat, q2(total_net + total_vat)
 
 

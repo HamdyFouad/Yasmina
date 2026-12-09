@@ -146,6 +146,91 @@ class FakeMail:
         return {"messageId": "out-2"}
 
 
+async def test_sync_survives_a_failed_draft_offer_without_masking_the_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failing quote draft must not expire ORM state and crash the sync loop."""
+
+    suffix = datetime.now(UTC).strftime("%H%M%S%f")
+    config = settings()
+    factory = get_session_factory(config)
+    supplier_id = uuid4()
+    tender_id = uuid4()
+    account_id = None
+    try:
+        async with factory() as session:
+            supplier = Supplier(
+                id=supplier_id,
+                name=f"SYNC-FAIL-SUP-{suffix}",
+                email="supplier@example.de",
+                country_code="DE",
+            )
+            tender = Tender(
+                id=tender_id,
+                tender_number=f"TENDER-SYNC-FAIL-{suffix}",
+                title="Hygiene supplies",
+                client_name="Stadt Muster",
+                procedure=ProcurementProcedure.OPEN_PROCEDURE,
+                source_format=TenderSourceFormat.PORTAL,
+                submission_deadline=datetime.now(UTC) + timedelta(days=10),
+                currency=Currency.EUR,
+                status=TenderStatus.PUBLISHED,
+                vat_rate=Decimal("0.1900"),
+                cpv_codes=["33760000"],
+                metadata_json={},
+            )
+            session.add_all([supplier, tender])
+            await session.commit()
+
+            cipher = EmailTokenCipher.from_settings(config)
+            accounts = EmailAccountRepository(session)
+            account = await accounts.upsert_connected(
+                email_address=f"sales+fail-{suffix}@oneeuro.net",
+                display_name="Sync failure",
+                provider_account_id=f"fail-{suffix}",
+                scopes=("ZohoMail.accounts.READ", "ZohoMail.messages.ALL"),
+                encrypted_access_token=cipher.encrypt("access-1"),
+                encrypted_refresh_token=cipher.encrypt("refresh-1"),
+                token_expires_at=datetime.now(UTC) + timedelta(hours=1),
+                connected_by="admin",
+            )
+            account_id = account.id
+            service = EmailAccountService(
+                session,
+                config,
+                oauth=FakeOAuth(),  # type: ignore[arg-type]
+                mail=FakeMail(tender.tender_number),  # type: ignore[arg-type]
+                cipher=cipher,
+            )
+
+            async def failing_draft(*args: object, **kwargs: object) -> None:
+                raise ValueError("draft offer validation failed")
+
+            monkeypatch.setattr(service, "_parse_and_create_draft", failing_draft)
+
+            result = await service.sync_account(account.id, actor="test")
+
+            assert result.account_id == account.id
+            assert result.fetched == 1
+            synced = await accounts.get(account.id)
+            assert synced is not None
+            assert synced.last_synced_at is not None
+            # The message stays durable (it was committed before drafting) but
+            # the failed draft is rolled back and the sync loop continues.
+            messages = await service.messages.list_messages(tender_id=tender_id)
+            assert len(messages) == 1
+            assert messages[0].matched_tender_id == tender_id
+    finally:
+        if account_id is not None:
+            async with factory() as session:
+                await EmailAccountRepository(session).delete(account_id)
+                await session.execute(delete(CustomerOffer).where(CustomerOffer.tender_id == tender_id))
+                await session.execute(delete(Tender).where(Tender.id == tender_id))
+                await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
+                await session.commit()
+        await dispose_engine()
+
+
 async def test_email_sync_send_and_linking() -> None:
     suffix = datetime.now(UTC).strftime("%H%M%S%f")
     config = settings()

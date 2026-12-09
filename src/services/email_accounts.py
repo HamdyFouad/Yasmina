@@ -459,6 +459,8 @@ class EmailAccountService:
         cursor: datetime | None,
     ) -> EmailSyncResult:
         linker = EmailLinker(self.session)
+        account_id = account.id
+        account_email = account.email_address
         summaries = await self._fetch_summaries(account, actor=actor)
         fetched = 0
         stored = 0
@@ -481,7 +483,7 @@ class EmailAccountService:
                 fetched += 1
                 direction = (
                     EmailDirection.OUTBOUND
-                    if summary.from_email.strip().casefold() == account.email_address.strip().casefold()
+                    if summary.from_email.strip().casefold() == account_email.strip().casefold()
                     else EmailDirection.INBOUND
                 )
                 content = await self._content(account, actor, summary)
@@ -521,14 +523,14 @@ class EmailAccountService:
                     subject=subject,
                     body=link_body,
                     thread_id=summary.thread_id,
-                    account_id=account.id,
+                    account_id=account_id,
                 )
                 if supplier_id is not None:
                     supplier_links += 1
                 if tender_id is not None:
                     tender_links += 1
                 row = await self.messages.upsert_message(
-                    account_id=account.id,
+                    account_id=account_id,
                     provider_message_id=summary.message_id,
                     provider_thread_id=summary.thread_id,
                     folder_id=folder_id,
@@ -569,21 +571,32 @@ class EmailAccountService:
             except Exception:
                 await self.session.rollback()
                 logger.exception(
-                    "mailbox message sync failed account=%s message=%s", account.id, summary.message_id
+                    "mailbox message sync failed account=%s message=%s",
+                    account_id,
+                    summary.message_id,
                 )
+                # Rollback expires every ORM instance; reload the account before
+                # the next message so later iterations never touch expired state
+                # outside the async greenlet (which would mask the real error).
+                try:
+                    refreshed = await self.accounts.get(account_id)
+                except Exception:
+                    refreshed = None
+                if refreshed is not None:
+                    account = refreshed
                 continue
         synced_at = datetime.now(UTC)
         await self.accounts.mark_synced(
-            account.id,
+            account_id,
             synced_at=synced_at,
             cursor=last_received.isoformat() if last_received else None,
         )
         await self._audit(
             AuditEventType.EMAIL_SYNCED,
             actor=actor,
-            entity_id=str(account.id),
+            entity_id=str(account_id),
             payload={
-                "email_address": account.email_address,
+                "email_address": account_email,
                 "fetched": fetched,
                 "stored": stored,
                 "supplier_linked": supplier_links,
@@ -595,7 +608,7 @@ class EmailAccountService:
             },
         )
         return EmailSyncResult(
-            account_id=account.id,
+            account_id=account_id,
             fetched=fetched,
             stored=stored,
             supplier_linked=supplier_links,
