@@ -1437,8 +1437,8 @@ async def run_tender_workflow(
         # for pricing must exist before the offer row is inserted. This also
         # makes dashboard-created manual quotes visible to the sourcing APIs.
         try:
-            for quote in quotes:
-                await supplier_quote_repository.save(quote)
+            for supplier_quote in quotes:
+                await supplier_quote_repository.save(supplier_quote)
         except SupplierQuoteRepositoryError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
