@@ -1006,7 +1006,7 @@ for deterministic fixture and chain-verification tests.
   dashboard widgets refresh.
 ## Playwright golden-path E2E assumptions (P7.6)
 
-- `scripts/seed_e2e.py` is the only fixture source. It writes users, a published
+- `scripts/seed_e2e.py` refuses non-test databases: the target name must contain `test`, `e2e`, `ci`, `mig` or `tmp`, or match `YASMINA_TEST_DATABASE_URL`; otherwise it exits 2 before writing rows. This prevents Playwright fixtures from polluting the dev, staging or production database. It writes users, a published
   tender, a `PENDING_APPROVAL` offer (owner `e2e-sales`), a second DRAFT offer
   and one terminal `FAILED` quotation-sync job, then emits
   `frontend/tests/e2e/.fixtures.json`. It never calls the API, MinIO, the

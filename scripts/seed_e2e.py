@@ -14,6 +14,11 @@ Creates (per invocation, under a unique suffix):
 The script only writes PostgreSQL rows; it never calls the API, MinIO or the
 outbox worker. It prints the fixture file consumed by Playwright.
 
+Safety: the target database must be dedicated to tests (its name contains
+``test``/``e2e``/``ci``/``mig``/``tmp``, or it matches
+``YASMINA_TEST_DATABASE_URL``). The script exits with code 2 before writing
+anything when pointed at the dev, staging or production database.
+
 Example::
 
     python scripts/seed_e2e.py --suffix ci-123-1 \
@@ -25,12 +30,15 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import re
 import sys
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from uuid import UUID, uuid4
+
+from sqlalchemy.engine import make_url
 
 _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
@@ -64,13 +72,61 @@ from src.repositories.offer_repository import OfferRepository
 from src.repositories.tender_repository import TenderRepository
 from src.repositories.user_repository import UserRepository
 
-__all__ = ["main", "seed"]
+__all__ = ["UnsafeSeedDatabaseError", "main", "require_test_database", "seed"]
 
 APPROVER_PASSWORD = "E2E-Approver-2026!"
 ADMIN_PASSWORD = "E2E-Admin-2026!"
 SALES_PASSWORD = "E2E-Sales-2026!"
 BUYER_REFERENCE = "991-03730-19"
 CUSTOMER_NAME = "E2E Stadt Muster"
+
+# These tokens are the same convention the live-DB test guard uses. A dev,
+# staging or production database normally has none of them.
+_TEST_DATABASE_TOKENS = ("test", "e2e", "ci", "mig", "tmp")
+
+
+class UnsafeSeedDatabaseError(RuntimeError):
+    """Raised when E2E fixtures would be written to a non-test database."""
+
+
+def _database_identity(database_url: str) -> tuple[str | None, int | None, str]:
+    parsed = make_url(database_url)
+    return parsed.host, parsed.port, (parsed.database or "")
+
+
+def require_test_database(settings: Settings) -> None:
+    """Refuse to seed a database that is not dedicated to tests.
+
+    The Playwright fixture seed is destructive by nature (it inserts users,
+    tenders, offers and outbox rows). Allowing it to run against ``yasmina``,
+    staging or production would pollute real data, so the database name must
+    look like a test database or exactly match ``YASMINA_TEST_DATABASE_URL``.
+    """
+
+    raw_url = str(settings.database_url or "").strip()
+    if not raw_url:
+        raise UnsafeSeedDatabaseError(
+            "refusing to seed E2E fixtures without DATABASE_URL: point it at a dedicated test database"
+        )
+    identity = _database_identity(raw_url)
+    name = identity[2]
+    if any(token in name.casefold() for token in _TEST_DATABASE_TOKENS):
+        return
+
+    configured_test_url = os.environ.get("YASMINA_TEST_DATABASE_URL", "").strip()
+    if configured_test_url:
+        try:
+            if _database_identity(configured_test_url) == identity:
+                return
+        except Exception:
+            # A malformed test URL is not a safe reason to bypass the guard.
+            pass
+
+    raise UnsafeSeedDatabaseError(
+        f"refusing to seed E2E fixtures into database {name!r}: seed_e2e.py only runs "
+        "against a dedicated test database (name containing test/e2e/ci/mig/tmp, or "
+        "matching YASMINA_TEST_DATABASE_URL). Point DATABASE_URL at a test database."
+    )
 
 
 def _safe_suffix(value: str) -> str:
@@ -428,9 +484,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    settings = get_settings()
+    try:
+        require_test_database(settings)
+    except UnsafeSeedDatabaseError as exc:
+        print(f"seed-e2e refused: {exc}", file=sys.stderr)
+        return 2
+
     suffix = _safe_suffix(args.suffix)
     try:
-        fixtures = asyncio.run(seed(get_settings(), suffix=suffix))
+        fixtures = asyncio.run(seed(settings, suffix=suffix))
     except Exception as exc:  # pragma: no cover - operator-facing CLI boundary
         print(f"seed-e2e failed: {exc}", file=sys.stderr)
         return 1
