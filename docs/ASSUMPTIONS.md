@@ -1637,6 +1637,18 @@ zeros persist; it is not the default pass criterion.
   enabled, its structured findings may add risks/strengths and narrative, but
   deterministic guardrails always win and the mode is recorded as
   `deepseek_llm`.
+- **Readiness is a list-level completeness filter, not a score.** `readiness=ready`
+  requires at least one tender document and one position; `missing_documents`
+  and `missing_positions` use `NOT EXISTS` subqueries. The same filter is
+  applied to `count`, so pagination remains correct, and it is forwarded to the
+  full-dataset export.
+- **Bulk qualification is owner-scoped for sales.** `POST /tenders/qualify-batch`
+  accepts sales and admins; sales callers only evaluate tenders they own
+  (`list_tenders(owner=...)`), and explicit `tender_ids` outside that scope are
+  returned as per-tender errors rather than scored. A batch with `force=false`
+  only scores stale/unscored rows; the dashboard's **Qualify unscored** action
+  then clears the bid-fit filter and switches to `fit_score_desc` so the new
+  ranking is visible immediately.
 
 ## Tender links, documents & timeline assumptions (0024)
 

@@ -19,6 +19,7 @@ import type {
 
 export type TenderRecommendation = Lowercase<QualificationVerdict> | 'unscored'
 export type TenderSort = 'newest' | 'fit_score_desc'
+export type TenderReadiness = 'ready' | 'missing_documents' | 'missing_positions'
 
 export interface TenderCpvFilter {
   categories?: string[]
@@ -55,6 +56,7 @@ export async function fetchTenders(
     status?: TenderStatus
     q?: string
     recommendation?: TenderRecommendation
+    readiness?: TenderReadiness
     minScore?: number
     maxScore?: number
     hideHardBlockers?: boolean
@@ -69,6 +71,7 @@ export async function fetchTenders(
       ...(params.status !== undefined ? { status: params.status } : {}),
       ...(params.q !== undefined ? { q: params.q } : {}),
       ...(params.recommendation !== undefined ? { recommendation: params.recommendation } : {}),
+      ...(params.readiness !== undefined ? { readiness: params.readiness } : {}),
       ...(params.minScore !== undefined ? { min_score: params.minScore } : {}),
       ...(params.maxScore !== undefined ? { max_score: params.maxScore } : {}),
       ...(params.hideHardBlockers !== undefined

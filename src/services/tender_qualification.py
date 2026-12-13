@@ -1191,6 +1191,7 @@ class TenderQualificationService:
         self,
         *,
         actor: str,
+        owner: str | None = None,
         tender_ids: list[UUID] | None = None,
         force: bool = False,
         use_llm: bool | None = None,
@@ -1207,11 +1208,14 @@ class TenderQualificationService:
         else:
             candidates = [
                 (stored, stored.tender.id)
-                for stored in await self.tender_repository.list_tenders(limit=maximum)
+                for stored in await self.tender_repository.list_tenders(owner=owner, limit=maximum)
             ]
         for stored, tender_id in candidates:
             if stored is None:
                 errors.append({"tender_id": str(tender_id), "error": "tender not found"})
+                continue
+            if owner is not None and stored.tender.owner != owner:
+                errors.append({"tender_id": str(tender_id), "error": "tender is not accessible"})
                 continue
             try:
                 result = await self.evaluate(

@@ -318,6 +318,10 @@ async def list_tenders(
         default=None,
         pattern="^(recommended|consider|skip|needs_documents|unscored)$",
     ),
+    readiness: str | None = Query(
+        default=None,
+        pattern="^(ready|missing_documents|missing_positions)$",
+    ),
     min_score: int | None = Query(default=None, ge=1, le=10),
     max_score: int | None = Query(default=None, ge=1, le=10),
     hide_hard_blockers: bool = Query(default=False),
@@ -337,6 +341,7 @@ async def list_tenders(
         status=tender_status,
         q=q,
         recommendation=recommendation,
+        readiness=readiness,
         min_score=min_score,
         max_score=max_score,
         hide_hard_blockers=hide_hard_blockers,
@@ -350,6 +355,7 @@ async def list_tenders(
         status=tender_status,
         q=q,
         recommendation=recommendation,
+        readiness=readiness,
         min_score=min_score,
         max_score=max_score,
         hide_hard_blockers=hide_hard_blockers,
@@ -381,6 +387,10 @@ async def export_tenders(
         default=None,
         pattern="^(recommended|consider|skip|needs_documents|unscored)$",
     ),
+    readiness: str | None = Query(
+        default=None,
+        pattern="^(ready|missing_documents|missing_positions)$",
+    ),
     min_score: int | None = Query(default=None, ge=1, le=10),
     max_score: int | None = Query(default=None, ge=1, le=10),
     hide_hard_blockers: bool = Query(default=False),
@@ -399,6 +409,7 @@ async def export_tenders(
         status=tender_status,
         q=q,
         recommendation=recommendation,
+        readiness=readiness,
         min_score=min_score,
         max_score=max_score,
         hide_hard_blockers=hide_hard_blockers,
@@ -415,6 +426,7 @@ async def export_tenders(
                 "Status": tender_status.value if tender_status is not None else "",
                 "Search": q,
                 "Recommendation": recommendation,
+                "Readiness": readiness,
                 "Min score": str(min_score) if min_score is not None else "",
                 "Max score": str(max_score) if max_score is not None else "",
                 "Hide hard blockers": "Yes" if hide_hard_blockers else "",
@@ -445,14 +457,16 @@ async def qualify_tenders_batch(
     settings: Settings = Depends(get_app_settings),
     session: AsyncSession = Depends(get_session),
     audit: AuditService = Depends(get_audit_service),
-    principal: Principal = Depends(require_roles(Role.ADMIN)),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.ADMIN)),
 ) -> dict[str, Any]:
-    """Re-evaluate every stale/unscored tender (admin only).
+    """Evaluate every stale/unscored tender, scoped to the caller's role.
 
-    Called after a company-profile version bump. Per-tender errors are returned
+    Called by **Qualify unscored** and after a company-profile version bump.
+    Sales users only evaluate tenders they own; per-tender errors are returned
     instead of aborting the whole batch.
     """
 
+    owner = principal.sub if _is_sales_only(principal) else None
     service = TenderQualificationService(
         session,
         settings,
@@ -460,6 +474,7 @@ async def qualify_tenders_batch(
     )
     result = await service.evaluate_batch(
         actor=principal.sub,
+        owner=owner,
         tender_ids=payload.tender_ids,
         force=payload.force,
         use_llm=payload.use_llm,

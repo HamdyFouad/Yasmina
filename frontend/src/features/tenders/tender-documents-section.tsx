@@ -22,6 +22,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { TenderDocumentViewer } from '@/features/tenders/tender-document-viewer'
 import { apiErrorMessage } from '@/lib/api-error'
+import { documentCountLabel, positionCountLabel } from '@/lib/tender-readiness'
 import {
   downloadAllTenderDocuments,
   downloadTenderDocumentFile,
@@ -195,7 +196,7 @@ export function TenderImportantLinksAndDocuments({
   const cleanDocuments = documents.filter((document) => document.clamav_status === 'clean')
   const announcement = documents.filter((document) => document.document_group === 'announcement')
   const further = documents.filter((document) => document.document_group !== 'announcement')
-  const portalUrl = tender.portal_url ?? tender.source_reference
+  const portalUrl = tender.portal_url ?? null
   const procurementUrl = tender.documents_url ?? null
   const emptyStatus = tender.document_access_status ?? 'not_checked'
 
@@ -264,9 +265,15 @@ export function TenderImportantLinksAndDocuments({
     <div className="tender-document-shell space-y-4">
       <Card>
         <CardHeader className="pb-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Globe className="h-4 w-4 text-primary" aria-hidden="true" />
             <CardTitle>Important Links &amp; Documents</CardTitle>
+            <Badge variant={documents.length > 0 ? 'secondary' : 'warning'}>
+              {documentCountLabel(documents.length)}
+            </Badge>
+            <Badge variant={tender.items.length > 0 ? 'secondary' : 'warning'}>
+              {positionCountLabel(tender.items.length)}
+            </Badge>
           </div>
         </CardHeader>
         <CardContent className="flex flex-wrap gap-2">
@@ -278,9 +285,15 @@ export function TenderImportantLinksAndDocuments({
               </a>
             </Button>
           ) : (
-            <Button type="button" size="sm" disabled title="No portal link is stored for this tender.">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled
+              title="No portal link is stored for this tender."
+            >
               <ExternalLink aria-hidden="true" />
-              View tender
+              No portal link
             </Button>
           )}
           {procurementUrl ? (
@@ -299,7 +312,7 @@ export function TenderImportantLinksAndDocuments({
               title="No direct procurement-documents link was found; use the portal notice or upload the files manually."
             >
               <ExternalLink aria-hidden="true" />
-              Procurement documents
+              No document URL
             </Button>
           )}
           {emptyStatus === 'portal_login_required' ? (

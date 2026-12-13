@@ -18,6 +18,7 @@ from src.models.schemas import Tender, TenderItem
 from src.repositories.tender_repository import (
     TenderRepository,
     _cpv_condition,
+    _readiness_conditions,
     orm_to_tender,
     tender_to_orm,
 )
@@ -142,3 +143,25 @@ def test_cpv_condition_uses_jsonb_array_and_prefix_matching() -> None:
     assert "regexp_replace" in rendered
     assert "1964%" in rendered
     assert "18143000%" in rendered
+
+
+def test_readiness_conditions_use_document_and_position_subqueries() -> None:
+    ready = _readiness_conditions("ready")
+    assert len(ready) == 2
+    rendered = " ".join(
+        str(condition.compile(compile_kwargs={"literal_binds": True})) for condition in ready
+    ).lower()
+    assert "tender_documents" in rendered
+    assert "tender_items" in rendered
+
+    missing_documents = _readiness_conditions("missing_documents")
+    assert len(missing_documents) == 1
+    assert "not (exists" in str(missing_documents[0]).lower()
+    assert "tender_documents" in str(missing_documents[0]).lower()
+
+    missing_positions = _readiness_conditions("missing_positions")
+    assert len(missing_positions) == 1
+    assert "tender_items" in str(missing_positions[0]).lower()
+
+    assert _readiness_conditions(None) == []
+    assert _readiness_conditions("unknown") == []

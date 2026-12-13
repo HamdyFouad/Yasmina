@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
+from uuid import uuid4
 
 from src.config import Settings
 from src.models.enums import (
@@ -341,3 +343,57 @@ async def test_mocked_llm_cannot_override_deterministic_hard_blocker() -> None:
     assert result.qualification.analysis_mode is AnalysisMode.DEEPSEEK_LLM
     assert any(blocker["code"] == "hard_references_not_met" for blocker in result.qualification.hard_blockers)
     assert "force SKIP" in result.qualification.summary
+
+
+async def test_batch_qualification_skips_tenders_outside_the_sales_owner_scope() -> None:
+    owned = StoredTender(tender=make_tender().model_copy(update={"owner": "sales-a"}))
+    foreign = StoredTender(tender=make_tender().model_copy(update={"owner": "sales-b"}))
+    qualification = SimpleNamespace(
+        id=uuid4(),
+        tender_id=owned.tender.id,
+        profile_version=3,
+        documents_hash="e3b0c442",
+        fit_score=7,
+        verdict=QualificationVerdict.CONSIDER,
+        hard_blockers=[],
+        soft_risks=[],
+        strengths=[],
+        extracted_requirements={},
+        matched_supplier_count=1,
+        summary="ok",
+        analysis_mode=AnalysisMode.HEURISTIC_FALLBACK,
+        evaluated_at=NOW,
+    )
+
+    class _BatchRepository:
+        def __init__(self) -> None:
+            self.owners: list[str | None] = []
+
+        async def get(self, tender_id):  # type: ignore[no-untyped-def]
+            return owned if tender_id == owned.tender.id else None
+
+        async def list_tenders(self, *, owner=None, limit=50):  # type: ignore[no-untyped-def]
+            self.owners.append(owner)
+            return [owned, foreign]
+
+    repository = _BatchRepository()
+    service = TenderQualificationService(
+        session=object(),  # type: ignore[arg-type]
+        settings=Settings(_env_file=None, deepseek_api_key=None),
+        audit=_FakeAudit(),  # type: ignore[arg-type]
+    )
+    service.tender_repository = repository  # type: ignore[assignment]
+
+    async def fake_evaluate(tender_id, *, actor, force=False, use_llm=None):  # type: ignore[no-untyped-def]
+        assert tender_id == owned.tender.id
+        assert actor == "sales-a"
+        return SimpleNamespace(created=True, cached=False, qualification=qualification)
+
+    service.evaluate = fake_evaluate  # type: ignore[method-assign]
+
+    result = await service.evaluate_batch(actor="sales-a", owner="sales-a", limit=10)
+
+    assert repository.owners == ["sales-a"]
+    assert result["evaluated"] == 1
+    assert result["created"] == 1
+    assert result["errors"] == [{"tender_id": str(foreign.tender.id), "error": "tender is not accessible"}]

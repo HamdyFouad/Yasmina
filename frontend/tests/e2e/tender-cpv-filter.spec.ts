@@ -13,7 +13,7 @@ test('tender CPV filters narrow the board and persist in the URL', async ({ page
 
   await selectAll.click()
   await expect(selectAll).not.toBeChecked()
-  await expect(page.getByText('No tenders match the selected status, bid-fit and CPV filters.')).toBeVisible()
+  await expect(page.getByText(/No tenders match the selected status/)).toBeVisible()
   await expect(page).toHaveURL(/cpv_select=none/)
 
   await page.getByRole('button', { name: 'Choose codes' }).click()

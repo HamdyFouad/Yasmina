@@ -303,6 +303,21 @@ def _cpv_condition(prefixes: Sequence[str]) -> Any:
     return exists(select(1).select_from(element).where(matches).correlate(TenderORM))
 
 
+_READINESS_VALUES = frozenset({"ready", "missing_documents", "missing_positions"})
+
+
+def _readiness_conditions(readiness: str | None) -> list[Any]:
+    """SQL filters for document/position completeness ('ready' requires both)."""
+
+    if readiness not in _READINESS_VALUES:
+        return []
+    if readiness == "missing_documents":
+        return [~TenderORM.documents.any()]
+    if readiness == "missing_positions":
+        return [~TenderORM.items.any()]
+    return [TenderORM.documents.any(), TenderORM.items.any()]
+
+
 class TenderRepository:
     """Persistence boundary for tender headers and their positions."""
 
@@ -363,6 +378,7 @@ class TenderRepository:
         status: TenderStatus | None = None,
         q: str | None = None,
         recommendation: str | None = None,
+        readiness: str | None = None,
         min_score: int | None = None,
         max_score: int | None = None,
         hide_hard_blockers: bool = False,
@@ -404,6 +420,8 @@ class TenderRepository:
                 verdict = None
             if verdict is not None:
                 statement = statement.where(TenderQualification.verdict == verdict)
+        for condition in _readiness_conditions(readiness):
+            statement = statement.where(condition)
         if min_score is not None:
             statement = statement.where(TenderQualification.fit_score >= min_score)
         if max_score is not None:
@@ -432,6 +450,7 @@ class TenderRepository:
         status: TenderStatus | None = None,
         q: str | None = None,
         recommendation: str | None = None,
+        readiness: str | None = None,
         min_score: int | None = None,
         max_score: int | None = None,
         hide_hard_blockers: bool = False,
@@ -460,6 +479,8 @@ class TenderRepository:
                 verdict = None
             if verdict is not None:
                 statement = statement.where(TenderQualification.verdict == verdict)
+        for condition in _readiness_conditions(readiness):
+            statement = statement.where(condition)
         if min_score is not None:
             statement = statement.where(TenderQualification.fit_score >= min_score)
         if max_score is not None:

@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
   ArrowDownWideNarrow,
@@ -10,6 +10,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   Upload,
 } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
@@ -20,6 +21,7 @@ import { ExportMenu } from '@/components/export-menu'
 import { PageHeader } from '@/components/page-header'
 import { QualificationBadge } from '@/components/qualification-badge'
 import { StatusBadge } from '@/components/status-badge'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -54,10 +56,13 @@ import type { ExportFormat } from '@/lib/export-download'
 import {
   fetchCpvCategories,
   fetchTenders,
+  qualifyTenderBatch,
+  type TenderReadiness,
   type TenderRecommendation,
   type TenderSort,
 } from '@/lib/tenders-api'
 import { formatDate } from '@/lib/utils'
+import { documentCountLabel, positionBadgeLabel } from '@/lib/tender-readiness'
 import type { Tender, TenderStatus } from '@/types/domain'
 
 const PAGE_SIZE = 10
@@ -86,6 +91,13 @@ const RECOMMENDATION_OPTIONS: { value: TenderRecommendation | 'ALL'; label: stri
   { value: 'unscored', label: 'Unscored' },
 ]
 
+const READINESS_OPTIONS: { value: TenderReadiness | 'ALL'; label: string }[] = [
+  { value: 'ALL', label: 'All readiness' },
+  { value: 'ready', label: 'Ready' },
+  { value: 'missing_documents', label: 'Missing docs' },
+  { value: 'missing_positions', label: 'Missing positions' },
+]
+
 function isPastDeadline(value: string): boolean {
   const deadline = new Date(value)
   return !Number.isNaN(deadline.getTime()) && deadline.getTime() < Date.now()
@@ -93,9 +105,11 @@ function isPastDeadline(value: string): boolean {
 
 export function TendersPage() {
   const { hasRole } = useAuth()
+  const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
   const [status, setStatus] = React.useState<TenderStatus | null>(null)
   const [recommendation, setRecommendation] = React.useState<TenderRecommendation | null>(null)
+  const [readiness, setReadiness] = React.useState<TenderReadiness | null>(null)
   const [sortBy, setSortBy] = React.useState<TenderSort>('newest')
   const [search, setSearch] = React.useState('')
   const [appliedSearch, setAppliedSearch] = React.useState('')
@@ -128,7 +142,15 @@ export function TendersPage() {
   const tenders = useQuery({
     queryKey: [
       'tenders',
-      { status, recommendation, sortBy, search: appliedSearch, offset, cpv: cpv.filterKey },
+      {
+        status,
+        recommendation,
+        readiness,
+        sortBy,
+        search: appliedSearch,
+        offset,
+        cpv: cpv.filterKey,
+      },
     ],
     queryFn: () =>
       fetchTenders({
@@ -137,10 +159,45 @@ export function TendersPage() {
         ...(status !== null ? { status } : {}),
         ...(appliedSearch !== '' ? { q: appliedSearch } : {}),
         ...(recommendation !== null ? { recommendation } : {}),
+        ...(readiness !== null ? { readiness } : {}),
         ...(sortBy !== 'newest' ? { sortBy } : {}),
         ...(cpv.filter !== undefined ? { cpv: cpv.filter } : {}),
       }),
     enabled: cpvReady,
+  })
+
+  const qualifyBatch = useMutation({
+    mutationFn: () => qualifyTenderBatch({ force: false }),
+    onSuccess: async (result) => {
+      const failed = result.errors.length
+      const description = [
+        `${result.evaluated.toLocaleString('de-DE')} evaluated`,
+        `${result.created.toLocaleString('de-DE')} new`,
+        `${result.updated.toLocaleString('de-DE')} updated`,
+        ...(result.skipped > 0
+          ? [`${result.skipped.toLocaleString('de-DE')} already current`]
+          : []),
+        ...(failed > 0 ? [`${failed.toLocaleString('de-DE')} failed`] : []),
+      ].join(' · ')
+      if (failed > 0) {
+        toast.warning('Unscored tenders qualified with errors', { description })
+      } else {
+        toast.success('Unscored tenders qualified', { description })
+      }
+      // Show the new ranking immediately: clear the bid-fit filter and sort by
+      // the freshly computed fit score.
+      setRecommendation(null)
+      setSortBy('fit_score_desc')
+      setPage(0)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['tenders'] }),
+        queryClient.invalidateQueries({ queryKey: ['tender'] }),
+        queryClient.invalidateQueries({ queryKey: ['company-profile'] }),
+      ])
+    },
+    onError: (error) => {
+      toast.error('Could not qualify tenders', { description: apiErrorMessage(error) })
+    },
   })
 
   const total = tenders.data?.count ?? 0
@@ -159,6 +216,11 @@ export function TendersPage() {
     setPage(0)
   }
 
+  const handleReadinessChange = (value: TenderReadiness | 'ALL'): void => {
+    setReadiness(value === 'ALL' ? null : value)
+    setPage(0)
+  }
+
   const handleExport = (format: ExportFormat): Promise<void> =>
     downloadExport(
       '/tenders/export',
@@ -166,6 +228,7 @@ export function TendersPage() {
         status: status ?? undefined,
         q: appliedSearch !== '' ? appliedSearch : undefined,
         recommendation: recommendation ?? undefined,
+        readiness: readiness ?? undefined,
         sort_by: sortBy !== 'newest' ? sortBy : undefined,
         ...cpvApiParams(cpv.filter, false),
       },
@@ -196,6 +259,22 @@ export function TendersPage() {
             <ExportMenu onExport={handleExport} />
             {canIntake ? (
               <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={qualifyBatch.isPending}
+                  aria-busy={qualifyBatch.isPending}
+                  title="Score every stale or unscored tender against the Company Profile and rank by best fit"
+                  onClick={() => qualifyBatch.mutate()}
+                >
+                  {qualifyBatch.isPending ? (
+                    <Loader2 className="motion-safe:animate-spin" />
+                  ) : (
+                    <Sparkles />
+                  )}
+                  {qualifyBatch.isPending ? 'Qualifying…' : 'Qualify unscored'}
+                </Button>
                 <Button type="button" size="sm" variant="outline" onClick={() => setManualOpen(true)}>
                   <Plus />
                   New Manual Tender / Inquiry
@@ -253,6 +332,31 @@ export function TendersPage() {
                     : 'shrink-0 rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground'
                 }
                 onClick={() => handleRecommendationChange(option.value)}
+              >
+                {option.label}
+              </button>
+            )
+          })}
+        </div>
+        <div
+          role="group"
+          aria-label="Filter tenders by readiness"
+          className="flex gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {READINESS_OPTIONS.map((option) => {
+            const selected =
+              option.value === 'ALL' ? readiness === null : readiness === option.value
+            return (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={selected}
+                className={
+                  selected
+                    ? 'shrink-0 rounded-full border border-primary bg-primary/10 px-3 py-1.5 text-xs font-semibold text-primary'
+                    : 'shrink-0 rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground'
+                }
+                onClick={() => handleReadinessChange(option.value)}
               >
                 {option.label}
               </button>
@@ -353,11 +457,11 @@ export function TendersPage() {
           icon={FileText}
           title="No tenders found"
           description={
-            status === null && recommendation === null && cpv.mode === 'all'
+            status === null && recommendation === null && readiness === null && cpv.mode === 'all'
               ? 'No tenders have been ingested yet. Upload a GAEB or PDF tender to populate the board.'
-              : 'No tenders match the selected status, bid-fit and CPV filters.'
+              : 'No tenders match the selected status, bid-fit, readiness and CPV filters.'
           }
-          hint="Use the bid-fit pills or CPV categories to narrow the board, or open a tender and run its qualification."
+          hint="Use the bid-fit or readiness pills to narrow the board, run Qualify unscored, or open a tender and evaluate its bid fit."
         />
       ) : (
         <Card>
@@ -368,64 +472,90 @@ export function TendersPage() {
                 <TableHead>Client</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead>Bid fit</TableHead>
+                <TableHead>Readiness</TableHead>
                 <TableHead>Deadline</TableHead>
-                <TableHead className="text-right">Positions</TableHead>
+                <TableHead>Positions</TableHead>
                 <TableHead>Owner</TableHead>
                 <TableHead className="text-right">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map((tender) => (
-                <TableRow
-                  key={tender.id}
-                  className="cursor-pointer"
-                  onClick={() => setSelectedId(tender.id)}
-                >
-                  <TableCell>
-                    <div className="font-mono text-xs text-muted-foreground">
-                      {tender.tender_number}
-                    </div>
-                    <div className="max-w-80 truncate font-medium">{tender.title}</div>
-                  </TableCell>
-                  <TableCell className="max-w-48 truncate">{tender.client_name}</TableCell>
-                  <TableCell>
-                    <StatusBadge status={tender.status} />
-                  </TableCell>
-                  <TableCell>
-                    <QualificationBadge qualification={tender.qualification} />
-                    {tender.document_count !== undefined && tender.document_count > 0 ? (
-                      <div className="mt-1 text-[11px] text-muted-foreground">
-                        {tender.document_count} document(s)
+              {rows.map((tender) => {
+                const documentCount = tender.document_count ?? tender.documents?.length ?? 0
+                const hasPortal = Boolean(tender.portal_url)
+                const hasDocumentUrl = Boolean(tender.documents_url)
+                return (
+                  <TableRow
+                    key={tender.id}
+                    className="cursor-pointer"
+                    onClick={() => setSelectedId(tender.id)}
+                  >
+                    <TableCell>
+                      <div className="font-mono text-xs text-muted-foreground">
+                        {tender.tender_number}
                       </div>
-                    ) : null}
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap">
-                    <div>{formatDate(tender.submission_deadline)}</div>
-                    {isPastDeadline(tender.submission_deadline) ? (
-                      <div className="text-[11px] font-medium text-destructive">Deadline passed</div>
-                    ) : null}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    {tender.items.length.toLocaleString('de-DE')}
-                  </TableCell>
-                  <TableCell className="max-w-32 truncate text-sm text-muted-foreground">
-                    {tender.owner ?? '—'}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={(event) => {
-                        event.stopPropagation()
-                        setSelectedId(tender.id)
-                      }}
-                    >
-                      Open
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
+                      <div className="max-w-80 truncate font-medium">{tender.title}</div>
+                    </TableCell>
+                    <TableCell className="max-w-48 truncate">{tender.client_name}</TableCell>
+                    <TableCell>
+                      <StatusBadge status={tender.status} />
+                    </TableCell>
+                    <TableCell>
+                      <QualificationBadge qualification={tender.qualification} />
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex min-w-[9.5rem] flex-col items-start gap-1">
+                        <Badge variant={documentCount > 0 ? 'secondary' : 'warning'}>
+                          {documentCountLabel(documentCount)}
+                        </Badge>
+                        <div className="flex flex-wrap gap-1">
+                          <Badge
+                            variant={hasPortal ? 'outline' : 'warning'}
+                            className="text-[10px]"
+                          >
+                            {hasPortal ? 'Portal link' : 'No portal link'}
+                          </Badge>
+                          <Badge
+                            variant={hasDocumentUrl ? 'outline' : 'warning'}
+                            className="text-[10px]"
+                          >
+                            {hasDocumentUrl ? 'Doc URL' : 'No document URL'}
+                          </Badge>
+                        </div>
+                      </div>
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      <div>{formatDate(tender.submission_deadline)}</div>
+                      {isPastDeadline(tender.submission_deadline) ? (
+                        <div className="text-[11px] font-medium text-destructive">
+                          Deadline passed
+                        </div>
+                      ) : null}
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={tender.items.length > 0 ? 'secondary' : 'warning'}>
+                        {positionBadgeLabel(tender.items.length)}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="max-w-32 truncate text-sm text-muted-foreground">
+                      {tender.owner ?? '—'}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          setSelectedId(tender.id)
+                        }}
+                      >
+                        Open
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
             </TableBody>
           </Table>
         </Card>
@@ -540,3 +670,4 @@ export function TendersPage() {
     </div>
   )
 }
+

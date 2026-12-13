@@ -696,3 +696,96 @@ def test_tender_export_forwards_cpv_filters() -> None:
         )
     assert response.status_code == 200, response.text
     assert repository.list_calls[-1]["cpv_prefixes"] == ["18143000", "18113000", "18141000"]
+
+
+def test_readiness_filter_is_forwarded_and_validated() -> None:
+    client, repository, _, settings = make_client()
+    headers = auth(settings, "admin-user", [Role.ADMIN])
+    with client:
+        missing_docs = client.get(
+            "/api/v1/tenders",
+            params={"readiness": "missing_documents"},
+            headers=headers,
+        )
+        assert missing_docs.status_code == 200, missing_docs.text
+        assert repository.list_calls[-1]["readiness"] == "missing_documents"
+
+        ready = client.get("/api/v1/tenders", params={"readiness": "ready"}, headers=headers)
+        assert ready.status_code == 200, ready.text
+        assert repository.list_calls[-1]["readiness"] == "ready"
+
+        invalid = client.get("/api/v1/tenders", params={"readiness": "nope"}, headers=headers)
+        assert invalid.status_code == 422
+
+        exported = client.get(
+            "/api/v1/tenders/export?format=xlsx&readiness=missing_positions",
+            headers=headers,
+        )
+        assert exported.status_code == 200, exported.text
+        assert repository.list_calls[-1]["readiness"] == "missing_positions"
+
+
+class _FakeBatchQualificationService:
+    calls: list[dict[str, Any]] = []
+
+    def __init__(self, session: Any, settings: Any, *, audit: Any = None) -> None:
+        self.session = session
+        self.settings = settings
+        self.audit = audit
+
+    async def evaluate_batch(self, **kwargs: Any) -> dict[str, Any]:
+        type(self).calls.append(kwargs)
+        return {
+            "evaluated": 1,
+            "created": 1,
+            "updated": 0,
+            "skipped": 0,
+            "errors": [],
+            "results": [],
+        }
+
+
+def test_qualify_batch_is_owner_scoped_for_sales_and_admin_only_for_viewers(
+    monkeypatch: Any,
+) -> None:
+    _FakeBatchQualificationService.calls = []
+    monkeypatch.setattr(
+        "src.api.routes.tenders.TenderQualificationService",
+        _FakeBatchQualificationService,
+    )
+    client, _, _, settings = make_client(owner="sales-a")
+    tender_id = uuid4()
+    admin = auth(settings, "admin-user", [Role.ADMIN])
+    sales = auth(settings, "sales-a", [Role.SALES])
+    viewer = auth(settings, "viewer-user", [Role.VIEWER])
+
+    with client:
+        admin_response = client.post(
+            "/api/v1/tenders/qualify-batch",
+            json={"force": False, "tender_ids": [str(tender_id)]},
+            headers=admin,
+        )
+        sales_response = client.post(
+            "/api/v1/tenders/qualify-batch",
+            json={"force": False},
+            headers=sales,
+        )
+        viewer_response = client.post(
+            "/api/v1/tenders/qualify-batch",
+            json={"force": False},
+            headers=viewer,
+        )
+
+    assert admin_response.status_code == 200, admin_response.text
+    assert sales_response.status_code == 200, sales_response.text
+    assert viewer_response.status_code == 403
+
+    admin_call, sales_call = _FakeBatchQualificationService.calls
+    assert admin_call["actor"] == "admin-user"
+    assert admin_call["owner"] is None
+    assert admin_call["tender_ids"] == [tender_id]
+    assert admin_call["force"] is False
+    assert sales_call["actor"] == "sales-a"
+    assert sales_call["owner"] == "sales-a"
+    assert sales_call["tender_ids"] is None
+    assert sales_response.json()["evaluated"] == 1

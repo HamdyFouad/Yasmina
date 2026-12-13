@@ -14,6 +14,7 @@ import {
 import { toast } from 'sonner'
 
 import { StatusBadge } from '@/components/status-badge'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Select,
@@ -49,6 +50,7 @@ import { apiErrorMessage } from '@/lib/api-error'
 import { unitLabel } from '@/lib/labels'
 import { downloadX84Bid, fetchOffers, matchTender } from '@/lib/offers-api'
 import { assignTenderOwner, downloadTenderDocument, fetchTender } from '@/lib/tenders-api'
+import { documentCountLabel, positionCountLabel } from '@/lib/tender-readiness'
 import { fetchUsers } from '@/lib/users-api'
 import {
   formatCurrency,
@@ -343,6 +345,28 @@ function TenderDetailBody({
           {tender.tender_number} · {tender.client_name}
         </p>
       </div>
+      <div
+        role="group"
+        aria-label="Tender readiness"
+        className="flex flex-wrap items-center gap-1.5"
+      >
+        <Badge variant={tender.items.length > 0 ? 'secondary' : 'warning'}>
+          {positionCountLabel(tender.items.length)}
+        </Badge>
+        <Badge
+          variant={
+            (tender.documents?.length ?? tender.document_count ?? 0) > 0 ? 'secondary' : 'warning'
+          }
+        >
+          {documentCountLabel(tender.documents?.length ?? tender.document_count ?? 0)}
+        </Badge>
+        <Badge variant={tender.portal_url ? 'outline' : 'warning'}>
+          {tender.portal_url ? 'Portal link' : 'No portal link'}
+        </Badge>
+        <Badge variant={tender.documents_url ? 'outline' : 'warning'}>
+          {tender.documents_url ? 'Document URL' : 'No document URL'}
+        </Badge>
+      </div>
       <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <MetaItem label="Client">{tender.client_name}</MetaItem>
         <MetaItem label="Submission deadline">{formatDate(tender.submission_deadline)}</MetaItem>
@@ -410,7 +434,12 @@ function TenderDetailBody({
           {tender.cpv_codes.length > 0 ? tender.cpv_codes.join(', ') : '—'}
         </MetaItem>
         <MetaItem label="Published">{formatDate(tender.publication_date)}</MetaItem>
-        <MetaItem label="Positions">{tender.items.length.toLocaleString('de-DE')}</MetaItem>
+        <MetaItem label="Positions">
+          {positionCountLabel(tender.items.length)}
+        </MetaItem>
+        <MetaItem label="Documents">
+          {documentCountLabel(tender.documents?.length ?? tender.document_count ?? 0)}
+        </MetaItem>
       </dl>
 
       {tender.description !== null ? (
