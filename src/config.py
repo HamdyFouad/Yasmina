@@ -299,6 +299,10 @@ class Settings(BaseSettings):
     ed25519_approval_public_key: str | None = None
     ed25519_approval_private_key: SecretStr | None = None
     approval_signature_required: bool = True
+    # Explicit solo-operator opt-in. The default keeps the four-eyes separation
+    # (approver != owner); enabling this lets a single operator sign their own
+    # offers and marks the approval as self-approved in the signed payload/audit.
+    allow_self_approval: bool = False
 
     # --- Pricing -----------------------------------------------------------
     default_currency: str = "EUR"

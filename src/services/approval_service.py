@@ -27,7 +27,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 from pydantic import ValidationError
 
 from src.models.enums import CustomerOfferStatus
-from src.models.schemas import CustomerOffer
+from src.models.schemas import CustomerOffer, q2, q4
 
 __all__ = [
     "ApprovalError",
@@ -54,15 +54,15 @@ def _line_payload(line: Any, *, include_vat: bool) -> dict[str, str]:
     payload = {
         "position_number": line.position_number,
         "description": line.description,
-        "quantity": str(line.quantity),
+        "quantity": str(q4(line.quantity)),
         "unit": line.unit.value,
-        "cost_unit_price_net": str(line.cost_unit_price_net),
-        "margin_rate": str(line.margin_rate),
-        "unit_price_net": str(line.unit_price_net),
-        "total_net": str(line.total_net),
+        "cost_unit_price_net": str(q4(line.cost_unit_price_net)),
+        "margin_rate": str(q4(line.margin_rate)),
+        "unit_price_net": str(q4(line.unit_price_net)),
+        "total_net": str(q2(line.total_net)),
     }
     if include_vat:
-        payload["vat_rate"] = str(line.vat_rate)
+        payload["vat_rate"] = str(q4(line.vat_rate))
     return payload
 
 
@@ -83,18 +83,20 @@ def approval_payload(
     if approved_at_value.tzinfo is None:
         raise ApprovalError("approved_at must be timezone-aware")
 
-    return {
+    owner = (offer.owner or "").strip().casefold()
+    self_approved = bool(offer.self_approved) and bool(owner) and (approver_value.strip().casefold() == owner)
+    payload: dict[str, Any] = {
         "offer_id": str(offer.id),
         "offer_number": offer.offer_number,
         "customer_name": offer.customer_name,
         "customer_reference": offer.customer_reference,
         "tender_id": str(offer.tender_id) if offer.tender_id is not None else None,
         "currency": offer.currency.value,
-        "margin_rate": str(offer.margin_rate),
-        "total_net": str(offer.total_net),
-        "vat_rate": str(offer.vat_rate),
-        "total_vat": str(offer.total_vat),
-        "total_gross": str(offer.total_gross),
+        "margin_rate": str(q4(offer.margin_rate)),
+        "total_net": str(q2(offer.total_net)),
+        "vat_rate": str(q4(offer.vat_rate)),
+        "total_vat": str(q2(offer.total_vat)),
+        "total_gross": str(q2(offer.total_gross)),
         "valid_until": offer.valid_until.isoformat(),
         "lines": [
             _line_payload(
@@ -106,6 +108,9 @@ def approval_payload(
         "approved_by": approver_value,
         "approved_at": approved_at_value.astimezone(UTC).isoformat(),
     }
+    if self_approved:
+        payload["self_approved"] = True
+    return payload
 
 
 def approval_payload_bytes(

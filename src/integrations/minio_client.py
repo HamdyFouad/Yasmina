@@ -151,6 +151,14 @@ def object_name_for_invoice(offer_number: str, extension: str) -> str:
     return f"offers/{safe}/invoice.{extension}"
 
 
+def object_name_for_invoice_number(invoice_number: str, extension: str) -> str:
+    """Reissued invoices keep their own immutable object path."""
+
+    safe = "".join(char if char.isalnum() or char in "._-" else "_" for char in invoice_number)
+    safe = safe[:128] or "invoice"
+    return f"invoices/{safe}/invoice.{extension}"
+
+
 def object_name_for_credit_note(credit_note_number: str, extension: str) -> str:
     safe = "".join(char if char.isalnum() or char in "._-" else "_" for char in credit_note_number)
     safe = safe[:128] or "credit-note"

@@ -11,16 +11,23 @@ from src.config import Settings
 from src.generators.invoice_models import Invoice, InvoiceLine, InvoiceParty
 from src.generators.xrechnung_generator import XRechnungGenerator
 from src.generators.zugferd_generator import ZUGFeRDGenerator
-from src.integrations.minio_client import MinioObjectStorage, object_name_for_invoice
+from src.integrations.minio_client import (
+    MinioObjectStorage,
+    object_name_for_invoice,
+    object_name_for_invoice_number,
+)
+from src.models.enums import InvoiceStatus
 from src.models.schemas import CustomerOffer
 from src.repositories.invoice_repository import (
     InvoiceRepository,
     InvoiceRepositoryError,
+    StoredInvoice,
 )
 
 __all__ = [
     "InvoiceWiringError",
     "build_invoice",
+    "create_invoice_from_offer",
     "generate_invoice_artifacts",
     "invoice_company_status",
     "missing_invoice_company_fields",
@@ -150,6 +157,43 @@ def build_invoice(
     )
 
 
+async def _generate_and_store(
+    invoice: Invoice,
+    offer_number: str,
+    storage: MinioObjectStorage,
+    *,
+    reissue: bool,
+) -> dict[str, Any]:
+    """Build the compliant documents and store them under a stable object key."""
+
+    try:
+        xrechnung = XRechnungGenerator().build(invoice)
+        zugferd = ZUGFeRDGenerator().build(invoice)
+    except Exception as exc:
+        raise InvoiceWiringError(f"invoice generation failed: {exc}") from exc
+
+    if reissue:
+        xml_key = object_name_for_invoice_number(invoice.invoice_number, "xml")
+        pdf_key = object_name_for_invoice_number(invoice.invoice_number, "pdf")
+    else:
+        xml_key = object_name_for_invoice(offer_number, "xml")
+        pdf_key = object_name_for_invoice(offer_number, "pdf")
+    await storage.put_bytes(xml_key, xrechnung, "application/xml")
+    await storage.put_bytes(pdf_key, zugferd, "application/pdf")
+    return {
+        "xrechnung": {
+            "object_name": xml_key,
+            "download_url": f"/api/v1/approvals/{offer_number}/documents/xrechnung",
+            "media_type": "application/xml",
+        },
+        "zugferd": {
+            "object_name": pdf_key,
+            "download_url": f"/api/v1/approvals/{offer_number}/documents/zugferd",
+            "media_type": "application/pdf",
+        },
+    }
+
+
 async def generate_invoice_artifacts(
     offer: CustomerOffer,
     settings: Settings,
@@ -159,10 +203,15 @@ async def generate_invoice_artifacts(
     invoice_repository: InvoiceRepository | None = None,
     actor: str | None = None,
 ) -> dict[str, Any]:
-    """Generate XML/PDF and persist both in MinIO under the invoice prefix."""
+    """Generate XML/PDF and persist both in MinIO under the invoice prefix.
+
+    This is the approval-time path: an existing active invoice is reused, while
+    a cancelled/fully-credited invoice is replaced by a new gapless number.
+    """
 
     invoice = build_invoice(offer, settings, request)
     stored_invoice = None
+    reissue = False
     if invoice_repository is not None:
         try:
             stored_invoice = await invoice_repository.get_by_offer(offer.id)
@@ -171,36 +220,72 @@ async def generate_invoice_artifacts(
                     invoice,
                     offer_id=offer.id,
                     actor=actor,
+                    allow_reissue=True,
                 )
+            elif stored_invoice.status in {InvoiceStatus.CANCELLED, InvoiceStatus.CREDITED}:
+                stored_invoice = await invoice_repository.create(
+                    invoice,
+                    offer_id=offer.id,
+                    actor=actor,
+                    allow_reissue=True,
+                )
+                reissue = True
             invoice = stored_invoice.invoice
         except InvoiceRepositoryError as exc:
             raise InvoiceWiringError(f"invoice persistence failed: {exc}") from exc
 
-    try:
-        xrechnung = XRechnungGenerator().build(invoice)
-        zugferd = ZUGFeRDGenerator().build(invoice)
-    except Exception as exc:
-        raise InvoiceWiringError(f"invoice generation failed: {exc}") from exc
-
-    xml_key = object_name_for_invoice(offer.offer_number, "xml")
-    pdf_key = object_name_for_invoice(offer.offer_number, "pdf")
-    await storage.put_bytes(xml_key, xrechnung, "application/xml")
-    await storage.put_bytes(pdf_key, zugferd, "application/pdf")
-    artifacts = {
-        "xrechnung": {
-            "object_name": xml_key,
-            "download_url": f"/api/v1/approvals/{offer.offer_number}/documents/xrechnung",
-            "media_type": "application/xml",
-        },
-        "zugferd": {
-            "object_name": pdf_key,
-            "download_url": f"/api/v1/approvals/{offer.offer_number}/documents/zugferd",
-            "media_type": "application/pdf",
-        },
-    }
+    artifacts = await _generate_and_store(
+        invoice,
+        offer.offer_number,
+        storage,
+        reissue=reissue,
+    )
     if invoice_repository is not None and stored_invoice is not None:
         try:
             await invoice_repository.attach_artifacts(stored_invoice.id, artifacts)
         except InvoiceRepositoryError as exc:
             raise InvoiceWiringError(f"invoice artifact persistence failed: {exc}") from exc
     return artifacts
+
+
+async def create_invoice_from_offer(
+    offer: CustomerOffer,
+    settings: Settings,
+    request: InvoiceRequestPayload,
+    storage: MinioObjectStorage,
+    *,
+    invoice_repository: InvoiceRepository,
+    actor: str | None = None,
+) -> tuple[StoredInvoice, dict[str, Any]]:
+    """Issue a fresh invoice for an already approved/sent/accepted offer."""
+
+    existing = await invoice_repository.get_by_offer(offer.id)
+    if existing is not None and existing.status not in {
+        InvoiceStatus.CANCELLED,
+        InvoiceStatus.CREDITED,
+    }:
+        raise InvoiceWiringError(
+            f"offer {offer.offer_number} already has active invoice {existing.invoice.invoice_number}"
+        )
+    invoice = build_invoice(offer, settings, request)
+    try:
+        stored = await invoice_repository.create(
+            invoice,
+            offer_id=offer.id,
+            actor=actor,
+            allow_reissue=True,
+        )
+    except InvoiceRepositoryError as exc:
+        raise InvoiceWiringError(f"invoice persistence failed: {exc}") from exc
+
+    artifacts = await _generate_and_store(
+        stored.invoice,
+        offer.offer_number,
+        storage,
+        reissue=existing is not None,
+    )
+    try:
+        stored = await invoice_repository.attach_artifacts(stored.id, artifacts)
+    except InvoiceRepositoryError as exc:
+        raise InvoiceWiringError(f"invoice artifact persistence failed: {exc}") from exc
+    return stored, artifacts

@@ -5,21 +5,31 @@ from __future__ import annotations
 from datetime import date
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from src.api.deps import (
+    get_app_settings,
     get_audit_service,
+    get_email_account_service,
     get_procurement_repository,
+    get_smtp_notifier,
     get_supplier_quote_repository,
+    get_supplier_repository,
     require_roles,
 )
 from src.api.schemas import (
     PurchaseOrderCreatePayload,
+    PurchaseOrderSendPayload,
     PurchaseOrderStatusPayload,
     SupplierInvoicePayload,
+    SupplierInvoiceResolutionPayload,
 )
 from src.api.security import Principal, Role
+from src.config import Settings
+from src.generators.po_pdf import build_purchase_order_pdf
+from src.integrations.smtp_notifier import SmtpError, SmtpNotifier
 from src.models.enums import AuditEventType, PurchaseOrderStatus, SupplierInvoiceStatus
+from src.repositories.master_data_repository import SupplierRepository
 from src.repositories.procurement_repository import (
     ProcurementConflict,
     ProcurementNotFound,
@@ -29,7 +39,13 @@ from src.repositories.procurement_repository import (
     SupplierInvoiceLineInput,
 )
 from src.repositories.supplier_quote_repository import SupplierQuoteRepository
-from src.services.audit_service import AuditService
+from src.services.audit_service import AuditService, AuditServiceError
+from src.services.email_accounts import (
+    EmailAccountService,
+    EmailAccountServiceError,
+    EmailNotFoundError,
+    OutboundAttachment,
+)
 from src.services.procurement_service import PurchaseOrderTransitionError
 
 router = APIRouter(prefix="/procurement", tags=["procurement"])
@@ -178,6 +194,188 @@ async def transition_purchase_order(
     return {"purchase_order": purchase_order.as_dict()}
 
 
+@router.get("/purchase-orders/{purchase_order_id}/pdf")
+async def download_purchase_order_pdf(
+    purchase_order_id: UUID,
+    settings: Settings = Depends(get_app_settings),
+    repository: ProcurementRepository = Depends(get_procurement_repository),
+    suppliers: SupplierRepository = Depends(get_supplier_repository),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(*READ_ROLES)),
+) -> Response:
+    """Generate and download the branded Bestellung PDF."""
+
+    purchase_order = await repository.get_purchase_order(purchase_order_id)
+    if purchase_order is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="purchase order not found")
+    supplier = await suppliers.get_supplier(purchase_order.supplier_id)
+    content = build_purchase_order_pdf(purchase_order, supplier, settings)
+    filename = f"Bestellung-{purchase_order.po_number}.pdf"
+    try:
+        await audit.append(
+            event_type=AuditEventType.PO_PDF_GENERATED,
+            actor=principal.sub,
+            entity_type="purchase_order",
+            entity_id=str(purchase_order.id),
+            payload={"po_number": purchase_order.po_number, "filename": filename},
+        )
+    except AuditServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"purchase order PDF generated but audit logging failed: {exc}",
+        ) from exc
+    return Response(
+        content=content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post("/purchase-orders/{purchase_order_id}/send")
+async def send_purchase_order(
+    purchase_order_id: UUID,
+    payload: PurchaseOrderSendPayload | None = None,
+    settings: Settings = Depends(get_app_settings),
+    repository: ProcurementRepository = Depends(get_procurement_repository),
+    suppliers: SupplierRepository = Depends(get_supplier_repository),
+    email_service: EmailAccountService = Depends(get_email_account_service),
+    smtp: SmtpNotifier = Depends(get_smtp_notifier),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(*WRITE_ROLES)),
+) -> dict[str, object]:
+    """Send a DRAFT purchase order to the supplier, or record an external send."""
+
+    body = payload or PurchaseOrderSendPayload()
+    purchase_order = await repository.get_purchase_order(purchase_order_id)
+    if purchase_order is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="purchase order not found")
+    if purchase_order.status != PurchaseOrderStatus.DRAFT.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="only a DRAFT purchase order can be sent",
+        )
+
+    supplier = await suppliers.get_supplier(purchase_order.supplier_id)
+    recipient = (
+        str(body.to_email)
+        if body.to_email
+        else (
+            purchase_order.supplier_contact_email
+            or (supplier.email if supplier is not None else None)
+            or (supplier.primary_contact.email if supplier and supplier.primary_contact else None)
+        )
+    )
+    if body.transport == "email" and not recipient:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="the supplier has no e-mail address",
+        )
+
+    channel: str | None = None
+    if body.transport == "email":
+        pdf = build_purchase_order_pdf(purchase_order, supplier, settings)
+        subject = body.subject or (
+            f"Bestellung {purchase_order.po_number} / Purchase Order {purchase_order.po_number}"
+        )
+        if recipient is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="the supplier has no e-mail address",
+            )
+        if body.channel in {"auto", "zoho"} and email_service.configured:
+            try:
+                account = await email_service.default_account()
+                await email_service.send_message(
+                    account.id,
+                    to_emails=(recipient,),
+                    cc_emails=tuple(str(item) for item in body.cc_emails),
+                    subject=subject,
+                    body_text=(body.message or "").strip()
+                    or f"Anbei erhalten Sie unsere Bestellung {purchase_order.po_number}.\n"
+                    "Please find our purchase order attached.",
+                    actor=principal.sub,
+                    tender_id=purchase_order.tender_id,
+                    attachments=(
+                        OutboundAttachment(
+                            filename=f"Bestellung-{purchase_order.po_number}.pdf",
+                            content_type="application/pdf",
+                            data=pdf,
+                        ),
+                    ),
+                )
+                channel = "zoho"
+            except (EmailNotFoundError, EmailAccountServiceError) as exc:
+                if body.channel == "zoho":
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail=f"Zoho Mail is unavailable: {exc}",
+                    ) from exc
+
+        if channel is None:
+            if not smtp.configured:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="no connected Zoho Mail account and SMTP is not configured",
+                )
+            try:
+                sent = await smtp.send_purchase_order(
+                    recipient,
+                    po_number=purchase_order.po_number,
+                    supplier_name=purchase_order.supplier_name,
+                    pdf=pdf,
+                    subject=subject,
+                    message_text=body.message,
+                    cc_emails=tuple(str(item) for item in body.cc_emails),
+                )
+            except SmtpError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=f"SMTP delivery failed: {exc}",
+                ) from exc
+            if not sent:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="the purchase order e-mail could not be delivered",
+                )
+            channel = "smtp"
+    else:
+        channel = "external"
+
+    try:
+        purchase_order = await repository.transition_purchase_order(
+            purchase_order_id,
+            PurchaseOrderStatus.SENT,
+        )
+    except PurchaseOrderTransitionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ProcurementNotFound as exc:
+        raise _procurement_error(exc) from exc
+
+    await audit.append(
+        event_type=AuditEventType.PO_SENT,
+        actor=principal.sub,
+        entity_type="purchase_order",
+        entity_id=str(purchase_order.id),
+        payload={
+            "po_number": purchase_order.po_number,
+            "transport": body.transport,
+            "channel": channel,
+            "recipient": recipient,
+            "supplier_name": purchase_order.supplier_name,
+        },
+    )
+    return {
+        "purchase_order": purchase_order.as_dict(),
+        "transport": body.transport,
+        "channel": channel,
+        "recipient": recipient,
+    }
+
+
 @router.get("/supplier-invoices")
 async def list_supplier_invoices(
     status_filter: SupplierInvoiceStatus | None = Query(default=None, alias="status"),
@@ -291,6 +489,85 @@ async def rematch_supplier_invoice(
             "status": invoice.status,
             "exception_codes": list(invoice.exception_codes),
             "variance_net": str(invoice.variance_net),
+        },
+    )
+    return {"supplier_invoice": invoice.as_dict()}
+
+
+@router.post("/supplier-invoices/{invoice_id}/approve")
+async def approve_supplier_invoice(
+    invoice_id: UUID,
+    payload: SupplierInvoiceResolutionPayload,
+    repository: ProcurementRepository = Depends(get_procurement_repository),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(*WRITE_ROLES)),
+) -> dict[str, object]:
+    """Accept a supplier invoice variance and keep it in actual cost."""
+
+    return await _resolve_supplier_invoice(
+        invoice_id,
+        SupplierInvoiceStatus.APPROVED,
+        payload.note,
+        repository=repository,
+        audit=audit,
+        principal=principal,
+    )
+
+
+@router.post("/supplier-invoices/{invoice_id}/reject")
+async def reject_supplier_invoice(
+    invoice_id: UUID,
+    payload: SupplierInvoiceResolutionPayload,
+    repository: ProcurementRepository = Depends(get_procurement_repository),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(*WRITE_ROLES)),
+) -> dict[str, object]:
+    """Reject a supplier invoice variance and exclude it from actual margin."""
+
+    return await _resolve_supplier_invoice(
+        invoice_id,
+        SupplierInvoiceStatus.REJECTED,
+        payload.note,
+        repository=repository,
+        audit=audit,
+        principal=principal,
+    )
+
+
+async def _resolve_supplier_invoice(
+    invoice_id: UUID,
+    target: SupplierInvoiceStatus,
+    note: str,
+    *,
+    repository: ProcurementRepository,
+    audit: AuditService,
+    principal: Principal,
+) -> dict[str, object]:
+    try:
+        invoice = await repository.resolve_supplier_invoice(
+            invoice_id,
+            target,
+            note=note,
+            actor=principal.sub,
+        )
+    except (ProcurementNotFound, ProcurementConflict, ProcurementValidationError) as exc:
+        raise _procurement_error(exc) from exc
+    await audit.append(
+        event_type=(
+            AuditEventType.SUPPLIER_INVOICE_APPROVED
+            if target is SupplierInvoiceStatus.APPROVED
+            else AuditEventType.SUPPLIER_INVOICE_REJECTED
+        ),
+        actor=principal.sub,
+        entity_type="supplier_invoice",
+        entity_id=str(invoice.id),
+        payload={
+            "invoice_number": invoice.invoice_number,
+            "purchase_order_id": str(invoice.purchase_order_id),
+            "po_number": invoice.po_number,
+            "variance_net": str(invoice.variance_net),
+            "exception_codes": list(invoice.exception_codes),
+            "note": note,
         },
     )
     return {"supplier_invoice": invoice.as_dict()}

@@ -253,6 +253,14 @@ function InvoiceDetailBody({ invoiceId }: { invoiceId: string }) {
         <SummaryItem label="Latest credit note">
           {invoice.credit_note_number ?? 'None'}
         </SummaryItem>
+        <SummaryItem label="Dunning level">
+          {invoice.dunning_level > 0 ? `Level ${invoice.dunning_level}` : 'No reminders sent'}
+        </SummaryItem>
+        <SummaryItem label="Last reminder">
+          {invoice.dunning_last_sent_at !== null
+            ? formatDateTime(invoice.dunning_last_sent_at)
+            : '—'}
+        </SummaryItem>
       </dl>
 
       <section aria-labelledby="invoice-totals-heading" className="space-y-2">

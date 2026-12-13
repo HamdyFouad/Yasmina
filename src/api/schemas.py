@@ -721,6 +721,23 @@ class PurchaseOrderStatusPayload(BaseModel):
     status: PurchaseOrderStatus
 
 
+class PurchaseOrderSendPayload(BaseModel):
+    """Dispatch a DRAFT purchase order as a branded PDF or record an external send."""
+
+    transport: Literal["email", "external"] = "email"
+    channel: Literal["auto", "zoho", "smtp"] = "auto"
+    to_email: EmailStr | None = None
+    cc_emails: list[EmailStr] = Field(default_factory=list, max_length=20)
+    subject: str | None = Field(default=None, max_length=256)
+    message: str | None = Field(default=None, max_length=8000)
+
+
+class SupplierInvoiceResolutionPayload(BaseModel):
+    """Approve or reject a supplier-invoice variance with a resolution note."""
+
+    note: str = Field(min_length=3, max_length=2000)
+
+
 class SupplierInvoiceLinePayload(BaseModel):
     purchase_order_line_id: UUID
     quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
@@ -769,6 +786,18 @@ class InvoiceRequestPayload(BaseModel):
     delivery_date: date | None = None
     iban: str | None = Field(default=None, max_length=34)
     payment_terms: str | None = Field(default=None, max_length=512)
+
+
+class InvoiceCreatePayload(InvoiceRequestPayload):
+    """Issue an e-invoice from an already approved/sent/accepted offer."""
+
+    offer_id: UUID
+
+
+class InvoiceDunningRunPayload(BaseModel):
+    """Manual dunning check; dry-run evaluates candidates without sending."""
+
+    dry_run: bool = False
 
 
 class InvoicePaymentPayload(BaseModel):

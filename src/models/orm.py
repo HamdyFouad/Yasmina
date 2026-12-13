@@ -1087,6 +1087,9 @@ class CustomerOffer(Base, TimestampMixin):
     approval_payload_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_by: Mapped[str | None] = mapped_column(String(256), nullable=True)
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    self_approved: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
 
     owner: Mapped[str | None] = mapped_column(String(128), nullable=True)
     erpnext_quotation_name: Mapped[str | None] = mapped_column(String(140), nullable=True, unique=True)

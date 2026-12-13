@@ -8,7 +8,9 @@ import {
   Download,
   Eye,
   FileDown,
+  FilePlus2,
   Loader2,
+  Play,
   ReceiptText,
   RefreshCw,
 } from 'lucide-react'
@@ -17,6 +19,7 @@ import { toast } from 'sonner'
 import { EmptyState } from '@/components/empty-state'
 import { PageHeader } from '@/components/page-header'
 import { StatusBadge } from '@/components/status-badge'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import {
@@ -38,6 +41,7 @@ import {
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useAuth } from '@/features/auth/auth-context'
+import { GenerateInvoiceDialog } from '@/features/invoices/generate-invoice-dialog'
 import { InvoiceDetailSheet } from '@/features/invoices/invoice-detail-sheet'
 import { InvoiceSellerWarning } from '@/features/invoices/invoice-seller-warning'
 import { apiErrorMessage } from '@/lib/api-error'
@@ -46,6 +50,7 @@ import {
   downloadInvoiceDocument,
   fetchInvoices,
   recordInvoicePayment,
+  runInvoiceDunning,
 } from '@/lib/invoices-api'
 import { formatCurrency, formatDate } from '@/lib/utils'
 import type { Invoice, InvoiceDocumentFormat, InvoiceStatus } from '@/types/domain'
@@ -175,6 +180,83 @@ function PaymentDialog({
   )
 }
 
+function DunningDialog({ onClose }: { onClose: () => void }) {
+  const queryClient = useQueryClient()
+  const [dryRun, setDryRun] = React.useState(true)
+  const run = useMutation({
+    mutationFn: () => runInvoiceDunning({ dry_run: dryRun }),
+    onSuccess: async (result) => {
+      toast.success(
+        dryRun ? 'Dunning check complete (dry run)' : 'Dunning check complete',
+        {
+          description: `${result.candidates} candidate(s), ${result.sent_count} reminder(s)${
+            dryRun ? ' previewed' : ' sent'
+          }${result.skipped > 0 ? `, ${result.skipped} skipped` : ''}.`,
+        },
+      )
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['invoices'] }),
+        queryClient.invalidateQueries({ queryKey: ['ops'] }),
+      ])
+      onClose()
+    },
+  })
+
+  return (
+    <Dialog open onOpenChange={(open) => (!open ? onClose() : undefined)}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Run dunning check</DialogTitle>
+          <DialogDescription>
+            Evaluates overdue invoices and sends the next reminder level. Level 1 goes out after{' '}
+            <span className="font-medium">the configured first reminder window</span>, level 2 after
+            the second.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          className="space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault()
+            run.mutate()
+          }}
+        >
+          <div className="flex items-start gap-2">
+            <input
+              id="dunning-dry-run"
+              name="dry_run"
+              type="checkbox"
+              className="mt-0.5 h-4 w-4 rounded border-border"
+              checked={dryRun}
+              onChange={(event) => setDryRun(event.target.checked)}
+              disabled={run.isPending}
+            />
+            <div className="space-y-1">
+              <Label htmlFor="dunning-dry-run">Dry run (preview only)</Label>
+              <p className="text-xs text-muted-foreground">
+                Uncheck to deliver the reminders through SMTP.
+              </p>
+            </div>
+          </div>
+          {run.isError ? (
+            <p role="alert" className="text-sm text-destructive">
+              {apiErrorMessage(run.error)}
+            </p>
+          ) : null}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose} disabled={run.isPending}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={run.isPending}>
+              {run.isPending ? <Loader2 className="animate-spin" /> : <Play />}
+              Run check
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 export function InvoicesPage() {
   const { hasRole } = useAuth()
   const captionId = React.useId()
@@ -182,12 +264,15 @@ export function InvoicesPage() {
   const [page, setPage] = React.useState(0)
   const [downloading, setDownloading] = React.useState<string | null>(null)
   const [payingInvoice, setPayingInvoice] = React.useState<Invoice | null>(null)
+  const [creatingInvoice, setCreatingInvoice] = React.useState(false)
+  const [dunningOpen, setDunningOpen] = React.useState(false)
   const [detailInvoice, setDetailInvoice] = React.useState<{
     id: string
     number: string
   } | null>(null)
 
   const canMarkPaid = hasRole('admin')
+  const canCreateInvoice = hasRole('sales', 'admin')
   const offset = page * PAGE_SIZE
   const invoices = useQuery({
     queryKey: ['invoices', { status, offset }],
@@ -236,16 +321,35 @@ export function InvoicesPage() {
         title="Invoices & billing"
         description="Paginated invoices with GoBD status, totals and compliant document downloads."
         actions={
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={invoices.isFetching}
-            onClick={() => void invoices.refetch()}
-          >
-            {invoices.isFetching ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-            Refresh
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            {canCreateInvoice ? (
+              <Button type="button" size="sm" onClick={() => setCreatingInvoice(true)}>
+                <FilePlus2 />
+                Create Invoice from Offer
+              </Button>
+            ) : null}
+            {canMarkPaid ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setDunningOpen(true)}
+              >
+                <Play />
+                Run Dunning Check
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={invoices.isFetching}
+              onClick={() => void invoices.refetch()}
+            >
+              {invoices.isFetching ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+              Refresh
+            </Button>
+          </div>
         }
       />
 
@@ -342,6 +446,12 @@ export function InvoicesPage() {
                   </th>
                   <th
                     scope="col"
+                    className="h-10 px-3 text-left align-middle text-xs font-medium uppercase tracking-wide text-muted-foreground"
+                  >
+                    Dunning
+                  </th>
+                  <th
+                    scope="col"
                     className="h-10 px-3 text-right align-middle text-xs font-medium uppercase tracking-wide text-muted-foreground"
                   >
                     Net
@@ -410,6 +520,20 @@ export function InvoicesPage() {
                       </td>
                       <td data-label="Status" className="px-3 py-3 align-top">
                         <StatusBadge status={invoice.status} />
+                      </td>
+                      <td data-label="Dunning" className="px-3 py-3 align-top">
+                        {invoice.dunning_level > 0 ? (
+                          <div className="space-y-1">
+                            <Badge variant="warning">Level {invoice.dunning_level}</Badge>
+                            {invoice.dunning_last_sent_at !== null ? (
+                              <p className="text-xs text-muted-foreground">
+                                {formatDate(invoice.dunning_last_sent_at)}
+                              </p>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
                       </td>
                       <td
                         data-label="Net"
@@ -558,6 +682,15 @@ export function InvoicesPage() {
           onClose={() => setPayingInvoice(null)}
         />
       ) : null}
+
+      {creatingInvoice ? (
+        <GenerateInvoiceDialog
+          onClose={() => setCreatingInvoice(false)}
+          onCreated={() => setCreatingInvoice(false)}
+        />
+      ) : null}
+
+      {dunningOpen ? <DunningDialog onClose={() => setDunningOpen(false)} /> : null}
 
       <InvoiceDetailSheet
         invoiceId={detailInvoice?.id ?? null}

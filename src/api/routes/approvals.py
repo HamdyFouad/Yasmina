@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from src.api.deps import (
     get_app_settings,
+    get_audit_service,
     get_erpnext_client,
     get_invoice_repository,
     get_object_storage,
@@ -29,6 +30,7 @@ from src.integrations.minio_client import (
     ObjectStorageError,
     object_name_for_invoice,
 )
+from src.models.enums import AuditEventType
 from src.models.schemas import CustomerOffer
 from src.repositories.invoice_repository import InvoiceRepository
 from src.repositories.offer_repository import (
@@ -44,6 +46,7 @@ from src.services.approval_service import (
     ApprovalService,
     approval_payload,
 )
+from src.services.audit_service import AuditService, AuditServiceError
 
 __all__ = ["router"]
 
@@ -81,14 +84,21 @@ def _assert_four_eyes(
     offered_approver: str | None,
     *,
     owner: str | None,
-) -> None:
-    """Prevent the creator/owner (or a sales owner) from approving the offer."""
+    allow_self_approval: bool = False,
+) -> bool:
+    """Reject owner self-approval unless the solo-operator mode is enabled.
+
+    Returns ``True`` when the authenticated principal is the offer owner and the
+    explicit ``allow_self_approval`` opt-in permitted the signature.
+    """
 
     if not owner:
-        return
+        return False
     owner_key = owner.strip().casefold()
     principal_key = principal.sub.strip().casefold()
     if principal_key == owner_key:
+        if allow_self_approval:
+            return True
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="four-eyes principle: the offer owner cannot approve their own offer",
@@ -99,6 +109,7 @@ def _assert_four_eyes(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="four-eyes principle: the approver must differ from the offer owner",
         )
+    return False
 
 
 def _sign(
@@ -179,6 +190,20 @@ async def verify_approval(
     }
 
 
+@router.get("/policy")
+async def approval_policy(
+    settings: Settings = Depends(get_app_settings),
+    _: Principal = Depends(require_roles(Role.APPROVER, Role.ADMIN)),
+) -> dict[str, Any]:
+    """Expose the active four-eyes/solo-operator policy to the approval console."""
+
+    return {
+        "allow_self_approval": settings.allow_self_approval,
+        "approval_signature_required": settings.approval_signature_required,
+        "signing_configured": _service(settings).can_sign,
+    }
+
+
 @router.post("/approve")
 async def approve_offer_endpoint(
     payload: ApprovalPayload,
@@ -189,6 +214,7 @@ async def approve_offer_endpoint(
     invoices: InvoiceRepository = Depends(get_invoice_repository),
     tenders: TenderRepository = Depends(get_tender_repository),
     sync_jobs: QuotationSyncJobRepository = Depends(get_quotation_sync_repository),
+    audit: AuditService = Depends(get_audit_service),
     principal: Principal = Depends(require_roles(Role.APPROVER, Role.ADMIN)),
 ) -> dict[str, Any]:
     """Sign, persist and complete an approval idempotently by offer number.
@@ -217,7 +243,16 @@ async def approve_offer_endpoint(
         or offer.owner
         or tender_owner
     )
-    _assert_four_eyes(principal, offer.approved_by, owner=effective_owner)
+    if effective_owner is not None:
+        offer = offer.model_copy(update={"owner": effective_owner})
+    self_approved = _assert_four_eyes(
+        principal,
+        offer.approved_by,
+        owner=effective_owner,
+        allow_self_approval=settings.allow_self_approval,
+    )
+    if self_approved:
+        offer = offer.model_copy(update={"self_approved": True})
 
     if existing is not None:
         current = existing.offer
@@ -227,7 +262,16 @@ async def approve_offer_endpoint(
                 detail="offer_number is already persisted with a different offer id",
             )
         if current.ed25519_approval_signature:
-            approved = _replayed_approval(service, current=current, candidate=offer)
+            approved = _replayed_approval(
+                service,
+                current=current,
+                candidate=offer.model_copy(
+                    update={
+                        "owner": current.owner,
+                        "self_approved": current.self_approved,
+                    }
+                ),
+            )
         else:
             approved = _sign(service, offer, principal, payload.approved_at).model_copy(
                 update={
@@ -305,6 +349,27 @@ async def approve_offer_endpoint(
             "status": "skipped",
             "reason": "ERPNext API credentials are not configured",
         }
+
+    try:
+        await audit.append(
+            event_type=AuditEventType.OFFER_APPROVED,
+            actor=principal.sub,
+            entity_type="customer_offer",
+            entity_id=str(persisted.id),
+            payload={
+                "offer_number": persisted.offer_number,
+                "approver": persisted.approved_by,
+                "owner": persisted.owner,
+                "self_approved": self_approved,
+                "invoice_artifacts": sorted(artifacts) if artifacts else [],
+                "erpnext_status": erpnext_result["status"],
+            },
+        )
+    except AuditServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"offer approved and persisted, but audit logging failed: {exc}",
+        ) from exc
 
     return {
         "offer": persisted.model_dump(mode="json"),

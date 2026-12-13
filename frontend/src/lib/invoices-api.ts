@@ -2,13 +2,19 @@ import { api } from '@/lib/api-client'
 import { filenameFromDisposition, saveBlob } from '@/lib/download'
 import type {
   CreditNote,
+  EligibleInvoiceOffer,
+  EligibleInvoiceOffersResponse,
   InvoiceCancelRequest,
   InvoiceCancelResponse,
+  InvoiceCreateRequest,
+  InvoiceCreateResponse,
   InvoiceCreditNotesResponse,
   InvoiceCreditRequest,
   InvoiceCreditResponse,
   InvoiceDetailResponse,
   InvoiceDocumentFormat,
+  InvoiceDunningRunRequest,
+  InvoiceDunningRunResponse,
   InvoiceEmailRequest,
   InvoiceEmailResponse,
   InvoiceListResponse,
@@ -17,6 +23,29 @@ import type {
   InvoiceSellerProfile,
   InvoiceStatus,
 } from '@/types/domain'
+
+export async function createInvoiceFromOffer(
+  payload: InvoiceCreateRequest,
+): Promise<InvoiceCreateResponse> {
+  const response = await api.post<InvoiceCreateResponse>('/invoices', payload)
+  return response.data
+}
+
+export async function fetchEligibleInvoiceOffers(): Promise<EligibleInvoiceOffer[]> {
+  const response = await api.get<EligibleInvoiceOffersResponse>('/invoices/eligible-offers')
+  return response.data.offers
+}
+
+export async function runInvoiceDunning(
+  payload: InvoiceDunningRunRequest,
+): Promise<InvoiceDunningRunResponse> {
+  const response = await api.post<InvoiceDunningRunResponse>('/invoices/dunning/run', payload)
+  return response.data
+}
+
+export function invoiceCandidateLabel(offer: EligibleInvoiceOffer): string {
+  return `${offer.offer_number} · ${offer.customer_name} · ${offer.status}`
+}
 
 export async function fetchInvoices(params: {
   limit?: number

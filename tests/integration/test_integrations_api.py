@@ -41,6 +41,7 @@ from src.integrations.n8n_client import (
 from src.integrations.smtp_notifier import SmtpError
 from src.main import create_app
 from src.models.enums import (
+    AuditEventType,
     CustomerOfferStatus,
     ProcurementProcedure,
     TenderSourceFormat,
@@ -676,4 +677,5 @@ def test_approval_creates_erpnext_quotation(api: Any) -> None:
     assert response.json()["offer"]["erpnext_quotation_name"] is None
     assert len(api.erpnext.offers) == 0
     assert len(api.sync_jobs.jobs) == 1
-    assert api.audit.entries == []
+    assert [entry["event_type"] for entry in api.audit.entries] == [AuditEventType.OFFER_APPROVED]
+    assert api.audit.entries[0]["payload"]["erpnext_status"] == "queued"

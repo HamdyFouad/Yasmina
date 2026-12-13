@@ -189,6 +189,48 @@ class SmtpNotifier:
             )
         return await self._send(message, context="offer")
 
+    async def send_purchase_order(
+        self,
+        recipient: str,
+        *,
+        po_number: str,
+        supplier_name: str,
+        pdf: bytes,
+        subject: str | None = None,
+        message_text: str | None = None,
+        cc_emails: tuple[str, ...] = (),
+    ) -> bool:
+        """Send the branded Bestellung PDF to a supplier."""
+
+        if not self.configured:
+            raise SmtpError("SMTP is not configured")
+        if not recipient.strip():
+            raise SmtpError("recipient e-mail address is missing")
+
+        message = EmailMessage()
+        message["From"] = formataddr((self.settings.smtp_from_name, self.sender_email))
+        message["To"] = recipient.strip()
+        if cc_emails:
+            message["Cc"] = ", ".join(item for item in cc_emails if item.strip())
+        message["Subject"] = subject or f"Bestellung {po_number} / Purchase Order {po_number}"
+        body = (
+            "Sehr geehrte Damen und Herren,\n\n"
+            f"anbei erhalten Sie unsere Bestellung {po_number} für {supplier_name}.\n"
+            f"Please find our purchase order {po_number} attached.\n\n"
+        )
+        if message_text:
+            body += f"{message_text.strip()}\n\n"
+        body += "Mit freundlichen Grüßen / Kind regards\n"
+        body += f"{self.settings.company_name or 'OneEuro'}\n"
+        message.set_content(body)
+        message.add_attachment(
+            pdf,
+            maintype="application",
+            subtype="pdf",
+            filename=f"Bestellung-{po_number}.pdf",
+        )
+        return await self._send(message, context="purchase-order")
+
     async def send_rfq(
         self,
         recipient: str,

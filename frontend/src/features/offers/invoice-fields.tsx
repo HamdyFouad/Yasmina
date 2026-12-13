@@ -52,13 +52,17 @@ function isoDateAfterDays(days: number): string {
 }
 
 export function createInvoiceForm(offer: CustomerOffer): InvoiceFormValues {
+  return emptyInvoiceForm(offer.customer_contact_email ?? null)
+}
+
+export function emptyInvoiceForm(email: string | null = null): InvoiceFormValues {
   return {
     street: '',
     city: '',
     postalCode: '',
     countryCode: 'DE',
     vatId: '',
-    email: offer.customer_contact_email ?? '',
+    email: email ?? '',
     buyerReference: '',
     dueDate: isoDateAfterDays(14),
     iban: '',
@@ -194,6 +198,7 @@ export function InvoiceFields({
   customers,
   selectedCustomerId,
   onSelectCustomer,
+  collapsible = true,
 }: {
   enabled: boolean
   onToggle: (enabled: boolean) => void
@@ -206,6 +211,7 @@ export function InvoiceFields({
   customers: Customer[]
   selectedCustomerId: string
   onSelectCustomer: (customerId: string) => void
+  collapsible?: boolean
 }) {
   const fieldError = (field: InvoiceField): string | undefined =>
     attempted || touched.has(field) ? errors[field] : undefined
@@ -221,28 +227,39 @@ export function InvoiceFields({
 
   return (
     <div className="rounded-md border border-border">
-      <button
-        type="button"
-        aria-expanded={enabled}
-        aria-controls="approval-invoice-section"
-        className="flex w-full items-center justify-between gap-2 rounded-md p-3 text-left text-sm font-medium hover:bg-accent/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-        onClick={() => onToggle(!enabled)}
-      >
-        <span>Generate e-invoice</span>
-        <span aria-hidden="true" className="text-xs font-normal text-muted-foreground">
-          {enabled ? 'Hide' : 'Optional'}
-        </span>
-      </button>
+      {collapsible ? (
+        <button
+          type="button"
+          aria-expanded={enabled}
+          aria-controls="approval-invoice-section"
+          className="flex w-full items-center justify-between gap-2 rounded-md p-3 text-left text-sm font-medium hover:bg-accent/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          onClick={() => onToggle(!enabled)}
+        >
+          <span>Generate e-invoice</span>
+          <span aria-hidden="true" className="text-xs font-normal text-muted-foreground">
+            {enabled ? 'Hide' : 'Optional'}
+          </span>
+        </button>
+      ) : (
+        <div className="rounded-t-md border-b border-border bg-muted/30 p-3">
+          <p className="text-sm font-medium">Invoice details</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Creates a ZUGFeRD PDF/A-3 and a KoSIT-validated XRechnung XML for this offer.
+          </p>
+        </div>
+      )}
 
       <div
         id="approval-invoice-section"
         hidden={!enabled}
         className="space-y-4 border-t border-border p-3"
       >
-        <p className="text-xs text-muted-foreground">
-          Adds a ZUGFeRD PDF/A-3 and an XRechnung XML to the approval. Leave collapsed to approve
-          without invoicing.
-        </p>
+        {collapsible ? (
+          <p className="text-xs text-muted-foreground">
+            Adds a ZUGFeRD PDF/A-3 and an XRechnung XML to the approval. Leave collapsed to approve
+            without invoicing.
+          </p>
+        ) : null}
 
         <div className="space-y-1">
           <Label htmlFor="invoice-customer">Saved customer</Label>
@@ -272,7 +289,7 @@ export function InvoiceFields({
             role="alert"
             className="rounded-md border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive"
           >
-            Fix the highlighted invoice fields before approving the offer.
+            Fix the highlighted invoice fields before continuing.
           </p>
         ) : null}
 

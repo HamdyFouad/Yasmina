@@ -1,6 +1,7 @@
 import { api } from '@/lib/api-client'
 import { filenameFromDisposition, saveBlob } from '@/lib/download'
 import type {
+  ApprovalPolicy,
   ApproveOfferPayload,
   ApproveOfferResponse,
   CustomerOffer,
@@ -43,6 +44,11 @@ export async function fetchOffer(offerId: string): Promise<OfferDetailResponse> 
 
 export async function approveOffer(payload: ApproveOfferPayload): Promise<ApproveOfferResponse> {
   const response = await api.post<ApproveOfferResponse>('/approvals/approve', payload)
+  return response.data
+}
+
+export async function fetchApprovalPolicy(): Promise<ApprovalPolicy> {
+  const response = await api.get<ApprovalPolicy>('/approvals/policy')
   return response.data
 }
 

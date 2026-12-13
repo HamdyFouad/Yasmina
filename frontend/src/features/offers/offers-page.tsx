@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Clock,
   Download,
+  FilePlus2,
   FileText,
   Loader2,
   Mail,
@@ -55,6 +56,10 @@ import {
   OfferDecisionDialog,
   SendOfferDialog,
 } from '@/features/offers/offer-lifecycle-dialog'
+import {
+  GenerateInvoiceDialog,
+  invoiceChoiceFromOffer,
+} from '@/features/invoices/generate-invoice-dialog'
 import { useAuth } from '@/features/auth/auth-context'
 import { apiErrorMessage } from '@/lib/api-error'
 import { unitLabel } from '@/lib/labels'
@@ -416,9 +421,11 @@ export function OffersPage() {
     offer: CustomerOffer
     status: OfferStatusRequest['status']
   } | null>(null)
+  const [invoicing, setInvoicing] = React.useState<CustomerOffer | null>(null)
 
   const canApprove = hasRole('approver', 'admin')
   const canViewAll = hasRole('approver', 'admin', 'viewer')
+  const canWrite = hasRole('sales', 'admin')
   const selectedOfferId = searchParams.get('offer')
   const offset = page * PAGE_SIZE
 
@@ -789,6 +796,21 @@ export function OffersPage() {
                               </Button>
                             </>
                           ) : null}
+                          {canWrite &&
+                          (offer.status === 'APPROVED' ||
+                            offer.status === 'SENT' ||
+                            offer.status === 'ACCEPTED') ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              aria-label={`Generate e-invoice for ${offer.offer_number}`}
+                              onClick={() => setInvoicing(offer)}
+                            >
+                              <FilePlus2 aria-hidden="true" />
+                              Generate E-Invoice
+                            </Button>
+                          ) : null}
                           {X84_EXPORT_STATUSES.has(offer.status) ? (
                             <Button
                               type="button"
@@ -881,6 +903,15 @@ export function OffersPage() {
           status={decision.status}
           onClose={() => setDecision(null)}
           onChanged={() => setDecision(null)}
+        />
+      ) : null}
+
+      {invoicing !== null ? (
+        <GenerateInvoiceDialog
+          key={invoicing.id}
+          offer={invoiceChoiceFromOffer(invoicing)}
+          onClose={() => setInvoicing(null)}
+          onCreated={() => setInvoicing(null)}
         />
       ) : null}
 

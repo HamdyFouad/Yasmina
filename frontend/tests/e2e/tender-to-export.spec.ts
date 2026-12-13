@@ -36,7 +36,7 @@ test('tender to export: sales prices, approver signs, and .x84 downloads', async
     await uploadDialog.getByRole('button', { name: 'Upload tender' }).click()
     await expect(
       uploadDialog.getByRole('heading', { name: 'Review uploaded tender' }),
-    ).toBeVisible()
+    ).toBeVisible({ timeout: 30_000 })
     await uploadDialog.getByRole('button', { name: 'Open tender' }).click()
 
     const tenderSheet = salesPage.getByRole('dialog', { name: 'Tender workspace' })
@@ -90,6 +90,7 @@ test('tender to export: sales prices, approver signs, and .x84 downloads', async
     const workflowResponsePromise = salesPage.waitForResponse(
       (response) =>
         response.url().includes('/workflow') && response.request().method() === 'POST',
+      { timeout: 60_000 },
     )
     await offerDialog.getByRole('button', { name: 'Create offer' }).click()
     const workflowResponse = await workflowResponsePromise

@@ -419,6 +419,7 @@ class CustomerOffer(YasminaSchema):
     approval_payload_hash: Sha256Hash | None = None
     approved_by: Annotated[str, Field(min_length=1, max_length=256)] | None = None
     approved_at: AwareDatetime | None = None
+    self_approved: bool = False
 
     owner: Annotated[str, Field(min_length=1, max_length=128)] | None = None
     erpnext_quotation_name: Annotated[str, Field(max_length=140)] | None = None
@@ -496,13 +497,17 @@ class CustomerOffer(YasminaSchema):
 
         Only the API role gate can prove the caller is an ``approver`` or
         ``admin``; this schema invariant prevents a forged/imported approval
-        from bypassing the four-eyes separation.
+        from bypassing the four-eyes separation. The explicit
+        ``self_approved`` marker (set only by the configured solo-operator mode)
+        is the sole exception and must be internally consistent.
         """
 
-        if (
-            self.approved_by is not None
-            and self.owner is not None
-            and self.approved_by.strip().casefold() == self.owner.strip().casefold()
-        ):
-            raise ValueError("four-eyes principle: approved_by must differ from the offer owner")
+        if self.approved_by is not None:
+            owner = (self.owner or "").strip().casefold()
+            approver = self.approved_by.strip().casefold()
+            if self.self_approved:
+                if not owner or approver != owner:
+                    raise ValueError("self_approved requires approved_by to equal the offer owner")
+            elif owner and approver == owner:
+                raise ValueError("four-eyes principle: approved_by must differ from the offer owner")
         return self

@@ -9,16 +9,24 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from src.api.deps import (
     get_app_settings,
+    get_audit_service,
     get_credit_note_repository,
+    get_email_account_service,
     get_invoice_repository,
     get_object_storage,
     get_offer_repository,
     require_roles,
 )
-from src.api.invoices import invoice_company_status
+from src.api.invoices import (
+    InvoiceWiringError,
+    create_invoice_from_offer,
+    invoice_company_status,
+)
 from src.api.schemas import (
     InvoiceCancelPayload,
+    InvoiceCreatePayload,
     InvoiceCreditPayload,
+    InvoiceDunningRunPayload,
     InvoiceEmailPayload,
     InvoicePaymentPayload,
 )
@@ -30,7 +38,7 @@ from src.integrations.minio_client import (
     object_name_for_invoice,
 )
 from src.integrations.smtp_notifier import SmtpNotifier
-from src.models.enums import InvoiceStatus
+from src.models.enums import AuditEventType, CustomerOfferStatus, InvoiceStatus
 from src.repositories.credit_note_repository import (
     CreditNoteRepository,
     CreditNoteRepositoryError,
@@ -41,7 +49,15 @@ from src.repositories.invoice_repository import (
     StoredInvoice,
 )
 from src.repositories.offer_repository import OfferRepository
+from src.services.audit_service import AuditService, AuditServiceError
 from src.services.credit_note_documents import generate_credit_note_documents
+from src.services.dunning import DunningError, run_dunning
+from src.services.email_accounts import (
+    EmailAccountService,
+    EmailAccountServiceError,
+    EmailNotFoundError,
+    OutboundAttachment,
+)
 
 __all__ = ["router"]
 
@@ -65,6 +81,23 @@ async def _authorize(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="sales users may only access their own invoices",
         )
+
+
+def _authorize_offer(offer: Any, principal: Principal) -> None:
+    if _is_sales_only(principal) and offer.owner != principal.sub:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="sales users may only invoice their own offers",
+        )
+
+
+def _stored_object_name(invoice: StoredInvoice, document_format: str) -> str | None:
+    artifact = invoice.artifacts.get(document_format)
+    if isinstance(artifact, dict):
+        object_name = artifact.get("object_name")
+        if isinstance(object_name, str):
+            return object_name
+    return None
 
 
 @router.get("")
@@ -99,6 +132,172 @@ async def get_invoice_seller_profile(
     """Return the configured invoice sender and any blocking address gaps."""
 
     return invoice_company_status(settings)
+
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+async def create_invoice(
+    payload: InvoiceCreatePayload,
+    settings: Settings = Depends(get_app_settings),
+    storage: MinioObjectStorage = Depends(get_object_storage),
+    repository: InvoiceRepository = Depends(get_invoice_repository),
+    offers: OfferRepository = Depends(get_offer_repository),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.ADMIN)),
+) -> dict[str, Any]:
+    """Issue a ZUGFeRD/XRechnung invoice for an approved/sent/accepted offer."""
+
+    offer = await offers.get(payload.offer_id)
+    if offer is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="offer not found")
+    _authorize_offer(offer.offer, principal)
+    if offer.offer.status not in {
+        CustomerOfferStatus.APPROVED,
+        CustomerOfferStatus.SENT,
+        CustomerOfferStatus.ACCEPTED,
+    }:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "an e-invoice can only be created from an approved, sent or accepted offer; "
+                f"this offer is {offer.offer.status.value}"
+            ),
+        )
+    try:
+        stored, artifacts = await create_invoice_from_offer(
+            offer.offer,
+            settings,
+            payload,
+            storage,
+            invoice_repository=repository,
+            actor=principal.sub,
+        )
+    except InvoiceWiringError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    except ObjectStorageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+
+    try:
+        await audit.append(
+            event_type=AuditEventType.INVOICE_ISSUED,
+            actor=principal.sub,
+            entity_type="invoice",
+            entity_id=str(stored.id),
+            payload={
+                "invoice_number": stored.invoice.invoice_number,
+                "offer_id": str(offer.offer.id),
+                "offer_number": offer.offer.offer_number,
+                "total_gross": str(stored.invoice.total_gross),
+                "artifacts": sorted(artifacts),
+            },
+        )
+    except AuditServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"invoice issued but audit logging failed: {exc}",
+        ) from exc
+
+    return {
+        "invoice": stored.as_dict(),
+        "artifacts": artifacts,
+        "events": await repository.events(stored.id),
+    }
+
+
+@router.get("/eligible-offers")
+async def list_eligible_invoice_offers(
+    repository: InvoiceRepository = Depends(get_invoice_repository),
+    offers: OfferRepository = Depends(get_offer_repository),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.ADMIN)),
+) -> dict[str, Any]:
+    """Approved/sent/accepted offers that do not have an active invoice yet."""
+
+    owner = principal.sub if _is_sales_only(principal) else None
+    candidates: list[dict[str, Any]] = []
+    for offer_status in (
+        CustomerOfferStatus.APPROVED,
+        CustomerOfferStatus.SENT,
+        CustomerOfferStatus.ACCEPTED,
+    ):
+        for stored in await offers.list(limit=200, owner=owner, status=offer_status):
+            invoice = await repository.get_by_offer(stored.id)
+            if invoice is not None and invoice.status not in {
+                InvoiceStatus.CANCELLED,
+                InvoiceStatus.CREDITED,
+            }:
+                continue
+            candidates.append(
+                {
+                    "id": str(stored.id),
+                    "offer_number": stored.offer_number,
+                    "customer_name": stored.customer_name,
+                    "customer_contact_email": (
+                        str(stored.customer_contact_email) if stored.customer_contact_email else None
+                    ),
+                    "status": stored.status.value,
+                    "currency": stored.currency.value,
+                    "total_net": format(stored.total_net, "f"),
+                    "total_vat": format(stored.total_vat, "f"),
+                    "total_gross": format(stored.total_gross, "f"),
+                    "valid_until": stored.valid_until.isoformat(),
+                }
+            )
+    return {"offers": candidates, "count": len(candidates)}
+
+
+@router.post("/dunning/run")
+async def run_invoice_dunning(
+    payload: InvoiceDunningRunPayload,
+    settings: Settings = Depends(get_app_settings),
+    repository: InvoiceRepository = Depends(get_invoice_repository),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(Role.ADMIN)),
+) -> dict[str, Any]:
+    """Trigger the dunning ladder manually (dry-run supported for previews)."""
+
+    from datetime import date
+
+    today = date.today()
+    if not payload.dry_run:
+        await repository.mark_overdue_batch(today=today)
+    try:
+        result = await run_dunning(
+            repository,
+            SmtpNotifier(settings),
+            first_reminder_days=settings.dunning_reminder_1_days,
+            second_reminder_days=settings.dunning_reminder_2_days,
+            today=today,
+            dry_run=payload.dry_run,
+        )
+    except DunningError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    try:
+        await audit.append(
+            event_type=AuditEventType.INVOICE_DUNNING_RUN,
+            actor=principal.sub,
+            entity_type="invoice",
+            entity_id="dunning",
+            payload={
+                "dry_run": payload.dry_run,
+                "candidates": result.candidates,
+                "sent_count": len(result.sent),
+                "skipped": result.skipped,
+            },
+        )
+    except AuditServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"dunning check completed but audit logging failed: {exc}",
+        ) from exc
+    return result.as_dict()
 
 
 @router.get("/{invoice_id}")
@@ -152,7 +351,9 @@ async def download_invoice_document(
     offer = await offers.get(invoice.offer_id)
     if offer is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="invoice offer not found")
-    object_name = object_name_for_invoice(offer.offer.offer_number, extension)
+    object_name = _stored_object_name(invoice, document_format) or object_name_for_invoice(
+        offer.offer.offer_number, extension
+    )
     try:
         if not await storage.exists(object_name):
             raise HTTPException(
@@ -248,6 +449,7 @@ async def email_invoice(
     offers: OfferRepository = Depends(get_offer_repository),
     storage: MinioObjectStorage = Depends(get_object_storage),
     settings: Settings = Depends(get_app_settings),
+    email_service: EmailAccountService = Depends(get_email_account_service),
     principal: Principal = Depends(require_roles(Role.ADMIN)),
 ) -> dict[str, Any]:
     invoice = await repository.get_by_id(invoice_id)
@@ -267,8 +469,10 @@ async def email_invoice(
     if offer is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="offer not found")
     object_names = {
-        "zugferd": object_name_for_invoice(offer.offer.offer_number, "pdf"),
-        "xrechnung": object_name_for_invoice(offer.offer.offer_number, "xml"),
+        "zugferd": _stored_object_name(invoice, "zugferd")
+        or object_name_for_invoice(offer.offer.offer_number, "pdf"),
+        "xrechnung": _stored_object_name(invoice, "xrechnung")
+        or object_name_for_invoice(offer.offer.offer_number, "xml"),
     }
     try:
         if not all([await storage.exists(name) for name in object_names.values()]):
@@ -284,24 +488,59 @@ async def email_invoice(
             detail=str(exc),
         ) from exc
 
-    notifier = SmtpNotifier(settings)
-    if not notifier.configured:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="SMTP is not configured",
+    channel: str | None = None
+    if email_service.configured:
+        try:
+            account = await email_service.default_account()
+            await email_service.send_message(
+                account.id,
+                to_emails=(recipient,),
+                subject=f"Rechnung {invoice.invoice.invoice_number}",
+                body_text=(
+                    f"Sehr geehrte Damen und Herren,\n\n"
+                    f"anbei erhalten Sie die Rechnung {invoice.invoice.invoice_number}.\n"
+                    f"Please find invoice {invoice.invoice.invoice_number} attached."
+                ),
+                actor=principal.sub,
+                tender_id=offer.offer.tender_id,
+                attachments=(
+                    OutboundAttachment(
+                        filename=f"{invoice.invoice.invoice_number}.pdf",
+                        content_type="application/pdf",
+                        data=pdf,
+                    ),
+                    OutboundAttachment(
+                        filename=f"{invoice.invoice.invoice_number}.xml",
+                        content_type="application/xml",
+                        data=xml,
+                    ),
+                ),
+            )
+            channel = "zoho"
+        except (EmailNotFoundError, EmailAccountServiceError):
+            channel = None
+
+    if channel is None:
+        notifier = SmtpNotifier(settings)
+        if not notifier.configured:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="no connected Zoho Mail account and SMTP is not configured",
+            )
+        delivered = await notifier.send_invoice(
+            recipient,
+            invoice_number=invoice.invoice.invoice_number,
+            pdf=pdf,
+            xml=xml,
+            buyer_name=invoice.invoice.buyer.name,
         )
-    delivered = await notifier.send_invoice(
-        recipient,
-        invoice_number=invoice.invoice.invoice_number,
-        pdf=pdf,
-        xml=xml,
-        buyer_name=invoice.invoice.buyer.name,
-    )
-    if not delivered:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="the invoice e-mail could not be delivered",
-        )
+        if not delivered:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="the invoice e-mail could not be delivered",
+            )
+        channel = "smtp"
+
     updated = await repository.record_email_sent(
         invoice_id,
         actor=principal.sub,
@@ -313,6 +552,7 @@ async def email_invoice(
         "events": await repository.events(invoice_id),
         "delivery": {
             "recipient": recipient,
+            "channel": channel,
             "artifacts": list(object_names.values()),
         },
     }

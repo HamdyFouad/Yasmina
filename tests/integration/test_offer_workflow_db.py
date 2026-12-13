@@ -47,8 +47,10 @@ from src.repositories.offer_repository import OfferRepository
 from src.repositories.tender_repository import TenderRepository
 from src.services.approval_service import (
     ApprovalService,
+    approval_payload,
     generate_keypair,
     sign_offer,
+    verify_offer_signature,
 )
 from src.services.offer_editing import OfferLineEdit, edit_draft_offer
 
@@ -300,6 +302,46 @@ async def test_langgraph_checkpoint_resumes_after_signing() -> None:
         assert await checkpointer.aget_tuple(config) is not None
     finally:
         await checkpointer.adelete_thread(thread_id)
+        await dispose_engine()
+
+
+async def test_self_approved_offer_persists_the_signed_marker() -> None:
+    private_key, public_key = generate_keypair()
+    settings_value = settings()
+    factory = get_session_factory(settings_value)
+    solo_offer = make_offer(offer_number=f"DB-SOLO-{uuid4().hex[:10]}").model_copy(
+        update={"owner": "solo-operator", "self_approved": True}
+    )
+    signed = sign_offer(solo_offer, private_key, approver="solo-operator", approved_at=NOW)
+    try:
+        async with factory() as session:
+            repository = OfferRepository(session)
+            stored = await repository.save(signed)
+            assert stored.offer.self_approved is True
+            loaded = await repository.get(signed.id)
+            assert loaded is not None
+            assert loaded.offer.self_approved is True
+            assert loaded.offer.approved_by == "solo-operator"
+            signed_payload = approval_payload(
+                signed, approver=signed.approved_by, approved_at=signed.approved_at
+            )
+            loaded_payload = approval_payload(
+                loaded.offer,
+                approver=loaded.offer.approved_by,
+                approved_at=loaded.offer.approved_at,
+            )
+            assert loaded_payload == signed_payload
+            assert verify_offer_signature(loaded.offer, public_key) is True
+            assert (
+                approval_payload(
+                    loaded.offer,
+                    approver=loaded.offer.approved_by,
+                    approved_at=loaded.offer.approved_at,
+                )["self_approved"]
+                is True
+            )
+            await repository.delete(signed.id)
+    finally:
         await dispose_engine()
 
 

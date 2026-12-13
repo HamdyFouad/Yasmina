@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -11,8 +13,11 @@ from fastapi.testclient import TestClient
 
 from src.api.deps import (
     get_audit_service,
+    get_email_account_service,
     get_procurement_repository,
     get_session,
+    get_smtp_notifier,
+    get_supplier_repository,
 )
 from src.api.security import Role, create_access_token
 from src.config import Settings
@@ -48,6 +53,43 @@ OFFER_ID = uuid4()
 class FakeSession:
     async def get(self, model: Any, key: Any) -> None:
         return None
+
+
+class FakeSmtp:
+    configured = True
+
+    def __init__(self) -> None:
+        self.orders: list[dict[str, Any]] = []
+
+    async def send_purchase_order(self, recipient: str, **kwargs: Any) -> bool:
+        self.orders.append({"recipient": recipient, **kwargs})
+        return True
+
+
+class FakeEmailService:
+    configured = False
+
+    async def default_account(self) -> Any:
+        raise AssertionError("Zoho should not be used in this test")
+
+
+class FakeSupplierRepository:
+    def __init__(self) -> None:
+        self.supplier = SimpleNamespace(
+            legal_name="Hygiene Gross GmbH",
+            name="Hygiene Gross",
+            street="Industriestr. 5",
+            postal_code="10115",
+            city="Berlin",
+            country_code="DE",
+            email="rfq@hygiene-gross.de",
+            primary_contact=None,
+            payment_terms="14 Tage netto",
+            delivery_days=5,
+        )
+
+    async def get_supplier(self, supplier_id: UUID) -> Any:
+        return self.supplier
 
 
 class FakeAudit:
@@ -167,6 +209,7 @@ class FakeProcurement:
         self.created_po = False
         self.created_invoice = False
         self.transitioned_to: str | None = None
+        self.resolved: tuple[str, str] | None = None
 
     async def list_purchase_orders(self, **kwargs: Any) -> list[PurchaseOrderView]:
         return [self.po]
@@ -183,7 +226,20 @@ class FakeProcurement:
 
     async def transition_purchase_order(self, purchase_order_id: UUID, target: Any) -> PurchaseOrderView:
         self.transitioned_to = str(target)
+        self.po = replace(self.po, status=str(target), sent_at=NOW)
         return self.po
+
+    async def resolve_supplier_invoice(
+        self,
+        invoice_id: UUID,
+        target: Any,
+        *,
+        note: str,
+        actor: str,
+    ) -> SupplierInvoiceView:
+        self.resolved = (str(target), note)
+        self.invoice = replace(self.invoice, status=str(target))
+        return self.invoice
 
     async def list_supplier_invoices(self, **kwargs: Any) -> list[SupplierInvoiceView]:
         return [self.invoice]
@@ -225,9 +281,14 @@ def make_client(
     app = create_app(SETTINGS, run_startup_checks=False)
     repo = repository or FakeProcurement()
     audit = FakeAudit()
+    smtp = FakeSmtp()
+    repo.smtp = smtp  # type: ignore[attr-defined]
     app.dependency_overrides[get_session] = lambda: FakeSession()
     app.dependency_overrides[get_procurement_repository] = lambda: repo
     app.dependency_overrides[get_audit_service] = lambda: audit
+    app.dependency_overrides[get_supplier_repository] = lambda: FakeSupplierRepository()
+    app.dependency_overrides[get_smtp_notifier] = lambda: smtp
+    app.dependency_overrides[get_email_account_service] = lambda: FakeEmailService()
     return TestClient(app), repo, audit
 
 
@@ -315,3 +376,102 @@ def test_po_creation_rejects_unaccepted_quote() -> None:
 
     assert response.status_code == 422, response.text
     assert "accepted" in response.json()["detail"]
+
+
+def test_purchase_order_pdf_is_branded_and_audited() -> None:
+    from io import BytesIO
+
+    from pypdf import PdfReader
+
+    client, _, audit = make_client()
+    with client:
+        response = client.get(f"/api/v1/procurement/purchase-orders/{PO_ID}/pdf", headers=SALES)
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/pdf"
+    assert response.content.startswith(b"%PDF-")
+    assert "Bestellung-PO-2026-ABCD1234.pdf" in response.headers["content-disposition"]
+    text = "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(response.content)).pages)
+    assert "PO-2026-ABCD1234" in text
+    assert "Hygiene Gross GmbH" in text
+    assert "Industriestr. 5" in text
+    assert "Nitrilhandschuhe" in text
+    assert "200,00 EUR" in text
+    assert "238,00 EUR" in text
+    assert audit.entries[0]["event_type"].value == "PO_PDF_GENERATED"
+
+
+def test_send_external_purchase_order_marks_it_sent() -> None:
+    client, repo, audit = make_client()
+    with client:
+        response = client.post(
+            f"/api/v1/procurement/purchase-orders/{PO_ID}/send",
+            json={"transport": "external"},
+            headers=ADMIN,
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["channel"] == "external"
+    assert repo.transitioned_to == "SENT"
+    assert repo.smtp.orders == []  # type: ignore[attr-defined]
+    assert audit.entries[-1]["event_type"].value == "PO_SENT"
+
+
+def test_send_purchase_order_by_smtp_attaches_the_pdf() -> None:
+    client, repo, audit = make_client()
+    with client:
+        response = client.post(
+            f"/api/v1/procurement/purchase-orders/{PO_ID}/send",
+            json={"transport": "email", "message": "Bitte bestätigen."},
+            headers=ADMIN,
+        )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["channel"] == "smtp"
+    assert body["recipient"] == "rfq@hygiene-gross.de"
+    assert repo.transitioned_to == "SENT"
+    assert len(repo.smtp.orders) == 1  # type: ignore[attr-defined]
+    sent = repo.smtp.orders[0]  # type: ignore[attr-defined]
+    assert sent["pdf"].startswith(b"%PDF-")
+    assert sent["po_number"] == "PO-2026-ABCD1234"
+    assert sent["message_text"] == "Bitte bestätigen."
+    assert audit.entries[-1]["event_type"].value == "PO_SENT"
+
+
+def test_supplier_invoice_variance_can_be_approved_and_rejected() -> None:
+    client, repo, audit = make_client()
+    with client:
+        approved = client.post(
+            f"/api/v1/procurement/supplier-invoices/{INVOICE_ID}/approve",
+            json={"note": "Supplier confirmed the corrected price."},
+            headers=ADMIN,
+        )
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["supplier_invoice"]["status"] == "APPROVED"
+    assert repo.resolved == ("APPROVED", "Supplier confirmed the corrected price.")
+    assert audit.entries[0]["event_type"].value == "SUPPLIER_INVOICE_APPROVED"
+
+    reject_client, reject_repo, reject_audit = make_client()
+    with reject_client:
+        rejected = reject_client.post(
+            f"/api/v1/procurement/supplier-invoices/{INVOICE_ID}/reject",
+            json={"note": "Returned to the supplier for correction."},
+            headers=ADMIN,
+        )
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["supplier_invoice"]["status"] == "REJECTED"
+    assert reject_repo.resolved == ("REJECTED", "Returned to the supplier for correction.")
+    assert reject_audit.entries[0]["event_type"].value == "SUPPLIER_INVOICE_REJECTED"
+
+
+def test_supplier_invoice_resolution_requires_a_note() -> None:
+    client, _, _ = make_client()
+    with client:
+        response = client.post(
+            f"/api/v1/procurement/supplier-invoices/{INVOICE_ID}/approve",
+            json={"note": ""},
+            headers=ADMIN,
+        )
+
+    assert response.status_code == 422

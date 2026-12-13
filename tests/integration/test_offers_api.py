@@ -37,7 +37,11 @@ from src.models.enums import (
 )
 from src.models.schemas import CustomerOffer, CustomerOfferLine, q2, q4
 from src.repositories.offer_repository import StoredOffer
-from src.services.approval_service import generate_keypair, verify_offer_signature
+from src.services.approval_service import (
+    approval_payload,
+    generate_keypair,
+    verify_offer_signature,
+)
 from src.services.email_accounts import EmailNotFoundError
 
 PRIVATE_KEY, PUBLIC_KEY = generate_keypair()
@@ -136,7 +140,14 @@ class FakeInvoiceRepository:
     async def get_by_offer(self, offer_id: UUID) -> Any | None:
         return self.records.get(offer_id)
 
-    async def create(self, invoice: Any, *, offer_id: UUID, actor: str | None = None) -> Any:
+    async def create(
+        self,
+        invoice: Any,
+        *,
+        offer_id: UUID,
+        actor: str | None = None,
+        allow_reissue: bool = False,
+    ) -> Any:
         numbered = invoice.model_copy(update={"invoice_number": "INV-2026-0001"})
         record = SimpleNamespace(id=uuid4(), invoice=numbered)
         self.records[offer_id] = record
@@ -412,6 +423,51 @@ def test_four_eyes_rejects_sales_owner_as_approver(api: Any) -> None:
     assert response.status_code == 403
     assert "four-eyes" in response.text
     assert offer.offer_number not in api.repository.offers
+
+
+def test_self_approval_opt_in_marks_the_signed_payload_and_audit(
+    api: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(SETTINGS, "allow_self_approval", True)
+    offer = make_offer(offer_number="AN-2026-0050")
+    owner_approver = create_access_token(
+        SETTINGS,
+        "sales-a",
+        [Role.SALES, Role.APPROVER],
+    )
+
+    response = api.client.post(
+        "/api/v1/approvals/approve",
+        json=approval_body(offer, owner="sales-a"),
+        headers=auth(owner_approver),
+    )
+
+    assert response.status_code == 200, response.text
+    persisted = api.repository.offers[offer.offer_number]
+    assert persisted.owner == "sales-a"
+    assert persisted.approved_by == "sales-a"
+    assert verify_offer_signature(persisted, PUBLIC_KEY) is True
+    payload = approval_payload(
+        persisted,
+        approver=persisted.approved_by,
+        approved_at=persisted.approved_at,
+    )
+    assert payload["self_approved"] is True
+    approval_event = api.audit.events[-1]
+    assert approval_event["event_type"] is AuditEventType.OFFER_APPROVED
+    assert approval_event["payload"]["self_approved"] is True
+    assert approval_event["payload"]["owner"] == "sales-a"
+
+
+def test_approval_policy_exposes_the_self_approval_flag(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    enabled = api.client.get("/api/v1/approvals/policy", headers=auth(APPROVER))
+    assert enabled.status_code == 200, enabled.text
+    assert enabled.json()["allow_self_approval"] is False
+
+    monkeypatch.setattr(SETTINGS, "allow_self_approval", True)
+    allowed = api.client.get("/api/v1/approvals/policy", headers=auth(APPROVER))
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.json()["allow_self_approval"] is True
 
 
 def test_server_signs_for_the_authenticated_approver(api: Any) -> None:

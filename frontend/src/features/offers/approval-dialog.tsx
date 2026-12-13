@@ -17,7 +17,7 @@ import { InvoiceSellerWarning } from '@/features/invoices/invoice-seller-warning
 import { apiErrorMessage, isApiError } from '@/lib/api-error'
 import { fetchInvoiceSellerProfile } from '@/lib/invoices-api'
 import { fetchCustomers } from '@/lib/master-data-api'
-import { approveOffer } from '@/lib/offers-api'
+import { approveOffer, fetchApprovalPolicy } from '@/lib/offers-api'
 import { formatCurrency } from '@/lib/utils'
 import type {
   ApproveOfferPayload,
@@ -89,6 +89,12 @@ export function ApprovalDialog({
     enabled: invoiceEnabled,
     staleTime: 60_000,
   })
+  const approvalPolicy = useQuery({
+    queryKey: ['approvals', 'policy'],
+    queryFn: fetchApprovalPolicy,
+    staleTime: 60_000,
+  })
+  const selfApprovalAllowed = approvalPolicy.data?.allow_self_approval ?? false
   const invoiceAddressBlocked = invoiceEnabled && sellerProfile.data?.complete === false
   const invoiceAddressLoading = invoiceEnabled && sellerProfile.isLoading
 
@@ -216,10 +222,18 @@ export function ApprovalDialog({
           </dl>
 
           {isApprovingOwnOffer ? (
-            <p className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs text-foreground">
-              You own this offer. The four-eyes policy will reject this approval; a different
-              approver must sign it.
-            </p>
+            selfApprovalAllowed ? (
+              <p className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs text-foreground">
+                Solo-operator mode is enabled. You may sign your own offer; the approval is marked
+                <span className="font-medium"> self-approved</span> in the signed payload and audit
+                log.
+              </p>
+            ) : (
+              <p className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs text-foreground">
+                You own this offer. The four-eyes policy will reject this approval; a different
+                approver must sign it.
+              </p>
+            )
           ) : null}
 
           <InvoiceFields

@@ -251,3 +251,31 @@ def test_approval_route_requires_the_custody_private_key() -> None:
         ed25519_approval_private_key=private_hex,
     )
     assert _signing_service(paired).can_sign is True
+
+
+def test_self_approved_payload_marks_only_owner_approvals() -> None:
+    private_hex, public_hex = generate_keypair()
+    offer = make_offer().model_copy(update={"owner": "solo-operator", "self_approved": True})
+
+    self_payload = approval_payload(
+        offer,
+        approver="solo-operator",
+        approved_at=NOW,
+    )
+    assert self_payload["self_approved"] is True
+
+    peer_payload = approval_payload(
+        offer,
+        approver="second-approver",
+        approved_at=NOW,
+    )
+    assert "self_approved" not in peer_payload
+
+    signed = sign_offer(
+        offer,
+        private_hex,
+        approver="solo-operator",
+        approved_at=NOW,
+    )
+    assert verify_offer_signature(signed, public_hex) is True
+    assert signed.owner == "solo-operator"

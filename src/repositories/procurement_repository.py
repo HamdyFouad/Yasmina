@@ -804,6 +804,50 @@ class ProcurementRepository:
         await self.session.refresh(invoice, attribute_names=["updated_at"])
         return _invoice_view(invoice)
 
+    async def resolve_supplier_invoice(
+        self,
+        invoice_id: UUID,
+        target: SupplierInvoiceStatus,
+        *,
+        note: str,
+        actor: str,
+    ) -> SupplierInvoiceView:
+        """Approve or reject a supplier invoice variance with an audit note."""
+
+        if target not in {SupplierInvoiceStatus.APPROVED, SupplierInvoiceStatus.REJECTED}:
+            raise ProcurementValidationError("resolution must be APPROVED or REJECTED")
+        invoice = (
+            await self.session.execute(
+                self._invoice_statement().where(SupplierInvoiceORM.id == invoice_id).with_for_update()
+            )
+        ).scalar_one_or_none()
+        if invoice is None:
+            raise ProcurementNotFound("supplier invoice not found")
+        if invoice.status in {SupplierInvoiceStatus.APPROVED, SupplierInvoiceStatus.REJECTED}:
+            if invoice.status == target:
+                return _invoice_view(invoice)
+            raise ProcurementConflict(f"supplier invoice is already {invoice.status.value.lower()}")
+        if invoice.status not in {
+            SupplierInvoiceStatus.PENDING,
+            SupplierInvoiceStatus.MATCHED,
+            SupplierInvoiceStatus.EXCEPTION,
+        }:
+            raise ProcurementConflict(f"supplier invoice in status {invoice.status.value} cannot be resolved")
+        now = datetime.now(UTC)
+        invoice.status = target
+        details = dict(invoice.match_details or {})
+        details["resolution"] = {
+            "status": target.value,
+            "note": note.strip(),
+            "actor": actor,
+            "resolved_at": now.isoformat(),
+        }
+        invoice.match_details = details
+        await self.session.commit()
+        await self.session.refresh(invoice, attribute_names=["updated_at"])
+        await self.session.refresh(invoice, attribute_names=["lines"])
+        return _invoice_view(invoice)
+
     # -- margin ----------------------------------------------------------
 
     async def list_margin_summaries(

@@ -221,7 +221,16 @@ class InvoiceRepository:
 
     async def get_by_offer(self, offer_id: UUID) -> StoredInvoice | None:
         row = (
-            (await self.session.execute(select(InvoiceORM).where(InvoiceORM.offer_id == offer_id)))
+            (
+                await self.session.execute(
+                    select(InvoiceORM)
+                    .where(InvoiceORM.offer_id == offer_id)
+                    .order_by(
+                        InvoiceORM.issue_date.desc(),
+                        InvoiceORM.invoice_number.desc(),
+                    )
+                )
+            )
             .scalars()
             .first()
         )
@@ -310,15 +319,20 @@ class InvoiceRepository:
         *,
         offer_id: UUID,
         actor: str | None = None,
+        allow_reissue: bool = False,
     ) -> StoredInvoice:
         """Allocate the next number and persist the invoice in one transaction.
 
         The counter row is locked until commit, so a rollback also rolls back
-        the consumed number and the sequence remains gapless.
+        the consumed number and the sequence remains gapless. A new invoice for
+        the same offer is only allowed after the previous one was cancelled or
+        fully credited.
         """
 
         existing = await self.get_by_offer(offer_id)
-        if existing is not None:
+        if existing is not None and not (
+            allow_reissue and existing.status in {InvoiceStatus.CANCELLED, InvoiceStatus.CREDITED}
+        ):
             raise InvoiceRepositoryConflict(
                 f"offer {offer_id} already has invoice {existing.invoice.invoice_number}"
             )

@@ -2,6 +2,7 @@ import * as React from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   CheckCircle2,
+  Download,
   PackageCheck,
   Plus,
   ReceiptText,
@@ -33,9 +34,12 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { useAuth } from '@/features/auth/auth-context'
 import { CreatePurchaseOrderDialog } from '@/features/procurement/create-purchase-order-dialog'
+import { ResolveSupplierInvoiceDialog } from '@/features/procurement/resolve-supplier-invoice-dialog'
+import { SendPurchaseOrderDialog } from '@/features/procurement/send-purchase-order-dialog'
 import { SupplierInvoiceDialog } from '@/features/procurement/supplier-invoice-dialog'
 import { apiErrorMessage } from '@/lib/api-error'
 import {
+  downloadPurchaseOrderPdf,
   fetchMarginSummaries,
   fetchProcurementHealth,
   fetchPurchaseOrders,
@@ -47,6 +51,7 @@ import { formatCurrency, formatDate, formatPercent } from '@/lib/utils'
 import type {
   PurchaseOrder,
   PurchaseOrderStatus,
+  SupplierInvoice,
   SupplierInvoiceStatus,
 } from '@/types/domain'
 
@@ -111,10 +116,7 @@ function orderActions(order: PurchaseOrder): Array<{
   destructive?: boolean
 }> {
   if (order.status === 'DRAFT') {
-    return [
-      { status: 'SENT', label: 'Send', icon: Send },
-      { status: 'CANCELLED', label: 'Cancel', icon: XCircle, destructive: true },
-    ]
+    return [{ status: 'CANCELLED', label: 'Cancel', icon: XCircle, destructive: true }]
   }
   if (order.status === 'SENT') {
     return [
@@ -150,6 +152,12 @@ export function ProcurementPage() {
   const [invoiceStatus, setInvoiceStatus] = React.useState<SupplierInvoiceStatus | 'ALL'>('ALL')
   const [createOpen, setCreateOpen] = React.useState(false)
   const [invoiceFor, setInvoiceFor] = React.useState<PurchaseOrder | null>(null)
+  const [sendingOrder, setSendingOrder] = React.useState<PurchaseOrder | null>(null)
+  const [downloadingPdf, setDownloadingPdf] = React.useState<string | null>(null)
+  const [resolvingInvoice, setResolvingInvoice] = React.useState<{
+    invoice: SupplierInvoice
+    resolution: 'approve' | 'reject'
+  } | null>(null)
   const poCaptionId = React.useId()
   const invoiceCaptionId = React.useId()
   const marginCaptionId = React.useId()
@@ -241,6 +249,20 @@ export function ProcurementPage() {
     setOrderPage(0)
     setOrderStatus('ALL')
     invalidateProcurement()
+  }
+
+  const handleDownloadPdf = async (order: PurchaseOrder): Promise<void> => {
+    setDownloadingPdf(order.id)
+    try {
+      await downloadPurchaseOrderPdf(order.id, `Bestellung-${order.po_number}.pdf`)
+      toast.success(`Bestellung ${order.po_number} downloaded`)
+    } catch (error) {
+      toast.error('Could not download the purchase order PDF', {
+        description: apiErrorMessage(error),
+      })
+    } finally {
+      setDownloadingPdf(null)
+    }
   }
 
   return (
@@ -385,16 +407,41 @@ export function ProcurementPage() {
                     </div>
                   </dl>
                   {canWrite ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={rematch.isPending}
-                      onClick={() => rematch.mutate(invoice.id)}
-                    >
-                      <RefreshCw />
-                      Re-match
-                    </Button>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={rematch.isPending}
+                        onClick={() => rematch.mutate(invoice.id)}
+                      >
+                        <RefreshCw />
+                        Re-match
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        aria-label={`Approve variance for ${invoice.invoice_number}`}
+                        onClick={() =>
+                          setResolvingInvoice({ invoice, resolution: 'approve' })
+                        }
+                      >
+                        <CheckCircle2 />
+                        Approve variance
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="sm"
+                        aria-label={`Reject supplier invoice ${invoice.invoice_number}`}
+                        onClick={() =>
+                          setResolvingInvoice({ invoice, resolution: 'reject' })
+                        }
+                      >
+                        <XCircle />
+                        Reject
+                      </Button>
+                    </div>
                   ) : null}
                 </CardContent>
                 </Card>
@@ -572,6 +619,32 @@ export function ProcurementPage() {
                                 </Button>
                               ))
                             : null}
+                          {canWrite && order.status === 'DRAFT' ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              aria-label={`Send purchase order ${order.po_number}`}
+                              onClick={() => setSendingOrder(order)}
+                            >
+                              <Send />
+                              Send PO
+                            </Button>
+                          ) : null}
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={downloadingPdf === order.id}
+                            aria-label={`Download PO PDF for ${order.po_number}`}
+                            onClick={() => void handleDownloadPdf(order)}
+                          >
+                            {downloadingPdf === order.id ? (
+                              <RefreshCw className="animate-spin" />
+                            ) : (
+                              <Download />
+                            )}
+                            PDF
+                          </Button>
                           {canWrite && order.status !== 'CANCELLED' ? (
                             <Button
                               type="button"
@@ -737,17 +810,46 @@ export function ProcurementPage() {
                       </td>
                       <td data-label="Actions" className="whitespace-nowrap px-3 py-3 text-right align-top">
                         {canWrite ? (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={rematch.isPending}
-                            aria-label={`Re-match supplier invoice ${invoice.invoice_number}`}
-                            onClick={() => rematch.mutate(invoice.id)}
-                          >
-                            <RefreshCw />
-                            Re-match
-                          </Button>
+                          <div className="flex flex-wrap justify-end gap-1">
+                            {invoice.status === 'EXCEPTION' ? (
+                              <>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  aria-label={`Approve variance for ${invoice.invoice_number}`}
+                                  onClick={() =>
+                                    setResolvingInvoice({ invoice, resolution: 'approve' })
+                                  }
+                                >
+                                  <CheckCircle2 />
+                                  Approve
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="destructive"
+                                  size="sm"
+                                  aria-label={`Reject supplier invoice ${invoice.invoice_number}`}
+                                  onClick={() =>
+                                    setResolvingInvoice({ invoice, resolution: 'reject' })
+                                  }
+                                >
+                                  <XCircle />
+                                  Reject
+                                </Button>
+                              </>
+                            ) : null}
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={rematch.isPending}
+                              aria-label={`Re-match supplier invoice ${invoice.invoice_number}`}
+                              onClick={() => rematch.mutate(invoice.id)}
+                            >
+                              <RefreshCw />
+                              Re-match
+                            </Button>
+                          </div>
                         ) : (
                           <span className="text-xs text-muted-foreground">Read only</span>
                         )}
@@ -906,6 +1008,29 @@ export function ProcurementPage() {
           onClose={() => setInvoiceFor(null)}
           onCreated={() => {
             setInvoiceFor(null)
+            invalidateProcurement()
+          }}
+        />
+      ) : null}
+      {sendingOrder !== null ? (
+        <SendPurchaseOrderDialog
+          key={sendingOrder.id}
+          purchaseOrder={sendingOrder}
+          onClose={() => setSendingOrder(null)}
+          onSent={() => {
+            setSendingOrder(null)
+            invalidateProcurement()
+          }}
+        />
+      ) : null}
+      {resolvingInvoice !== null ? (
+        <ResolveSupplierInvoiceDialog
+          key={`${resolvingInvoice.invoice.id}-${resolvingInvoice.resolution}`}
+          invoice={resolvingInvoice.invoice}
+          resolution={resolvingInvoice.resolution}
+          onClose={() => setResolvingInvoice(null)}
+          onResolved={() => {
+            setResolvingInvoice(null)
             invalidateProcurement()
           }}
         />

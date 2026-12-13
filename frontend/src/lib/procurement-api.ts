@@ -1,4 +1,5 @@
 import { api } from '@/lib/api-client'
+import { filenameFromDisposition, saveBlob } from '@/lib/download'
 import type {
   AcceptedSupplierQuotesResponse,
   MarginSummariesResponse,
@@ -7,10 +8,13 @@ import type {
   PurchaseOrder,
   PurchaseOrderCreateRequest,
   PurchaseOrderResponse,
+  PurchaseOrderSendRequest,
+  PurchaseOrderSendResponse,
   PurchaseOrdersResponse,
   PurchaseOrderStatus,
   SupplierInvoice,
   SupplierInvoiceRequest,
+  SupplierInvoiceResolutionRequest,
   SupplierInvoiceResponse,
   SupplierInvoicesResponse,
 } from '@/types/domain'
@@ -120,4 +124,42 @@ export async function fetchMarginSummary(offerId: string): Promise<MarginSummary
     `/procurement/margins/${encodeURIComponent(offerId)}`,
   )
   return response.data
+}
+
+export async function sendPurchaseOrder(
+  purchaseOrderId: string,
+  payload: PurchaseOrderSendRequest,
+): Promise<PurchaseOrderSendResponse> {
+  const response = await api.post<PurchaseOrderSendResponse>(
+    `/procurement/purchase-orders/${encodeURIComponent(purchaseOrderId)}/send`,
+    payload,
+  )
+  return response.data
+}
+
+export async function downloadPurchaseOrderPdf(
+  purchaseOrderId: string,
+  fallbackFilename: string,
+): Promise<void> {
+  const response = await api.get<Blob>(
+    `/procurement/purchase-orders/${encodeURIComponent(purchaseOrderId)}/pdf`,
+    { responseType: 'blob' },
+  )
+  const filename = filenameFromDisposition(
+    response.headers['content-disposition'],
+    fallbackFilename,
+  )
+  saveBlob(response.data, filename)
+}
+
+export async function resolveSupplierInvoice(
+  invoiceId: string,
+  resolution: 'approve' | 'reject',
+  payload: SupplierInvoiceResolutionRequest,
+): Promise<SupplierInvoice> {
+  const response = await api.post<SupplierInvoiceResponse>(
+    `/procurement/supplier-invoices/${encodeURIComponent(invoiceId)}/${resolution}`,
+    payload,
+  )
+  return response.data.supplier_invoice
 }

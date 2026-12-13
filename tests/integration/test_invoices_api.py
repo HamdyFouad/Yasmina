@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from fastapi.testclient import TestClient
 
 from src.api.deps import (
+    get_audit_service,
     get_credit_note_repository,
     get_invoice_repository,
     get_object_storage,
@@ -40,8 +41,10 @@ class FakeInvoiceRepository:
         self.invoice_id = uuid4()
         self.offer_id = uuid4()
         self.payments: list[tuple[UUID, Any, str | None]] = []
+        self.overdue_batch_marked = False
         self.record = SimpleNamespace(
             offer_id=self.offer_id,
+            artifacts={},
             invoice=SimpleNamespace(
                 invoice_number="INV-2026-0001",
                 buyer=SimpleNamespace(email="buyer@example.test", name="Stadt Muster"),
@@ -112,6 +115,16 @@ class FakeInvoiceRepository:
     ) -> Any:
         return self.record
 
+    async def mark_overdue_batch(self, *, today: Any = None) -> list[Any]:
+        self.overdue_batch_marked = True
+        return []
+
+    async def list_dunning_candidates(self, **kwargs: Any) -> list[Any]:
+        return []
+
+    async def record_dunning(self, invoice_id: UUID, **kwargs: Any) -> bool:
+        return True
+
 
 class FakeCreditNoteRepository:
     def __init__(self) -> None:
@@ -162,6 +175,14 @@ class FakeStorage:
         return b"%PDF-1.7 invoice"
 
 
+class FakeAudit:
+    def __init__(self) -> None:
+        self.events: list[dict[str, Any]] = []
+
+    async def append(self, **kwargs: Any) -> None:
+        self.events.append(kwargs)
+
+
 def make_client(
     *,
     offer_owner: str = "sales-a",
@@ -172,12 +193,14 @@ def make_client(
     settings = make_settings()
     invoices = FakeInvoiceRepository()
     credits = FakeCreditNoteRepository()
+    audit = FakeAudit()
     app = create_app(settings, run_startup_checks=False)
     app.dependency_overrides[get_session] = lambda: FakeSession()
     app.dependency_overrides[get_invoice_repository] = lambda: invoices
     app.dependency_overrides[get_credit_note_repository] = lambda: credits
     app.dependency_overrides[get_offer_repository] = lambda: FakeOfferRepository(owner=offer_owner)
     app.dependency_overrides[get_object_storage] = lambda: FakeStorage(present=storage_present)
+    app.dependency_overrides[get_audit_service] = lambda: audit
     token = create_access_token(settings, subject, roles or [Role.ADMIN])
     return TestClient(app), invoices, credits, token
 
@@ -352,3 +375,29 @@ def test_invoice_email_endpoint_delivers_buyer_documents(monkeypatch) -> None:  
             headers=auth(token),
         )
         assert missing.status_code == 404
+
+
+def test_manual_dunning_check_supports_dry_run_and_admin_rbac() -> None:
+    client, repo, _, token = make_client()
+    with client:
+        dry_run = client.post(
+            "/api/v1/invoices/dunning/run",
+            json={"dry_run": True},
+            headers=auth(token),
+        )
+    assert dry_run.status_code == 200, dry_run.text
+    assert dry_run.json()["dry_run"] is True
+    assert dry_run.json()["candidates"] == 0
+    assert repo.overdue_batch_marked is False
+
+    sales_client, _, _, sales_token = make_client(
+        subject="sales-a",
+        roles=[Role.SALES],
+    )
+    with sales_client:
+        forbidden = sales_client.post(
+            "/api/v1/invoices/dunning/run",
+            json={"dry_run": True},
+            headers=auth(sales_token),
+        )
+    assert forbidden.status_code == 403

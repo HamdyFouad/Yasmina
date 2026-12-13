@@ -412,10 +412,65 @@ export interface Invoice {
   credited_amount: string
   paid_at: string | null
   credit_note_number: string | null
+  dunning_level: number
+  dunning_last_sent_at: string | null
   buyer_email: string | null
   vat_breakdown: InvoiceVatSplit[]
   lines: InvoiceLine[]
   artifacts: Record<string, unknown>
+}
+
+export interface InvoiceCreateRequest extends InvoiceRequestPayload {
+  offer_id: string
+}
+
+export interface InvoiceCreateResponse {
+  invoice: Invoice
+  artifacts: Record<string, unknown>
+  events: InvoiceEvent[]
+}
+
+export interface EligibleInvoiceOffer {
+  id: string
+  offer_number: string
+  customer_name: string
+  customer_contact_email: string | null
+  status: CustomerOfferStatus
+  currency: Currency
+  total_net: string
+  total_vat: string
+  total_gross: string
+  valid_until: string
+}
+
+export interface EligibleInvoiceOffersResponse {
+  offers: EligibleInvoiceOffer[]
+  count: number
+}
+
+export interface InvoiceDunningRunRequest {
+  dry_run: boolean
+}
+
+export interface InvoiceDunningRunResponse {
+  sent: Array<{
+    invoice_id: string
+    invoice_number: string
+    level: number
+    recipient: string
+    amount_due: string
+    days_overdue: number
+  }>
+  sent_count: number
+  candidates: number
+  skipped: number
+  dry_run: boolean
+}
+
+export interface ApprovalPolicy {
+  allow_self_approval: boolean
+  approval_signature_required: boolean
+  signing_configured: boolean
 }
 
 export interface InvoiceListResponse {
@@ -647,6 +702,26 @@ export interface PurchaseOrderCreateRequest {
   customer_offer_id?: string | null
   expected_delivery_date?: string | null
   notes?: string | null
+}
+
+export interface PurchaseOrderSendRequest {
+  transport: 'email' | 'external'
+  channel?: 'auto' | 'zoho' | 'smtp'
+  to_email?: string | null
+  cc_emails?: string[]
+  subject?: string | null
+  message?: string | null
+}
+
+export interface PurchaseOrderSendResponse {
+  purchase_order: PurchaseOrder
+  transport: 'email' | 'external'
+  channel: string | null
+  recipient: string | null
+}
+
+export interface SupplierInvoiceResolutionRequest {
+  note: string
 }
 
 export interface SupplierInvoiceLine {

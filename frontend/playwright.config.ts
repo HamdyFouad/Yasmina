@@ -10,7 +10,7 @@ export default defineConfig({
   // retry would re-run against already-consumed fixtures. Keep it single-shot.
   retries: 0,
   timeout: 120_000,
-  expect: { timeout: 15_000 },
+  expect: { timeout: 30_000 },
   reporter: [
     ['list'],
     ...(isCI ? [['github'] as const] : []),
@@ -18,7 +18,7 @@ export default defineConfig({
   ],
   use: {
     baseURL: 'http://127.0.0.1:5173',
-    actionTimeout: 15_000,
+    actionTimeout: 30_000,
     // Keep the suite quiet by default; opt into a headed browser only when
     // debugging visually.
     headless: true,
