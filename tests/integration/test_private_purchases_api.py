@@ -112,6 +112,7 @@ def opportunity_row() -> SimpleNamespace:
         qualification_profile_version=1,
         linked_supplier_id=None,
         linked_customer_id=None,
+        linked_tender_id=None,
         outreach_draft_json=None,
         raw_metadata={"query": "test"},
         discovered_at=now,

@@ -2,6 +2,8 @@ import { api } from '@/lib/api-client'
 import { filenameFromDisposition, saveBlob } from '@/lib/download'
 import type {
   CpvCategoryResponse,
+  CreateManualTenderRequest,
+  CreateManualTenderResponse,
   QualifyBatchResponse,
   QualifyTenderResponse,
   QualificationVerdict,
@@ -174,6 +176,13 @@ export async function uploadTender(
       }
     },
   })
+  return response.data
+}
+
+export async function createManualTender(
+  payload: CreateManualTenderRequest,
+): Promise<CreateManualTenderResponse> {
+  const response = await api.post<CreateManualTenderResponse>('/tenders', payload)
   return response.data
 }
 

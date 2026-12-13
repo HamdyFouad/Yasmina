@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.models.enums import EmailAccountStatus, EmailDirection, EmailProvider
 from src.models.orm import ConnectedEmailAccount, EmailMessage, Supplier, Tender
 from src.models.orm import CustomerOffer as CustomerOfferORM
+from src.models.orm import SupplierQuote as SupplierQuoteORM
 
 __all__ = [
     "ConnectedEmailAccountView",
@@ -296,6 +297,9 @@ class EmailMessageView:
     matched_tender_id: UUID | None
     matched_tender_number: str | None
     created_at: datetime
+    supplier_quote_id: UUID | None = None
+    supplier_quote_reference: str | None = None
+    supplier_quote_status: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -321,6 +325,9 @@ class EmailMessageView:
             "draft_offer_id": str(self.draft_offer_id) if self.draft_offer_id else None,
             "draft_offer_number": self.draft_offer_number,
             "draft_offer_status": self.draft_offer_status,
+            "supplier_quote_id": str(self.supplier_quote_id) if self.supplier_quote_id else None,
+            "supplier_quote_reference": self.supplier_quote_reference,
+            "supplier_quote_status": self.supplier_quote_status,
             "matched_supplier_id": (str(self.matched_supplier_id) if self.matched_supplier_id else None),
             "matched_supplier_name": self.matched_supplier_name,
             "matched_tender_id": str(self.matched_tender_id) if self.matched_tender_id else None,
@@ -456,10 +463,13 @@ class EmailMessageRepository:
                 Tender.tender_number.label("tender_number"),
                 CustomerOfferORM.offer_number.label("draft_offer_number"),
                 CustomerOfferORM.status.label("draft_offer_status"),
+                SupplierQuoteORM.quote_reference.label("supplier_quote_reference"),
+                SupplierQuoteORM.status.label("supplier_quote_status"),
             )
             .outerjoin(Supplier, Supplier.id == EmailMessage.matched_supplier_id)
             .outerjoin(Tender, Tender.id == EmailMessage.matched_tender_id)
             .outerjoin(CustomerOfferORM, CustomerOfferORM.id == EmailMessage.draft_offer_id)
+            .outerjoin(SupplierQuoteORM, SupplierQuoteORM.id == EmailMessage.supplier_quote_id)
         )
         if message_id is not None:
             statement = statement.where(EmailMessage.id == message_id)
@@ -538,6 +548,11 @@ class EmailMessageRepository:
                 matched_tender_id=row[0].matched_tender_id,
                 matched_tender_number=row[2],
                 created_at=row[0].created_at,
+                supplier_quote_id=row[0].supplier_quote_id,
+                supplier_quote_reference=row[5],
+                supplier_quote_status=(
+                    row[6].value if row[6] is not None and hasattr(row[6], "value") else row[6]
+                ),
             )
             for row in rows
         ]
@@ -570,6 +585,7 @@ class EmailMessageRepository:
         parsed_quote_json: dict[str, Any] | None,
         quote_parse_status: str | None,
         draft_offer_id: UUID | None = None,
+        supplier_quote_id: UUID | None = None,
         commit: bool = True,
     ) -> EmailMessage | None:
         row = await self.session.get(EmailMessage, message_id)
@@ -579,6 +595,8 @@ class EmailMessageRepository:
         row.quote_parse_status = quote_parse_status
         if draft_offer_id is not None:
             row.draft_offer_id = draft_offer_id
+        if supplier_quote_id is not None:
+            row.supplier_quote_id = supplier_quote_id
         if commit:
             await self.session.commit()
         else:

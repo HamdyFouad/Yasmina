@@ -121,6 +121,9 @@ export interface EmailMessage {
   draft_offer_id: string | null
   draft_offer_number: string | null
   draft_offer_status: string | null
+  supplier_quote_id?: string | null
+  supplier_quote_reference?: string | null
+  supplier_quote_status?: string | null
   matched_supplier_id: string | null
   matched_supplier_name: string | null
   matched_tender_id: string | null
@@ -145,6 +148,7 @@ export interface EmailSyncResult {
   attachments_scanned: number
   quotes_extracted: number
   draft_offers_created: number
+  supplier_quotes_created?: number
 }
 
 export interface EmailSyncAccountStatus {
@@ -161,7 +165,9 @@ export interface EmailSyncStatusResponse {
 
 export interface EmailReparseResponse {
   status: EmailQuoteParseStatus
-  draft_offer_created: boolean
+  draft_offer_created?: boolean
+  supplier_quote_created?: boolean
+  supplier_quote_id?: string | null
   message: EmailMessage
 }
 

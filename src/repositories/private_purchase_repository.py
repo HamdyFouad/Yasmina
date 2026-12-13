@@ -404,6 +404,16 @@ class PrivateOpportunityRepository:
             row.status = PrivateOpportunityStatus.PROMOTED
             await self.session.commit()
 
+    async def link_tender(self, opportunity_id: UUID, tender_id: UUID) -> PrivateOpportunity | None:
+        row = await self.session.get(PrivateOpportunity, opportunity_id)
+        if row is None:
+            return None
+        row.linked_tender_id = tender_id
+        row.status = PrivateOpportunityStatus.PROMOTED
+        await self.session.commit()
+        await self.session.refresh(row)
+        return row
+
     async def set_status(
         self,
         opportunity_id: UUID,

@@ -49,6 +49,7 @@ from src.repositories.private_source_repository import (
     PrivateSourceRepository,
 )
 from src.repositories.tender_qualification_repository import CompanyProfileRepository
+from src.repositories.tender_repository import TenderRepository, build_manual_tender
 from src.scrapers.base_scraper import (
     BaseScraper,
     RobotsDeniedError,
@@ -1901,6 +1902,129 @@ class PrivateProcurementService:
             logger.warning("private status audit failed", exc_info=True)
         return private_opportunity_payload(row)
 
+    async def convert_to_tender(
+        self,
+        opportunity_id: UUID,
+        *,
+        actor: str,
+        owner: str | None = None,
+        title: str | None = None,
+        description: str | None = None,
+        buyer_name: str | None = None,
+        deadline_at: datetime | None = None,
+        cpv_codes: Sequence[str] | None = None,
+        bundesland: str | None = None,
+        positions: Sequence[Mapping[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Convert a private-sector lead into a formal MANUAL Tender ready for RFQ & pricing."""
+
+        row = await self.repository.get(opportunity_id)
+        if row is None:
+            raise LookupError("private opportunity not found")
+        tenders = TenderRepository(self.session)
+        if row.linked_tender_id is not None:
+            existing = await tenders.get(row.linked_tender_id)
+            if existing is not None:
+                return {
+                    "tender_id": str(existing.tender.id),
+                    "tender": existing.tender.model_dump(mode="json"),
+                    "opportunity": private_opportunity_payload(row),
+                    "created": False,
+                }
+
+        resolved_title = (title or row.title or f"{row.company_name} – Private RFQ").strip()[:512]
+        resolved_buyer = (buyer_name or row.company_name).strip()[:256]
+        resolved_description = description if description is not None else row.description
+        resolved_bundesland = bundesland if bundesland is not None else row.bundesland
+        resolved_cpvs = list(cpv_codes) if cpv_codes is not None else list(row.cpv_codes or [])
+        resolved_deadline = deadline_at
+        if resolved_deadline is None and row.deadline_date is not None:
+            resolved_deadline = datetime(
+                row.deadline_date.year,
+                row.deadline_date.month,
+                row.deadline_date.day,
+                23,
+                59,
+                tzinfo=UTC,
+            )
+
+        resolved_positions: list[dict[str, Any]]
+        if positions:
+            resolved_positions = [dict(pos) for pos in positions]
+        else:
+            default_short = (
+                resolved_title
+                or ", ".join(row.matched_keywords or [])
+                or f"Supply inquiry – {resolved_buyer}"
+            )[:512]
+            resolved_positions = [
+                {
+                    "pos_nr": "1",
+                    "short_text": default_short,
+                    "long_text": resolved_description,
+                    "quantity": Decimal("1"),
+                    "unit": "STUECK",
+                    "cpv_code": resolved_cpvs[0] if resolved_cpvs else None,
+                }
+            ]
+
+        tender = build_manual_tender(
+            title=resolved_title,
+            description=resolved_description,
+            buyer_name=resolved_buyer,
+            buyer_email=row.contact_email,
+            source_portal="PRIVATE_SECTOR",
+            source_reference=row.source_url[:256] if row.source_url else "PRIVATE_SECTOR",
+            deadline_at=resolved_deadline,
+            cpv_codes=resolved_cpvs,
+            bundesland=resolved_bundesland,
+            owner=owner or actor,
+            positions=resolved_positions,
+            extra_metadata={
+                "private_opportunity_id": str(row.id),
+                "private_record_type": _enum_value(row.record_type),
+                "detail_url": row.source_url,
+            },
+        )
+        stored = await tenders.save(tender)
+        updated = await self.repository.link_tender(row.id, stored.tender.id)
+        try:
+            await self.audit.append(
+                event_type=AuditEventType.PRIVATE_OPPORTUNITY_CONVERTED,
+                actor=actor,
+                entity_type="private_opportunity",
+                entity_id=str(row.id),
+                payload={
+                    "tender_id": str(stored.tender.id),
+                    "tender_number": stored.tender.tender_number,
+                    "company_name": row.company_name,
+                    "owner": stored.tender.owner,
+                    "position_count": len(stored.tender.items),
+                },
+            )
+            await self.audit.append(
+                event_type=AuditEventType.TENDER_INGESTED,
+                actor=actor,
+                entity_type="tender",
+                entity_id=str(stored.tender.id),
+                payload={
+                    "source_portal": "PRIVATE_SECTOR",
+                    "source_format": stored.tender.source_format.value,
+                    "tender_number": stored.tender.tender_number,
+                    "private_opportunity_id": str(row.id),
+                    "owner": stored.tender.owner,
+                    "position_count": len(stored.tender.items),
+                },
+            )
+        except AuditServiceError:
+            logger.warning("private tender conversion audit failed", exc_info=True)
+        return {
+            "tender_id": str(stored.tender.id),
+            "tender": stored.tender.model_dump(mode="json"),
+            "opportunity": private_opportunity_payload(updated or row),
+            "created": True,
+        }
+
 
 def _enum_value(value: Any) -> str:
     return str(getattr(value, "value", value))
@@ -1944,6 +2068,7 @@ def private_opportunity_payload(row: PrivateOpportunity) -> dict[str, Any]:
         "qualification_profile_version": row.qualification_profile_version,
         "linked_supplier_id": str(row.linked_supplier_id) if row.linked_supplier_id else None,
         "linked_customer_id": str(row.linked_customer_id) if row.linked_customer_id else None,
+        "linked_tender_id": str(row.linked_tender_id) if row.linked_tender_id else None,
         "outreach_draft_json": row.outreach_draft_json,
         "raw_metadata": row.raw_metadata or {},
         "discovered_at": row.discovered_at.isoformat() if row.discovered_at else None,

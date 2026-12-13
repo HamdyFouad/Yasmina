@@ -222,7 +222,7 @@ async def reparse_email_message(
     service: EmailAccountService = Depends(get_email_account_service),
 ) -> dict[str, Any]:
     try:
-        message, draft_offer_created, extracted = await service.reparse_message(
+        message, supplier_quote_created, extracted = await service.reparse_message(
             message_id,
             actor=principal.sub,
         )
@@ -232,7 +232,9 @@ async def reparse_email_message(
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     return {
         "status": "extracted" if extracted else "no_quote_found",
-        "draft_offer_created": draft_offer_created,
+        "supplier_quote_created": supplier_quote_created,
+        "supplier_quote_id": str(message.supplier_quote_id) if message.supplier_quote_id else None,
+        "draft_offer_created": False,
         "message": message.as_dict(),
     }
 

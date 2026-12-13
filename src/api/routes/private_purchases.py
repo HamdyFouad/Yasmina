@@ -13,10 +13,12 @@ from src.api.deps import (
     get_audit_service,
     get_email_account_service,
     get_private_purchases_service,
+    get_user_repository,
     require_roles,
 )
 from src.api.exporting import export_response
 from src.api.schemas import (
+    ConvertPrivateToTenderPayload,
     PrivateDiscoveryPayload,
     PrivateOutreachGeneratePayload,
     PrivateOutreachSavePayload,
@@ -28,6 +30,7 @@ from src.api.schemas import (
 )
 from src.api.security import Principal, Role
 from src.models.enums import AuditEventType
+from src.repositories.user_repository import UserRepository
 from src.services.audit_service import AuditService
 from src.services.cpv_registry import resolve_cpv_selection, split_cpv_values
 from src.services.email_accounts import EmailAccountService, EmailAccountServiceError
@@ -442,6 +445,47 @@ async def promote_private_supplier(
 ) -> dict[str, Any]:
     try:
         return await service.promote_supplier(opportunity_id, actor=principal.sub)
+    except LookupError as exc:
+        raise _not_found() from exc
+    except ValueError as exc:
+        raise _value_error(exc) from exc
+
+
+@router.post("/{opportunity_id}/convert-to-tender", status_code=status.HTTP_201_CREATED)
+async def convert_private_opportunity_to_tender(
+    opportunity_id: UUID,
+    payload: ConvertPrivateToTenderPayload | None = None,
+    principal: Principal = Depends(require_roles(*WRITE_ROLES)),
+    service: PrivateProcurementService = Depends(get_private_purchases_service),
+    users: UserRepository = Depends(get_user_repository),
+) -> dict[str, Any]:
+    """Convert a private-sector lead into a formal MANUAL Tender."""
+
+    body = payload or ConvertPrivateToTenderPayload()
+    owner = principal.sub
+    if body.owner_id is not None and principal.has_any((Role.ADMIN,)):
+        target = await users.get_by_username(body.owner_id)
+        if target is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="owner account not found")
+        if not target.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="owner account is inactive",
+            )
+        owner = target.username
+    try:
+        return await service.convert_to_tender(
+            opportunity_id,
+            actor=principal.sub,
+            owner=owner,
+            title=body.title,
+            description=body.description,
+            buyer_name=body.buyer_name,
+            deadline_at=body.deadline_at,
+            cpv_codes=body.cpv_codes,
+            bundesland=body.bundesland,
+            positions=[pos.model_dump() for pos in body.positions] if body.positions is not None else None,
+        )
     except LookupError as exc:
         raise _not_found() from exc
     except ValueError as exc:

@@ -20,7 +20,13 @@ function deliveryLabel(quote: SupplierQuote): string {
 }
 
 function sourceLabel(quote: SupplierQuote): string {
-  return quote.source === 'DASHBOARD' ? 'Dashboard' : 'n8n'
+  if (quote.source === 'DASHBOARD') {
+    return 'Dashboard'
+  }
+  if (quote.source === 'EMAIL') {
+    return 'Email'
+  }
+  return 'n8n'
 }
 
 export function SupplierQuotePanel({
@@ -176,7 +182,15 @@ export function SupplierQuotePanel({
                     {deliveryLabel(quote)}
                   </td>
                   <td data-label="Source" className="px-3 py-2 align-top">
-                    <Badge variant={quote.source === 'DASHBOARD' ? 'secondary' : 'default'}>
+                    <Badge
+                      variant={
+                        quote.source === 'DASHBOARD'
+                          ? 'secondary'
+                          : quote.source === 'EMAIL'
+                            ? 'outline'
+                            : 'default'
+                      }
+                    >
                       {sourceLabel(quote)}
                     </Badge>
                   </td>

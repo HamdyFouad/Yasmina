@@ -4,25 +4,36 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import exists, false, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from src.models.enums import DocumentAccessStatus, QualificationVerdict, TenderStatus
+from src.models.enums import (
+    Currency,
+    DocumentAccessStatus,
+    ProcurementProcedure,
+    QualificationVerdict,
+    TenderSourceFormat,
+    TenderStatus,
+    UnitOfMeasure,
+)
 from src.models.orm import Tender as TenderORM
 from src.models.orm import TenderItem as TenderItemORM
 from src.models.orm import TenderQualification
 from src.models.schemas import Tender, TenderItem
 from src.parsers.gaeb_parser import parse_gaeb
+from src.parsers.normalizers import normalize_unit_of_measure
+from src.services.cpv_registry import normalize_cpv
 from src.services.tender_dedup import tender_fingerprint
 
-__all__ = ["StoredTender", "TenderRepository", "TenderRepositoryError"]
+__all__ = ["StoredTender", "TenderRepository", "TenderRepositoryError", "build_manual_tender"]
 
 
 class TenderRepositoryError(ValueError):
@@ -40,6 +51,120 @@ class StoredTender:
     document_access_reason: str | None = None
     qualification: Any = None
     documents: tuple[Any, ...] = ()
+
+
+def _normalize_manual_unit(raw: str | UnitOfMeasure | None) -> UnitOfMeasure:
+    if isinstance(raw, UnitOfMeasure):
+        return raw
+    if not raw or not str(raw).strip():
+        return UnitOfMeasure.STUECK
+    cleaned = str(raw).strip()
+    try:
+        return UnitOfMeasure(cleaned.upper())
+    except ValueError:
+        pass
+    normalized = normalize_unit_of_measure(cleaned)
+    return normalized if normalized is not UnitOfMeasure.NOT_APPLICABLE else UnitOfMeasure.STUECK
+
+
+def build_manual_tender(
+    *,
+    title: str,
+    buyer_name: str,
+    positions: Sequence[dict[str, Any]],
+    owner: str | None = None,
+    description: str | None = None,
+    buyer_email: str | None = None,
+    tender_number: str | None = None,
+    source_portal: str = "MANUAL",
+    source_reference: str | None = None,
+    deadline_at: datetime | None = None,
+    cpv_codes: Sequence[str] = (),
+    bundesland: str | None = None,
+    vat_rate: Decimal = Decimal("0.19"),
+    currency: Currency = Currency.EUR,
+    extra_metadata: dict[str, Any] | None = None,
+) -> Tender:
+    """Build a strict-validated MANUAL tender and its normalized positions."""
+
+    now = datetime.now(UTC)
+    tender_id = uuid4()
+    prefix = "PRV" if source_portal == "PRIVATE_SECTOR" else "MAN"
+    number = (tender_number or "").strip()[
+        :64
+    ] or f"{prefix}-{now.strftime('%Y%m%d')}-{tender_id.hex[:6].upper()}"
+    if deadline_at is None:
+        deadline = now + timedelta(days=14)
+    elif deadline_at.tzinfo is None:
+        deadline = deadline_at.replace(tzinfo=UTC)
+    else:
+        deadline = deadline_at.astimezone(UTC)
+
+    normalized_cpvs: list[str] = []
+    for raw_code in cpv_codes:
+        parsed_code = normalize_cpv(str(raw_code))
+        if parsed_code and parsed_code not in normalized_cpvs:
+            normalized_cpvs.append(parsed_code)
+
+    items: list[TenderItem] = []
+    for index, raw_pos in enumerate(positions, start=1):
+        pos_nr = str(raw_pos.get("pos_nr") or raw_pos.get("position_number") or index).strip()[:64] or str(
+            index
+        )
+        short_text = str(raw_pos.get("short_text") or "").strip()[:512]
+        long_text_raw = raw_pos.get("long_text")
+        long_text = (
+            str(long_text_raw).strip() if long_text_raw is not None and str(long_text_raw).strip() else None
+        )
+        quantity = raw_pos.get("quantity")
+        if not isinstance(quantity, Decimal):
+            quantity = Decimal(str(quantity))
+        unit = _normalize_manual_unit(raw_pos.get("unit"))
+        pos_cpv_raw = raw_pos.get("cpv_code")
+        pos_cpv = normalize_cpv(str(pos_cpv_raw)) if pos_cpv_raw else None
+        if pos_cpv and pos_cpv not in normalized_cpvs:
+            normalized_cpvs.append(pos_cpv)
+        items.append(
+            TenderItem(
+                tender_id=tender_id,
+                position_number=pos_nr,
+                short_text=short_text,
+                long_text=long_text,
+                quantity=quantity,
+                unit=unit,
+                cpv_code=pos_cpv,
+            )
+        )
+
+    metadata: dict[str, Any] = {"source_portal": source_portal}
+    if bundesland and bundesland.strip():
+        metadata["bundesland"] = bundesland.strip()[:64]
+    if extra_metadata:
+        metadata.update(extra_metadata)
+
+    return Tender(
+        id=tender_id,
+        tender_number=number,
+        title=title.strip()[:512],
+        description=description.strip() if description and description.strip() else None,
+        client_name=buyer_name.strip()[:256],
+        client_contact_email=buyer_email.strip() if buyer_email and buyer_email.strip() else None,
+        procedure=ProcurementProcedure.DIRECT_AWARD,
+        source_format=TenderSourceFormat.MANUAL,
+        source_reference=(source_reference or source_portal)[:256],
+        owner=owner[:128] if owner else None,
+        cpv_codes=normalized_cpvs,
+        publication_date=date.today(),
+        published_at=now,
+        submission_deadline=deadline,
+        currency=currency,
+        status=TenderStatus.PUBLISHED,
+        vat_rate=vat_rate,
+        items=items,
+        metadata=metadata,
+        created_at=now,
+        updated_at=now,
+    )
 
 
 def _item_to_orm(item: TenderItem, tender_id: UUID) -> TenderItemORM:
@@ -202,7 +327,12 @@ class TenderRepository:
         if source_object:
             metadata["_source_object"] = source_object
         stored_tender = tender.model_copy(update={"metadata": metadata})
-        orm = tender_to_orm(stored_tender, dedup_hash=tender_fingerprint(stored_tender))
+        dedup_hash = (
+            None
+            if stored_tender.source_format is TenderSourceFormat.MANUAL
+            else tender_fingerprint(stored_tender)
+        )
+        orm = tender_to_orm(stored_tender, dedup_hash=dedup_hash)
         self.session.add(orm)
         try:
             if commit:

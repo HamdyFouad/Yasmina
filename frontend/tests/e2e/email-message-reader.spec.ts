@@ -229,7 +229,13 @@ test('scanned PDF attachments explain why no quote was found', async ({ page }) 
     reparseCalls += 1
     await route.fulfill({
       status: 200,
-      json: { status: 'no_quote_found', draft_offer_created: false, message: scannedMessage },
+      json: {
+        status: 'no_quote_found',
+        supplier_quote_created: false,
+        supplier_quote_id: null,
+        draft_offer_created: false,
+        message: scannedMessage,
+      },
     })
   })
 
@@ -237,7 +243,7 @@ test('scanned PDF attachments explain why no quote was found', async ({ page }) 
   await expect(page.getByText('No quote found', { exact: true }).first()).toBeVisible()
   await expect(page.getByText(/no text layer \(scanned image\)/).first()).toBeVisible()
 
-  await page.getByRole('button', { name: 'Re-parse & Create Draft Offer' }).click()
+  await page.getByRole('button', { name: 'Re-parse & Sync Supplier Quote' }).click()
   await expect(page.getByText('No quote found in the PDF text', { exact: true })).toBeVisible()
   await expect(page.getByText(/scan-Q-2026-001\.pdf: PDF has no text layer/).first()).toBeVisible()
   expect(reparseCalls).toBe(1)

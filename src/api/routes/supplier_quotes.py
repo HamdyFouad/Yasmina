@@ -50,10 +50,16 @@ def _ensure_tender_access(tender: StoredTender, principal: Principal) -> None:
 
 
 def _quote_payload(quote: SupplierQuote) -> dict[str, Any]:
-    manual = str(quote.raw_extraction.get("source", "")).lower() in {"dashboard", "manual"}
+    raw_source = str(quote.raw_extraction.get("source", "")).lower()
+    if raw_source in {"dashboard", "manual"}:
+        source = "DASHBOARD"
+    elif raw_source == "email":
+        source = "EMAIL"
+    else:
+        source = "N8N"
     return {
         **quote.model_dump(mode="json"),
-        "source": "DASHBOARD" if manual else "N8N",
+        "source": source,
         "line_count": len(quote.lines),
     }
 

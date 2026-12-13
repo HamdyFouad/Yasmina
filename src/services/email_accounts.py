@@ -48,7 +48,7 @@ from src.services.email_oauth import (
     ZohoOAuthError,
     is_expiring,
 )
-from src.services.email_quote_drafts import create_draft_offer_from_quote
+from src.services.email_quote_drafts import upsert_supplier_quote_from_email
 from src.services.email_quote_parser import (
     EmailQuoteParser,
     ParsedEmailQuote,
@@ -105,6 +105,7 @@ class EmailSyncResult:
     attachments_scanned: int = 0
     quotes_extracted: int = 0
     draft_offers_created: int = 0
+    supplier_quotes_created: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -117,6 +118,7 @@ class EmailSyncResult:
             "attachments_scanned": self.attachments_scanned,
             "quotes_extracted": self.quotes_extracted,
             "draft_offers_created": self.draft_offers_created,
+            "supplier_quotes_created": self.supplier_quotes_created,
         }
 
 
@@ -469,6 +471,7 @@ class EmailAccountService:
         attachments_scanned = 0
         quotes_extracted = 0
         draft_offers_created = 0
+        supplier_quotes_created = 0
         last_received = cursor
         seen: set[str] = set()
         # Oldest first: a later reply in the same thread can then supersede the
@@ -553,7 +556,7 @@ class EmailAccountService:
                 if last_received is None or summary.received_at > last_received:
                     last_received = summary.received_at
                 if direction is EmailDirection.INBOUND and tender_id is not None:
-                    parsed, created = await self._parse_and_create_draft(
+                    parsed, created = await self._parse_and_upsert_supplier_quote(
                         account,
                         row=row,
                         actor=actor,
@@ -565,7 +568,7 @@ class EmailAccountService:
                     if parsed.status is EmailQuoteParseStatus.EXTRACTED:
                         quotes_extracted += 1
                     if created:
-                        draft_offers_created += 1
+                        supplier_quotes_created += 1
             except (EmailReauthRequired, EmailNotFoundError):
                 raise
             except Exception:
@@ -604,6 +607,7 @@ class EmailAccountService:
                 "attachments_scanned": attachments_scanned,
                 "quotes_extracted": quotes_extracted,
                 "draft_offers_created": draft_offers_created,
+                "supplier_quotes_created": supplier_quotes_created,
                 "last_received_at": last_received.isoformat() if last_received else None,
             },
         )
@@ -617,6 +621,7 @@ class EmailAccountService:
             attachments_scanned=attachments_scanned,
             quotes_extracted=quotes_extracted,
             draft_offers_created=draft_offers_created,
+            supplier_quotes_created=supplier_quotes_created,
         )
 
     async def _fetch_summaries(
@@ -816,7 +821,7 @@ class EmailAccountService:
             metadata.append(entry)
         return tuple(metadata), tuple(texts), scanned
 
-    async def _parse_and_create_draft(
+    async def _parse_and_upsert_supplier_quote(
         self,
         account: ConnectedEmailAccount,
         *,
@@ -827,7 +832,10 @@ class EmailAccountService:
         body_html: str | None,
         attachments: tuple[QuoteAttachmentText, ...],
     ) -> tuple[ParsedEmailQuote, bool]:
-        if row.quote_parse_status == EmailQuoteParseStatus.EXTRACTED.value and row.draft_offer_id is not None:
+        if (
+            row.quote_parse_status == EmailQuoteParseStatus.EXTRACTED.value
+            and row.supplier_quote_id is not None
+        ):
             parsed = ParsedEmailQuote(
                 status=EmailQuoteParseStatus.EXTRACTED,
                 quote=ExtractedSupplierQuote.model_validate(row.parsed_quote_json or {}),
@@ -849,12 +857,12 @@ class EmailAccountService:
             row.id,
             parsed_quote_json=parsed.as_json(),
             quote_parse_status=parsed.status.value,
-            draft_offer_id=row.draft_offer_id,
+            supplier_quote_id=row.supplier_quote_id,
         )
-        draft_offer_id = row.draft_offer_id
+        supplier_quote_id = row.supplier_quote_id
         created = False
         if parsed.status is EmailQuoteParseStatus.EXTRACTED:
-            draft_offer_id, created = await create_draft_offer_from_quote(
+            supplier_quote_id, created = await upsert_supplier_quote_from_email(
                 self.session,
                 message=row,
                 quote=parsed.quote,
@@ -862,12 +870,12 @@ class EmailAccountService:
                 actor=actor,
                 audit=self.audit,
             )
-            if draft_offer_id is not None and draft_offer_id != row.draft_offer_id:
+            if supplier_quote_id is not None and supplier_quote_id != row.supplier_quote_id:
                 await self.messages.update_quote_parse(
                     row.id,
                     parsed_quote_json=parsed.as_json(),
                     quote_parse_status=parsed.status.value,
-                    draft_offer_id=draft_offer_id,
+                    supplier_quote_id=supplier_quote_id,
                 )
         return parsed, created
 
@@ -936,12 +944,12 @@ class EmailAccountService:
             row.id,
             parsed_quote_json=parsed.as_json(),
             quote_parse_status=parsed.status.value,
-            draft_offer_id=row.draft_offer_id,
+            supplier_quote_id=row.supplier_quote_id,
         )
-        draft_offer_id = row.draft_offer_id
+        supplier_quote_id = row.supplier_quote_id
         created = False
         if parsed.status is EmailQuoteParseStatus.EXTRACTED:
-            draft_offer_id, created = await create_draft_offer_from_quote(
+            supplier_quote_id, created = await upsert_supplier_quote_from_email(
                 self.session,
                 message=row,
                 quote=parsed.quote,
@@ -949,12 +957,12 @@ class EmailAccountService:
                 actor=actor,
                 audit=self.audit,
             )
-            if draft_offer_id is not None and draft_offer_id != row.draft_offer_id:
+            if supplier_quote_id is not None and supplier_quote_id != row.supplier_quote_id:
                 await self.messages.update_quote_parse(
                     row.id,
                     parsed_quote_json=parsed.as_json(),
                     quote_parse_status=parsed.status.value,
-                    draft_offer_id=draft_offer_id,
+                    supplier_quote_id=supplier_quote_id,
                 )
         await self.audit.append(
             event_type=AuditEventType.EMAIL_SYNCED,
@@ -964,7 +972,7 @@ class EmailAccountService:
             payload={
                 "action": "reparse",
                 "quote_parse_status": parsed.status.value,
-                "draft_offer_id": str(draft_offer_id) if draft_offer_id else None,
+                "supplier_quote_id": str(supplier_quote_id) if supplier_quote_id else None,
             },
         )
         views = await self.messages.list_messages(message_id=row.id, limit=1)
@@ -1249,6 +1257,9 @@ class EmailAccountService:
             matched_tender_id=row.matched_tender_id,
             matched_tender_number=None,
             created_at=row.created_at,
+            supplier_quote_id=row.supplier_quote_id,
+            supplier_quote_reference=None,
+            supplier_quote_status=None,
         )
 
     async def disconnect(self, account_id: UUID, *, actor: str) -> ConnectedEmailAccountView:

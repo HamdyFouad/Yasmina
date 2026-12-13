@@ -51,9 +51,9 @@ export function EmailQuoteCard({ message }: { message: EmailMessage }) {
       )
       if (result.status === 'extracted') {
         toast.success(
-          result.draft_offer_created
-            ? 'Supplier quote extracted and draft offer created'
-            : 'Supplier quote re-parsed',
+          result.supplier_quote_created
+            ? 'Supplier quote extracted and linked to tender'
+            : 'Supplier quote updated from e-mail',
           {
             description:
               parsedAttachments.length > 0
@@ -76,6 +76,9 @@ export function EmailQuoteCard({ message }: { message: EmailMessage }) {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['email-messages'] }),
         queryClient.invalidateQueries({ queryKey: ['email-accounts'] }),
+        queryClient.invalidateQueries({ queryKey: ['supplier-quotes'] }),
+        queryClient.invalidateQueries({ queryKey: ['tender'] }),
+        queryClient.invalidateQueries({ queryKey: ['tenders'] }),
         queryClient.invalidateQueries({ queryKey: ['offers'] }),
         queryClient.invalidateQueries({ queryKey: ['notifications'] }),
       ])
@@ -219,7 +222,26 @@ export function EmailQuoteCard({ message }: { message: EmailMessage }) {
       )}
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        {message.draft_offer_id !== null ? (
+        {message.supplier_quote_id !== undefined && message.supplier_quote_id !== null ? (
+          <>
+            <Button asChild size="sm">
+              <Link to={`/tenders?tender=${message.matched_tender_id}`}>
+                <FileCheck2 aria-hidden="true" />
+                View Supplier Quote on Tender
+              </Link>
+            </Button>
+            {message.supplier_quote_reference !== undefined &&
+            message.supplier_quote_reference !== null ? (
+              <Badge variant="secondary">
+                {message.supplier_quote_reference}
+                {message.supplier_quote_status !== undefined &&
+                message.supplier_quote_status !== null
+                  ? ` · ${titleCase(message.supplier_quote_status)}`
+                  : ''}
+              </Badge>
+            ) : null}
+          </>
+        ) : message.draft_offer_id !== null ? (
           <>
             <Button asChild size="sm">
               <Link to={`/offers?offer=${message.draft_offer_id}`}>
@@ -238,7 +260,7 @@ export function EmailQuoteCard({ message }: { message: EmailMessage }) {
           </>
         ) : extracted ? (
           <p className="text-xs text-muted-foreground">
-            The quote is extracted, but no draft offer is linked yet.
+            The quote is extracted, but no supplier quote record is linked yet.
           </p>
         ) : null}
 
@@ -255,7 +277,7 @@ export function EmailQuoteCard({ message }: { message: EmailMessage }) {
             ) : (
               <RefreshCw aria-hidden="true" />
             )}
-            Re-parse &amp; Create Draft Offer
+            Re-parse &amp; Sync Supplier Quote
           </Button>
         ) : null}
       </div>

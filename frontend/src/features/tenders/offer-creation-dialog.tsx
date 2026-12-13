@@ -335,12 +335,17 @@ export function OfferCreationDialog({
   const [costs, setCosts] = React.useState<Record<string, string>>(() =>
     Object.fromEntries(tender.items.map((item) => [item.id, ''])),
   )
-  const [selectedQuoteId, setSelectedQuoteId] = React.useState('manual')
+  const [selectedQuoteId, setSelectedQuoteId] = React.useState('auto')
   const quotes = useQuery({
     queryKey: ['supplier-quotes', tender.id],
     queryFn: () => fetchSupplierQuotes(tender.id, { limit: 50 }),
   })
-  const selectedQuote = quotes.data?.quotes.find((quote) => quote.id === selectedQuoteId)
+  const availableQuotes = quotes.data?.quotes ?? []
+  // Prefer the synced/persisted supplier quote automatically; "manual" stays a
+  // deliberate choice once the operator selects it.
+  const effectiveQuoteId =
+    selectedQuoteId === 'auto' ? (availableQuotes[0]?.id ?? 'manual') : selectedQuoteId
+  const selectedQuote = availableQuotes.find((quote) => quote.id === effectiveQuoteId)
   const quoteLines = React.useMemo(() => quoteLineMap(selectedQuote), [selectedQuote])
   const missingItems = tender.items.filter((item) => !quoteLines.has(item.id))
   const coveredCount = tender.items.length - missingItems.length
@@ -725,7 +730,7 @@ export function OfferCreationDialog({
                 >
                   {({ describedBy }) => (
                     <Select
-                      value={selectedQuoteId}
+                      value={effectiveQuoteId}
                       onValueChange={setSelectedQuoteId}
                       disabled={create.isPending}
                     >

@@ -2169,6 +2169,12 @@ class EmailMessage(Base):
         ForeignKey("customer_offers.id", ondelete="SET NULL"),
         nullable=True,
     )
+    supplier_quote_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("supplier_quotes.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     matched_supplier_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
         ForeignKey("suppliers.id", ondelete="SET NULL"),
@@ -2388,6 +2394,12 @@ class PrivateOpportunity(Base, TimestampMixin):
     linked_customer_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
         ForeignKey("customers.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    linked_tender_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("tenders.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )

@@ -6,7 +6,7 @@ import re
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,24 +18,29 @@ from src.models.enums import (
     Currency,
     CustomerOfferStatus,
     EmailDirection,
+    SupplierQuoteStatus,
     UnitOfMeasure,
 )
 from src.models.orm import CustomerOffer as CustomerOfferORM
 from src.models.orm import EmailMessage
+from src.models.orm import Supplier as SupplierORM
 from src.models.schemas import (
     CustomerOffer,
     CustomerOfferLine,
+    SupplierQuote,
+    SupplierQuoteLine,
     Tender,
     TenderItem,
     q2,
     q4,
 )
 from src.repositories.offer_repository import OfferRepository, OfferRepositoryConflict
+from src.repositories.supplier_quote_repository import SupplierQuoteRepository
 from src.repositories.tender_repository import TenderRepository
 from src.services.audit_service import AuditService
 from src.services.email_quote_parser import quote_valid_until
 
-__all__ = ["create_draft_offer_from_quote"]
+__all__ = ["create_draft_offer_from_quote", "upsert_supplier_quote_from_email"]
 
 _UNIT_ALIASES: tuple[tuple[UnitOfMeasure, tuple[str, ...]], ...] = (
     (UnitOfMeasure.KARTON, ("karton", "carton", "box")),
@@ -419,3 +424,217 @@ async def create_draft_offer_from_quote(
     )
     await session.commit()
     return stored.offer.id, True
+
+
+_MOQ_NUMBER_RE = re.compile(r"(\d+(?:[.,]\d+)?)")
+
+
+def _parse_moq(raw: str | None) -> Decimal | None:
+    if not raw:
+        return None
+    match = _MOQ_NUMBER_RE.search(raw)
+    if match is None:
+        return None
+    return _decimal(match.group(1))
+
+
+def _currency(raw: str | None, fallback: Currency) -> Currency:
+    if not raw:
+        return fallback
+    cleaned = raw.strip().upper()
+    if cleaned == "€":
+        return Currency.EUR
+    try:
+        return Currency(cleaned)
+    except ValueError:
+        return fallback
+
+
+def _supplier_quote_reference(message: EmailMessage, quote: ExtractedSupplierQuote) -> str:
+    if quote.quote_reference and quote.quote_reference.strip():
+        return quote.quote_reference.strip()[:128]
+    return f"EMAIL-{message.id.hex[:12].upper()}"
+
+
+def _supplier_quote_lines(
+    quote: ExtractedSupplierQuote,
+    tender: Tender,
+    quote_id: UUID,
+) -> tuple[list[SupplierQuoteLine], int]:
+    lines: list[SupplierQuoteLine] = []
+    defaulted_quantities = 0
+    quote_moq = _parse_moq(quote.minimum_order_quantity)
+    single_item = tender.items[0] if len(tender.items) == 1 else None
+
+    for index, line in enumerate(quote.line_items, start=1):
+        tender_item = _tender_item_for(line, tender)
+        if tender_item is None and single_item is not None and len(quote.line_items) == 1:
+            tender_item = single_item
+        quantity = _decimal(line.quantity) or (tender_item.quantity if tender_item is not None else None)
+        if quantity is None:
+            quantity = Decimal("1")
+            defaulted_quantities += 1
+        unit = (
+            _unit(line.unit)
+            or (tender_item.unit if tender_item is not None else None)
+            or UnitOfMeasure.NOT_APPLICABLE
+        )
+        price = _decimal(line.unit_price_net)
+        if price is None and line.total_net:
+            total = _decimal(line.total_net)
+            if total is not None and quantity > 0:
+                price = total / quantity
+        if price is None:
+            continue
+        unit_price = q4(price)
+        line_moq = _parse_moq(line.minimum_order_quantity) or quote_moq
+        line_notes_parts: list[str] = []
+        if line.source:
+            line_notes_parts.append(f"Source: {line.source}")
+        if line.lead_time_text:
+            line_notes_parts.append(f"Lead time: {line.lead_time_text}")
+        lines.append(
+            SupplierQuoteLine(
+                supplier_quote_id=quote_id,
+                line_number=len(lines) + 1,
+                description=(line.description or f"Position {index}")[:512],
+                tender_item_id=tender_item.id if tender_item is not None else None,
+                quantity=quantity,
+                unit=unit,
+                unit_price_net=unit_price,
+                moq=line_moq,
+                delivery_days=quote.lead_time_days,
+                notes="; ".join(line_notes_parts)[:4000] if line_notes_parts else None,
+                attributes={
+                    "source": line.source,
+                    "position_number": line.position_number,
+                },
+            )
+        )
+
+    if lines:
+        return lines, defaulted_quantities
+
+    total = _decimal(quote.total_amount_net)
+    if total is None:
+        return [], 0
+    return [
+        SupplierQuoteLine(
+            supplier_quote_id=quote_id,
+            line_number=1,
+            description=f"Supplier quotation total – {tender.tender_number}"[:512],
+            tender_item_id=single_item.id if single_item is not None else None,
+            quantity=Decimal("1"),
+            unit=single_item.unit if single_item is not None else UnitOfMeasure.NOT_APPLICABLE,
+            unit_price_net=q4(total),
+            moq=quote_moq,
+            delivery_days=quote.lead_time_days,
+            notes=f"Lead time: {quote.lead_time_text}"[:4000] if quote.lead_time_text else None,
+            attributes={"source": "email_total"},
+        )
+    ], 0
+
+
+async def upsert_supplier_quote_from_email(
+    session: AsyncSession,
+    *,
+    message: EmailMessage,
+    quote: ExtractedSupplierQuote,
+    settings: Settings,
+    actor: str,
+    audit: AuditService | None = None,
+) -> tuple[UUID | None, bool]:
+    """Create or idempotently update a SupplierQuote from a parsed supplier e-mail.
+
+    Returns ``(supplier_quote_id, created)``. Re-parsing the same message updates
+    the linked ``SupplierQuote`` in place rather than duplicating rows or creating
+    a 0%-margin ``CustomerOffer`` draft.
+    """
+
+    tender_id = message.matched_tender_id
+    if tender_id is None:
+        return None, False
+    stored_tender: Any = await TenderRepository(session).get(tender_id)
+    if stored_tender is None:
+        return None, False
+
+    tender: Tender = stored_tender.tender
+    quote_id = message.supplier_quote_id or uuid4()
+    lines, defaulted_quantities = _supplier_quote_lines(quote, tender, quote_id)
+    if not lines:
+        return None, False
+
+    supplier_name = (message.from_name or message.from_email or "Email Supplier").strip()[:256]
+    if message.matched_supplier_id is not None:
+        supplier_row = await session.get(SupplierORM, message.matched_supplier_id)
+        if supplier_row is not None and supplier_row.name.strip():
+            supplier_name = supplier_row.name.strip()[:256]
+
+    pdf_sources = list(
+        dict.fromkeys(line.source for line in quote.line_items if line.source.startswith("PDF attachment:"))
+    )
+    computed_total = q2(sum((line.quantity * line.unit_price_net for line in lines), start=Decimal("0.00")))
+    supplier_quote = SupplierQuote(
+        id=quote_id,
+        supplier_id=message.matched_supplier_id,
+        supplier_name=supplier_name,
+        supplier_contact_email=message.from_email,
+        quote_reference=_supplier_quote_reference(message, quote),
+        tender_id=tender.id,
+        status=SupplierQuoteStatus.RECEIVED,
+        currency=_currency(quote.currency, tender.currency),
+        valid_until=quote_valid_until(
+            quote.quotation_validity,
+            default_days=settings.offer_validity_days,
+        ),
+        payment_terms=(quote.payment_terms or None) and quote.payment_terms[:256],
+        delivery_days=quote.lead_time_days,
+        lines=lines,
+        total_net=computed_total,
+        source_document=(pdf_sources[0] if pdf_sources else f"email:{message.id}")[:256],
+        raw_extraction={
+            "source": "email",
+            "email_message_id": str(message.id),
+            "provider_thread_id": message.provider_thread_id,
+            "subject": message.subject,
+            "confidence": quote.confidence,
+            "lead_time_text": quote.lead_time_text,
+            "quotation_validity": quote.quotation_validity,
+            "defaulted_quantities": defaulted_quantities,
+            "source_evidence": list(quote.source_evidence[:8]),
+            "source_attachments": pdf_sources[:5],
+        },
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+
+    quotes_repo = SupplierQuoteRepository(session)
+    stored = await quotes_repo.upsert_from_email(
+        supplier_quote,
+        existing_quote_id=message.supplier_quote_id,
+        email_message_id=str(message.id),
+    )
+    message.supplier_quote_id = stored.quote_id
+
+    service = audit or AuditService(session)
+    await service.append(
+        event_type=AuditEventType.SUPPLIER_QUOTE_INGESTED,
+        actor=actor,
+        entity_type="supplier_quote",
+        entity_id=str(stored.quote_id),
+        payload={
+            "source": "email",
+            "action": "created" if stored.created else "updated",
+            "email_message_id": str(message.id),
+            "supplier_id": str(message.matched_supplier_id) if message.matched_supplier_id else None,
+            "tender_id": str(tender_id),
+            "quote_reference": supplier_quote.quote_reference,
+            "line_count": len(lines),
+            "total_net": str(computed_total),
+            "confidence": quote.confidence,
+            "source_attachments": pdf_sources[:5],
+        },
+        commit=False,
+    )
+    await session.commit()
+    return stored.quote_id, stored.created

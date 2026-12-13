@@ -305,3 +305,116 @@ class SupplierQuoteRepository:
                 f"supplier quote {quote.quote_reference!r} conflicts with existing data"
             ) from exc
         return StoredSupplierQuote(quote_id=quote.id, created=True)
+
+    async def upsert_from_email(
+        self,
+        quote: SupplierQuote,
+        *,
+        existing_quote_id: UUID | None = None,
+        email_message_id: str | None = None,
+    ) -> StoredSupplierQuote:
+        """Create or idempotently update a supplier quote extracted from an e-mail."""
+
+        await self._validate_references(quote)
+        supplier = await self._supplier(quote)
+
+        existing: SupplierQuoteORM | None = None
+        if existing_quote_id is not None:
+            existing = (
+                await self.session.execute(
+                    select(SupplierQuoteORM)
+                    .where(SupplierQuoteORM.id == existing_quote_id)
+                    .options(selectinload(SupplierQuoteORM.lines).selectinload(SupplierQuoteLineORM.tiers))
+                )
+            ).scalar_one_or_none()
+
+        if existing is None:
+            by_ref = (
+                await self.session.execute(
+                    select(SupplierQuoteORM)
+                    .where(
+                        SupplierQuoteORM.supplier_id == supplier.id,
+                        SupplierQuoteORM.quote_reference == quote.quote_reference,
+                    )
+                    .options(selectinload(SupplierQuoteORM.lines).selectinload(SupplierQuoteLineORM.tiers))
+                )
+            ).scalar_one_or_none()
+            if by_ref is not None:
+                same_message = (
+                    email_message_id is not None
+                    and str((by_ref.raw_extraction or {}).get("email_message_id") or "") == email_message_id
+                )
+                if same_message:
+                    existing = by_ref
+                elif email_message_id:
+                    suffix = email_message_id.replace("-", "")[:8].upper()
+                    disambiguated = f"{quote.quote_reference[:118]}-{suffix}"[:128]
+                    quote = quote.model_copy(update={"quote_reference": disambiguated})
+
+        if existing is not None:
+            now = datetime.now(UTC)
+            existing.supplier_id = supplier.id
+            existing.supplier_name = quote.supplier_name
+            existing.supplier_contact_email = (
+                str(quote.supplier_contact_email) if quote.supplier_contact_email else None
+            )
+            existing.tender_id = quote.tender_id
+            existing.currency = quote.currency
+            existing.valid_until = quote.valid_until
+            existing.payment_terms = quote.payment_terms
+            existing.incoterms = quote.incoterms
+            existing.delivery_days = quote.delivery_days
+            existing.total_net = quote.total_net
+            existing.source_document = quote.source_document
+            existing.raw_extraction = dict(quote.raw_extraction)
+            existing.updated_at = now
+            if existing.status is not SupplierQuoteStatus.ACCEPTED:
+                existing.lines.clear()
+                await self.session.flush()
+                for line in quote.lines:
+                    existing.lines.append(
+                        SupplierQuoteLineORM(
+                            id=line.id,
+                            supplier_quote_id=existing.id,
+                            line_number=line.line_number,
+                            description=line.description,
+                            tender_item_id=line.tender_item_id,
+                            material=line.material,
+                            color=line.color,
+                            glove_size=line.glove_size,
+                            quantity=line.quantity,
+                            unit=line.unit,
+                            unit_price_net=line.unit_price_net,
+                            moq=line.moq,
+                            pack_size=line.pack_size,
+                            gtin=line.gtin,
+                            delivery_days=line.delivery_days,
+                            notes=line.notes,
+                            attributes=dict(line.attributes),
+                            is_accepted=False,
+                            accepted_at=None,
+                            tiers=[
+                                SupplierQuoteTierORM(
+                                    min_quantity=tier.min_quantity,
+                                    unit_price_net=tier.unit_price_net,
+                                )
+                                for tier in line.tiers
+                            ],
+                        )
+                    )
+            try:
+                await self.session.flush()
+            except IntegrityError as exc:
+                raise SupplierQuoteRepositoryError(
+                    f"supplier quote {quote.quote_reference!r} could not be updated"
+                ) from exc
+            return StoredSupplierQuote(quote_id=existing.id, created=False)
+
+        self.session.add(self._orm(quote, supplier))
+        try:
+            await self.session.flush()
+        except IntegrityError as exc:
+            raise SupplierQuoteRepositoryError(
+                f"supplier quote {quote.quote_reference!r} conflicts with existing data"
+            ) from exc
+        return StoredSupplierQuote(quote_id=quote.id, created=True)

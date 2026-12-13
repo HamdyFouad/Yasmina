@@ -21,9 +21,9 @@ from src.integrations.clamav_client import ClamAVResult
 from src.models.enums import (
     AuditEventType,
     Currency,
-    CustomerOfferStatus,
     EmailAccountStatus,
     ProcurementProcedure,
+    SupplierQuoteStatus,
     TenderSourceFormat,
     TenderStatus,
     UnitOfMeasure,
@@ -32,12 +32,13 @@ from src.models.orm import (
     AuditLog,
     CustomerOffer,
     Supplier,
+    SupplierQuote,
     Tender,
     TenderItem,
 )
 from src.repositories.email_repository import EmailAccountRepository
 from src.repositories.notification_repository import NotificationRepository
-from src.repositories.offer_repository import OfferRepository
+from src.repositories.supplier_quote_repository import SupplierQuoteRepository
 from src.services.email_accounts import EmailAccountService, EmailAccountServiceError
 from src.services.email_oauth import (
     EmailTokenCipher,
@@ -146,10 +147,10 @@ class FakeMail:
         return {"messageId": "out-2"}
 
 
-async def test_sync_survives_a_failed_draft_offer_without_masking_the_error(
+async def test_sync_survives_a_failed_supplier_quote_without_masking_the_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A failing quote draft must not expire ORM state and crash the sync loop."""
+    """A failing quote upsert must not expire ORM state and crash the sync loop."""
 
     suffix = datetime.now(UTC).strftime("%H%M%S%f")
     config = settings()
@@ -203,10 +204,10 @@ async def test_sync_survives_a_failed_draft_offer_without_masking_the_error(
                 cipher=cipher,
             )
 
-            async def failing_draft(*args: object, **kwargs: object) -> None:
-                raise ValueError("draft offer validation failed")
+            async def failing_quote(*args: object, **kwargs: object) -> None:
+                raise ValueError("supplier quote validation failed")
 
-            monkeypatch.setattr(service, "_parse_and_create_draft", failing_draft)
+            monkeypatch.setattr(service, "_parse_and_upsert_supplier_quote", failing_quote)
 
             result = await service.sync_account(account.id, actor="test")
 
@@ -459,7 +460,8 @@ async def test_email_sync_creates_one_draft_offer_for_extracted_quote() -> None:
 
             first = await service.sync_account(account.id, actor="test")
             assert first.quotes_extracted == 1
-            assert first.draft_offers_created == 1
+            assert first.supplier_quotes_created == 1
+            assert first.draft_offers_created == 0
 
             messages = await service.messages.list_messages(tender_id=tender_id)
             assert len(messages) == 1
@@ -467,32 +469,31 @@ async def test_email_sync_creates_one_draft_offer_for_extracted_quote() -> None:
             assert message.quote_parse_status == "extracted"
             assert message.parsed_quote_json is not None
             assert message.parsed_quote_json["line_items"][0]["unit_price_net"] == "25.6"
-            assert message.draft_offer_id is not None
-            assert message.draft_offer_number is not None
-            assert message.draft_offer_number.startswith("DRAFT-")
+            assert message.draft_offer_id is None
+            assert message.supplier_quote_id is not None
+            assert message.supplier_quote_reference is not None
+            assert message.supplier_quote_status == "RECEIVED"
 
-            offers = OfferRepository(session)
-            stored = await offers.get_by_number(message.draft_offer_number)
-            assert stored is not None
-            offer = stored.offer
-            assert offer.status is CustomerOfferStatus.DRAFT
-            assert offer.tender_id == tender_id
-            assert offer.total_net == Decimal("256.00")
-            assert offer.lines[0].quantity == Decimal("10.0000")
-            assert offer.lines[0].unit is UnitOfMeasure.KARTON
-            assert offer.lines[0].unit_price_net == Decimal("25.6000")
-            assert offer.valid_until == date(2026, 12, 14)
-            assert offer.payment_terms == "14 Tage netto."
-            assert "Email message ID" in (offer.notes or "")
-            assert "5–7 Werktage" in (offer.notes or "")
-            assert "14.12.2026" in (offer.notes or "")
+            quotes = SupplierQuoteRepository(session)
+            stored_quote = await quotes.get(message.supplier_quote_id)
+            assert stored_quote is not None
+            assert stored_quote.status is SupplierQuoteStatus.RECEIVED
+            assert stored_quote.tender_id == tender_id
+            assert stored_quote.total_net == Decimal("256.00")
+            assert stored_quote.lines[0].quantity == Decimal("10.0000")
+            assert stored_quote.lines[0].unit is UnitOfMeasure.KARTON
+            assert stored_quote.lines[0].unit_price_net == Decimal("25.6000")
+            assert stored_quote.valid_until == date(2026, 12, 14)
+            assert stored_quote.payment_terms == "14 Tage netto."
+            assert stored_quote.raw_extraction.get("source") == "email"
+            assert stored_quote.raw_extraction.get("email_message_id") == str(message.id)
 
             audit_rows = (
                 (
                     await session.execute(
                         select(AuditLog).where(
-                            AuditLog.event_type == AuditEventType.OFFER_DRAFT_CREATED_FROM_EMAIL,
-                            AuditLog.entity_id == str(offer.id),
+                            AuditLog.event_type == AuditEventType.SUPPLIER_QUOTE_INGESTED,
+                            AuditLog.entity_id == str(stored_quote.id),
                         )
                     )
                 )
@@ -503,16 +504,23 @@ async def test_email_sync_creates_one_draft_offer_for_extracted_quote() -> None:
 
             second = await service.sync_account(account.id, actor="test")
             assert second.quotes_extracted == 1
-            assert second.draft_offers_created == 0
+            assert second.supplier_quotes_created == 0
+            quotes_after = (
+                (await session.execute(select(SupplierQuote).where(SupplierQuote.tender_id == tender_id)))
+                .scalars()
+                .all()
+            )
+            assert len(quotes_after) == 1
             offers_after = (
                 (await session.execute(select(CustomerOffer).where(CustomerOffer.tender_id == tender_id)))
                 .scalars()
                 .all()
             )
-            assert len(offers_after) == 1
+            assert len(offers_after) == 0
 
             await accounts.delete(account.id)
             account_id = None
+            await session.execute(delete(SupplierQuote).where(SupplierQuote.tender_id == tender_id))
             await session.execute(delete(CustomerOffer).where(CustomerOffer.tender_id == tender_id))
             await session.execute(delete(Tender).where(Tender.id == tender_id))
             await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
@@ -521,6 +529,7 @@ async def test_email_sync_creates_one_draft_offer_for_extracted_quote() -> None:
         if account_id is not None:
             async with factory() as session:
                 await EmailAccountRepository(session).delete(account_id)
+                await session.execute(delete(SupplierQuote).where(SupplierQuote.tender_id == tender_id))
                 await session.execute(delete(CustomerOffer).where(CustomerOffer.tender_id == tender_id))
                 await session.execute(delete(Tender).where(Tender.id == tender_id))
                 await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
@@ -741,7 +750,8 @@ async def test_email_sync_scans_attachment_and_extracts_quote() -> None:
             result = await service.sync_account(account.id, actor="test")
             assert result.attachments_scanned == 1
             assert result.quotes_extracted == 1
-            assert result.draft_offers_created == 1
+            assert result.supplier_quotes_created == 1
+            assert result.draft_offers_created == 0
             assert mail.downloaded == 1
 
             messages = await service.messages.list_messages(tender_id=tender_id)
@@ -750,10 +760,12 @@ async def test_email_sync_scans_attachment_and_extracts_quote() -> None:
             assert parsed is not None
             assert parsed["line_items"][0]["quantity"] == "10"
             assert parsed["line_items"][0]["unit_price_net"] == "12.5"
-            assert messages[0].draft_offer_id is not None
+            assert messages[0].supplier_quote_id is not None
+            assert messages[0].draft_offer_id is None
 
             await accounts.delete(account.id)
             account_id = None
+            await session.execute(delete(SupplierQuote).where(SupplierQuote.tender_id == tender_id))
             await session.execute(delete(CustomerOffer).where(CustomerOffer.tender_id == tender_id))
             await session.execute(delete(Tender).where(Tender.id == tender_id))
             await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
@@ -762,6 +774,7 @@ async def test_email_sync_scans_attachment_and_extracts_quote() -> None:
         if account_id is not None:
             async with factory() as session:
                 await EmailAccountRepository(session).delete(account_id)
+                await session.execute(delete(SupplierQuote).where(SupplierQuote.tender_id == tender_id))
                 await session.execute(delete(CustomerOffer).where(CustomerOffer.tender_id == tender_id))
                 await session.execute(delete(Tender).where(Tender.id == tender_id))
                 await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
@@ -926,16 +939,17 @@ async def test_thread_reply_pdf_is_extracted_and_supersedes_the_earlier_draft() 
             assert result.stored == 2
             assert result.attachments_scanned == 1
             assert result.quotes_extracted == 2
-            assert result.draft_offers_created == 2
+            assert result.supplier_quotes_created == 2
+            assert result.draft_offers_created == 0
             assert mail.downloaded == ["quote-reply-2:pdf-1"]
 
             messages = await service.messages.list_messages(tender_id=tender_id)
             by_provider = {view.provider_message_id: view for view in messages}
             first = by_provider["quote-reply-1"]
             second = by_provider["quote-reply-2"]
-            assert first.draft_offer_id is not None
-            assert second.draft_offer_id is not None
-            assert second.draft_offer_id != first.draft_offer_id
+            assert first.supplier_quote_id is not None
+            assert second.supplier_quote_id is not None
+            assert second.supplier_quote_id != first.supplier_quote_id
 
             parsed = second.parsed_quote_json
             assert parsed is not None
@@ -945,29 +959,27 @@ async def test_thread_reply_pdf_is_extracted_and_supersedes_the_earlier_draft() 
                 for evidence in parsed["source_evidence"]
             )
 
-            offers = await OfferRepository(session).get(second.draft_offer_id)
-            assert offers is not None
-            updated = offers.offer
-            first_offer = await OfferRepository(session).get(first.draft_offer_id)
-            assert first_offer is not None
-            assert updated.supplier_id == supplier_id
-            assert updated.source_email_id == second.id
-            assert updated.source_email_subject == f"Re: RFQ {tender.tender_number}"
-            assert "Quoted from PDF attachment: updated-quote.pdf" in (updated.notes or "")
-            assert f"Supersedes draft offer {first_offer.offer.offer_number}" in (updated.notes or "")
+            updated_quote = await SupplierQuoteRepository(session).get(second.supplier_quote_id)
+            assert updated_quote is not None
+            assert updated_quote.supplier_id == supplier_id
+            assert updated_quote.raw_extraction.get("source") == "email"
+            assert updated_quote.raw_extraction.get("email_message_id") == str(second.id)
+            assert "updated-quote.pdf" in (updated_quote.source_document or "")
 
             reparse_view, created, extracted = await service.reparse_message(second.id, actor="test")
             assert created is False
             assert extracted is True
-            assert reparse_view.draft_offer_number == updated.offer_number
-            offer_ids = (
-                (await session.execute(select(CustomerOffer.id).where(CustomerOffer.tender_id == tender_id)))
+            assert reparse_view.supplier_quote_id == updated_quote.id
+            quote_ids = (
+                (await session.execute(select(SupplierQuote.id).where(SupplierQuote.tender_id == tender_id)))
                 .scalars()
                 .all()
             )
-            assert len(offer_ids) == 2
+            assert len(quote_ids) == 2
 
             await accounts.delete(account.id)
+            account_id = None
+            await session.execute(delete(SupplierQuote).where(SupplierQuote.tender_id == tender_id))
             account_id = None
             await session.execute(delete(CustomerOffer).where(CustomerOffer.tender_id == tender_id))
             await session.execute(delete(Tender).where(Tender.id == tender_id))
@@ -1062,7 +1074,8 @@ async def test_email_sync_extracts_pdf_attachment_quote_into_draft_offer() -> No
 
             assert result.attachments_scanned == 1
             assert result.quotes_extracted == 1
-            assert result.draft_offers_created == 1
+            assert result.supplier_quotes_created == 1
+            assert result.draft_offers_created == 0
             assert mail.downloaded == 1
 
             messages = await service.messages.list_messages(tender_id=tender_id)
@@ -1090,39 +1103,32 @@ async def test_email_sync_extracts_pdf_attachment_quote_into_draft_offer() -> No
                 evidence.startswith("PDF attachment: angebot-1778283.pdf")
                 for evidence in parsed["source_evidence"]
             )
-            assert message.draft_offer_id is not None
+            assert message.supplier_quote_id is not None
+            assert message.draft_offer_id is None
 
-            stored = await OfferRepository(session).get(message.draft_offer_id)
-            assert stored is not None
-            offer = stored.offer
-            assert offer.supplier_id == supplier_id
-            assert offer.supplier_name == f"PDF-SUP-{suffix}"
-            assert offer.supplier_email == f"pdf-supplier-{suffix}@example.de"
-            assert offer.source_email_id == message.id
-            assert offer.source_email_subject is not None
-            assert "angebot-1778283.pdf" in (offer.notes or "")
-
-            row = await session.get(CustomerOffer, message.draft_offer_id)
-            assert row is not None
-            row.supplier_id = None
-            await session.commit()
+            stored_sq = await SupplierQuoteRepository(session).get(message.supplier_quote_id)
+            assert stored_sq is not None
+            assert stored_sq.supplier_id == supplier_id
+            assert stored_sq.supplier_name == f"PDF-SUP-{suffix}"
+            assert stored_sq.supplier_contact_email == f"pdf-supplier-{suffix}@example.de"
+            assert stored_sq.raw_extraction.get("email_message_id") == str(message.id)
+            assert "angebot-1778283.pdf" in (stored_sq.source_document or "")
 
             view, created, extracted = await service.reparse_message(message.id, actor="test")
             assert created is False
             assert extracted is True
             assert view.matched_supplier_name == f"PDF-SUP-{suffix}"
-            healed = await OfferRepository(session).get(message.draft_offer_id)
-            assert healed is not None
-            assert healed.offer.supplier_id == supplier_id
-            offer_ids = (
-                (await session.execute(select(CustomerOffer.id).where(CustomerOffer.tender_id == tender_id)))
+            assert view.supplier_quote_id == stored_sq.id
+            quote_ids = (
+                (await session.execute(select(SupplierQuote.id).where(SupplierQuote.tender_id == tender_id)))
                 .scalars()
                 .all()
             )
-            assert len(offer_ids) == 1
+            assert len(quote_ids) == 1
 
             await accounts.delete(account.id)
             account_id = None
+            await session.execute(delete(SupplierQuote).where(SupplierQuote.tender_id == tender_id))
             await session.execute(delete(CustomerOffer).where(CustomerOffer.tender_id == tender_id))
             await session.execute(delete(Tender).where(Tender.id == tender_id))
             await session.execute(delete(Supplier).where(Supplier.id == supplier_id))

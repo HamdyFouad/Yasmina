@@ -7,10 +7,12 @@ import {
   ChevronRight,
   FileText,
   Loader2,
+  Plus,
   RefreshCw,
   Search,
   Upload,
 } from 'lucide-react'
+import { useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { EmptyState } from '@/components/empty-state'
@@ -40,6 +42,7 @@ import {
 import { useAuth } from '@/features/auth/auth-context'
 import { CpvFilter } from '@/features/tenders/cpv-filter'
 import { cpvApiParams, useCpvFilterState } from '@/features/tenders/use-cpv-filter-state'
+import { CreateManualTenderDialog } from '@/features/tenders/create-manual-tender-dialog'
 import { DispatchRfqDialog } from '@/features/tenders/dispatch-rfq-dialog'
 import { ManualSupplierQuoteDialog } from '@/features/tenders/manual-supplier-quote-dialog'
 import { OfferCreationDialog } from '@/features/tenders/offer-creation-dialog'
@@ -90,6 +93,7 @@ function isPastDeadline(value: string): boolean {
 
 export function TendersPage() {
   const { hasRole } = useAuth()
+  const [searchParams, setSearchParams] = useSearchParams()
   const [status, setStatus] = React.useState<TenderStatus | null>(null)
   const [recommendation, setRecommendation] = React.useState<TenderRecommendation | null>(null)
   const [sortBy, setSortBy] = React.useState<TenderSort>('newest')
@@ -98,10 +102,14 @@ export function TendersPage() {
   const [page, setPage] = React.useState(0)
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
   const [uploadOpen, setUploadOpen] = React.useState(false)
+  const [manualOpen, setManualOpen] = React.useState(false)
   const [offerTender, setOfferTender] = React.useState<Tender | null>(null)
   const [quoteTender, setQuoteTender] = React.useState<Tender | null>(null)
   const [rfqTender, setRfqTender] = React.useState<Tender | null>(null)
   const canIntake = hasRole('sales', 'admin')
+
+  const tenderParam = searchParams.get('tender')
+  const activeTenderId = selectedId ?? (tenderParam && tenderParam.length > 0 ? tenderParam : null)
 
   const cpvRegistry = useQuery({
     queryKey: ['cpv-categories'],
@@ -187,10 +195,16 @@ export function TendersPage() {
           <div className="flex flex-wrap items-center gap-2">
             <ExportMenu onExport={handleExport} />
             {canIntake ? (
-              <Button type="button" size="sm" onClick={() => setUploadOpen(true)}>
-                <Upload />
-                Upload tender
-              </Button>
+              <>
+                <Button type="button" size="sm" variant="outline" onClick={() => setManualOpen(true)}>
+                  <Plus />
+                  New Manual Tender / Inquiry
+                </Button>
+                <Button type="button" size="sm" onClick={() => setUploadOpen(true)}>
+                  <Upload />
+                  Upload tender
+                </Button>
+              </>
             ) : null}
             <Button
               type="button"
@@ -449,10 +463,15 @@ export function TendersPage() {
       </div>
 
       <TenderDetailSheet
-        tenderId={selectedId}
+        tenderId={activeTenderId}
         onOpenChange={(open) => {
           if (!open) {
             setSelectedId(null)
+            if (searchParams.has('tender')) {
+              const next = new URLSearchParams(searchParams)
+              next.delete('tender')
+              setSearchParams(next, { replace: true })
+            }
           }
         }}
         onCreateOffer={(tender) => {
@@ -500,6 +519,18 @@ export function TendersPage() {
           onClose={() => setUploadOpen(false)}
           onOpenTender={(tenderId) => {
             setUploadOpen(false)
+            setSelectedId(tenderId)
+            setPage(0)
+            void tenders.refetch()
+          }}
+        />
+      ) : null}
+
+      {manualOpen ? (
+        <CreateManualTenderDialog
+          open
+          onOpenChange={setManualOpen}
+          onCreated={({ tenderId }) => {
             setSelectedId(tenderId)
             setPage(0)
             void tenders.refetch()

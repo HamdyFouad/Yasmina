@@ -144,6 +144,9 @@ MESSAGE = EmailMessageView(
     draft_offer_id=uuid4(),
     draft_offer_number="DRAFT-ABC123",
     draft_offer_status="DRAFT",
+    supplier_quote_id=uuid4(),
+    supplier_quote_reference="Q-4711",
+    supplier_quote_status="RECEIVED",
     matched_supplier_id=uuid4(),
     matched_supplier_name="Supplier GmbH",
     matched_tender_id=uuid4(),
@@ -407,8 +410,10 @@ def test_sync_status_and_manual_reparse_for_sales() -> None:
     assert status.json()["accounts"][0]["email_address"] == "sales@oneeuro.net"
     assert reparsed.status_code == 200, reparsed.text
     assert reparsed.json()["status"] == "extracted"
-    assert reparsed.json()["draft_offer_created"] is True
-    assert reparsed.json()["message"]["draft_offer_id"] == str(MESSAGE.draft_offer_id)
+    assert reparsed.json()["supplier_quote_created"] is True
+    assert reparsed.json()["supplier_quote_id"] == str(MESSAGE.supplier_quote_id)
+    assert reparsed.json()["draft_offer_created"] is False
+    assert reparsed.json()["message"]["supplier_quote_id"] == str(MESSAGE.supplier_quote_id)
     assert service.reparsed == [(MESSAGE.id, "admin-user")]
 
 

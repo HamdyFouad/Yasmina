@@ -37,6 +37,7 @@ async def run_email_sync_once(
         "attachments_scanned": 0,
         "quotes_extracted": 0,
         "draft_offers_created": 0,
+        "supplier_quotes_created": 0,
         "errors": [],
     }
     if not settings.zoho_oauth_configured:
@@ -94,6 +95,7 @@ async def run_email_sync_once(
                 summary["attachments_scanned"] += result.attachments_scanned
                 summary["quotes_extracted"] += result.quotes_extracted
                 summary["draft_offers_created"] += result.draft_offers_created
+                summary["supplier_quotes_created"] += result.supplier_quotes_created
     finally:
         await mail.close()
         await oauth.close()

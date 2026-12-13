@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
   Download,
@@ -15,6 +15,13 @@ import { toast } from 'sonner'
 
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
 import {
   Sheet,
@@ -41,7 +48,8 @@ import { TenderTimelineCard } from '@/features/tenders/tender-timeline-card'
 import { apiErrorMessage } from '@/lib/api-error'
 import { unitLabel } from '@/lib/labels'
 import { downloadX84Bid, fetchOffers, matchTender } from '@/lib/offers-api'
-import { downloadTenderDocument, fetchTender } from '@/lib/tenders-api'
+import { assignTenderOwner, downloadTenderDocument, fetchTender } from '@/lib/tenders-api'
+import { fetchUsers } from '@/lib/users-api'
 import {
   formatCurrency,
   formatDate,
@@ -243,9 +251,32 @@ function TenderDetailBody({
   onDispatchRfq: (tender: Tender) => void
 }) {
   const { hasRole } = useAuth()
+  const queryClient = useQueryClient()
+  const isAdmin = hasRole('admin')
   const detail = useQuery({
     queryKey: ['tender', tenderId],
     queryFn: () => fetchTender(tenderId),
+  })
+  const users = useQuery({
+    queryKey: ['users'],
+    queryFn: fetchUsers,
+    enabled: isAdmin,
+  })
+  const assignOwner = useMutation({
+    mutationFn: (username: string) => assignTenderOwner(tenderId, username),
+    onSuccess: async (data) => {
+      toast.success('Tender owner updated', {
+        description: `${data.tender.tender_number} is now owned by ${data.tender.owner ?? 'Unassigned'}.`,
+      })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['tender', tenderId] }),
+        queryClient.invalidateQueries({ queryKey: ['tenders'] }),
+        queryClient.invalidateQueries({ queryKey: ['ops', 'summary'] }),
+      ])
+    },
+    onError: (error) => {
+      toast.error('Owner assignment failed', { description: apiErrorMessage(error) })
+    },
   })
   const offers = useQuery({
     queryKey: ['tender-offers', tenderId],
@@ -306,12 +337,74 @@ function TenderDetailBody({
 
   return (
     <div className="flex-1 min-h-0 space-y-6 overflow-y-auto p-5">
+      <div className="space-y-1">
+        <h2 className="text-lg font-semibold">{tender.title}</h2>
+        <p className="text-xs text-muted-foreground">
+          {tender.tender_number} · {tender.client_name}
+        </p>
+      </div>
       <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <MetaItem label="Client">{tender.client_name}</MetaItem>
         <MetaItem label="Submission deadline">{formatDate(tender.submission_deadline)}</MetaItem>
         <MetaItem label="Procedure">{titleCase(tender.procedure)}</MetaItem>
         <MetaItem label="Source format">{sourceFormatLabel(tender.source_format)}</MetaItem>
-        <MetaItem label="Owner">{tender.owner ?? 'Unassigned'}</MetaItem>
+        <MetaItem label="Owner">
+          {isAdmin ? (
+            <div className="mt-1 flex items-center gap-2">
+              <Select
+                value={tender.owner ?? '__unassigned__'}
+                disabled={assignOwner.isPending}
+                onValueChange={(value) => {
+                  if (value !== '__unassigned__' && value !== (tender.owner ?? '')) {
+                    assignOwner.mutate(value)
+                  }
+                }}
+              >
+                <SelectTrigger
+                  aria-label="Tender owner"
+                  className="h-8 w-full max-w-[220px] text-xs"
+                >
+                  <SelectValue placeholder="Unassigned" />
+                </SelectTrigger>
+                <SelectContent>
+                  {tender.owner === null ? (
+                    <SelectItem value="__unassigned__" disabled>
+                      Unassigned
+                    </SelectItem>
+                  ) : null}
+                  {(() => {
+                    const active = (users.data?.users ?? []).filter((account) => account.is_active)
+                    const options: { username: string; label: string }[] = active.map(
+                      (account) => ({
+                        username: account.username,
+                        label:
+                          account.roles.length > 0
+                            ? `${account.username} (${account.roles.join(', ')})`
+                            : account.username,
+                      }),
+                    )
+                    if (
+                      tender.owner !== null &&
+                      !options.some((item) => item.username === tender.owner)
+                    ) {
+                      options.unshift({ username: tender.owner, label: tender.owner })
+                    }
+                    return options.map((option) => (
+                      <SelectItem key={option.username} value={option.username}>
+                        {option.label}
+                      </SelectItem>
+                    ))
+                  })()}
+                </SelectContent>
+              </Select>
+              {assignOwner.isPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" aria-hidden="true" />
+              ) : null}
+            </div>
+          ) : (
+            (tender.owner ?? 'Unassigned')
+          )}
+        </MetaItem>
         <MetaItem label="Currency">{tender.currency}</MetaItem>
         <MetaItem label="CPV codes">
           {tender.cpv_codes.length > 0 ? tender.cpv_codes.join(', ') : '—'}

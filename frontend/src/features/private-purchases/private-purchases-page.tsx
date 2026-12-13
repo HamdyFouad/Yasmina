@@ -2,6 +2,7 @@ import * as React from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ExternalLink,
+  FilePlus2,
   Link2,
   Loader2,
   Mail,
@@ -16,7 +17,7 @@ import {
   Upload,
   Users,
 } from 'lucide-react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { ExportMenu } from '@/components/export-menu'
@@ -61,6 +62,7 @@ import {
 } from '@/features/private-purchases/labels'
 import { PrivatePurchasesImportDialog } from '@/features/private-purchases/private-purchases-import-dialog'
 import { PrivateSourceDialog } from '@/features/private-purchases/private-source-dialog'
+import { CreateManualTenderDialog } from '@/features/tenders/create-manual-tender-dialog'
 import { CpvFilter } from '@/features/tenders/cpv-filter'
 import { useCpvFilterState } from '@/features/tenders/use-cpv-filter-state'
 import { apiErrorMessage } from '@/lib/api-error'
@@ -214,6 +216,7 @@ function OpportunityDetailSheet({
   opportunity,
   onClose,
   onDraft,
+  onConvertToTender,
   onPromoteCustomer,
   onPromoteSupplier,
   onQualify,
@@ -223,6 +226,7 @@ function OpportunityDetailSheet({
   opportunity: PrivateOpportunity
   onClose: () => void
   onDraft: () => void
+  onConvertToTender: () => void
   onPromoteCustomer: () => void
   onPromoteSupplier: () => void
   onQualify: () => void
@@ -387,6 +391,24 @@ function OpportunityDetailSheet({
             <Users aria-hidden="true" />
             {opportunity.linked_customer_id ? 'Added to Customers' : 'Add to Customers'}
           </Button>
+          {opportunity.linked_tender_id ? (
+            <Button asChild variant="outline">
+              <Link to={`/tenders?tender=${opportunity.linked_tender_id}`}>
+                <FilePlus2 aria-hidden="true" />
+                Open Tender
+              </Link>
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={onConvertToTender}
+              disabled={pending}
+            >
+              <FilePlus2 aria-hidden="true" />
+              Convert to Tender / RFQ
+            </Button>
+          )}
           <Button type="button" onClick={onDraft}>
             <Mail aria-hidden="true" />
             Draft B2B Email
@@ -548,6 +570,7 @@ function DraftSheet({
 
 export function PrivatePurchasesPage() {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const recordType = (searchParams.get('type') as PrivateTypeFilter | null) ?? 'all'
   const bundesland = searchParams.get('bundesland') ?? ''
@@ -557,6 +580,7 @@ export function PrivatePurchasesPage() {
   const sortParam = searchParams.get('sort') ?? 'fit'
   const [searchInput, setSearchInput] = React.useState(search)
   const [selected, setSelected] = React.useState<PrivateOpportunity | null>(null)
+  const [convertOpportunity, setConvertOpportunity] = React.useState<PrivateOpportunity | null>(null)
   const [draftOpportunity, setDraftOpportunity] = React.useState<PrivateOpportunity | null>(null)
   const [draft, setDraft] = React.useState<PrivateDraftResponse | null>(null)
   const [importOpen, setImportOpen] = React.useState(false)
@@ -1165,11 +1189,32 @@ export function PrivatePurchasesPage() {
           opportunity={selected}
           onClose={() => setSelected(null)}
           onDraft={() => openDraft(selected)}
+          onConvertToTender={() => setConvertOpportunity(selected)}
           onPromoteCustomer={() => customerPromotion.mutate(selected.id)}
           onPromoteSupplier={() => supplierPromotion.mutate(selected.id)}
           onQualify={() => singleQualification.mutate(selected.id)}
           pending={promotionPending}
           qualifying={singleQualification.isPending}
+        />
+      ) : null}
+
+      {convertOpportunity !== null ? (
+        <CreateManualTenderDialog
+          key={convertOpportunity.id}
+          open
+          onOpenChange={(open) => {
+            if (!open) {
+              setConvertOpportunity(null)
+            }
+          }}
+          initialOpportunity={convertOpportunity}
+          onCreated={({ tenderId, opportunity }) => {
+            if (opportunity !== undefined) {
+              setSelected(opportunity)
+            }
+            setConvertOpportunity(null)
+            navigate(`/tenders?tender=${tenderId}`)
+          }}
         />
       ) : null}
 

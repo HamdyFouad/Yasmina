@@ -470,6 +470,36 @@ export interface TenderOwnerResponse {
   tender: Tender
 }
 
+export interface ManualTenderPositionInput {
+  pos_nr: string
+  short_text: string
+  long_text?: string | null
+  quantity: string | number
+  unit: string
+  cpv_code?: string | null
+}
+
+export interface CreateManualTenderRequest {
+  title: string
+  description?: string | null
+  buyer_name: string
+  buyer_email?: string | null
+  tender_number?: string | null
+  source_portal?: 'MANUAL' | 'PRIVATE_SECTOR'
+  deadline_at?: string | null
+  cpv_codes?: string[]
+  bundesland?: string | null
+  owner_id?: string | null
+  vat_rate?: string
+  currency?: Currency
+  positions: ManualTenderPositionInput[]
+}
+
+export interface CreateManualTenderResponse {
+  tender_id: string
+  tender: Tender
+}
+
 export interface TenderWorkflowResponse {
   status: string
   offer: CustomerOffer | null
@@ -479,7 +509,7 @@ export interface TenderWorkflowResponse {
   exported_path: string | null
 }
 
-export type SupplierQuoteSource = 'DASHBOARD' | 'N8N'
+export type SupplierQuoteSource = 'DASHBOARD' | 'EMAIL' | 'N8N'
 
 export type SupplierQuoteStatus =
   | 'RECEIVED'

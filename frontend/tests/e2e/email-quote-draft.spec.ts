@@ -5,8 +5,10 @@ import { fixtures, login } from './fixtures'
 const ACCOUNT_ID = '44444444-4444-4444-8444-444444444444'
 const MESSAGE_ID = '55555555-5555-4555-8555-555555555555'
 const TENDER_ID = '66666666-6666-4666-8666-666666666666'
-const OFFER_ID = '77777777-7777-4777-8777-777777777777'
-const OFFER_NUMBER = 'DRAFT-ABC123'
+const ITEM_ID = '66666666-6666-4666-8666-666666666661'
+const QUOTE_ID = '77777777-7777-4777-8777-777777777777'
+const QUOTE_LINE_ID = '77777777-7777-4777-8777-777777777771'
+const SUPPLIER_ID = '88888888-8888-4888-8888-888888888888'
 
 const parsedQuote = {
   line_items: [
@@ -19,7 +21,7 @@ const parsedQuote = {
       total_net: '256.00',
       minimum_order_quantity: '5 Kartons',
       lead_time_text: '5–7 Werktage',
-      source: 'email_html',
+      source: 'PDF attachment: angebot-1778283.pdf',
     },
   ],
   quote_reference: 'Q-4711',
@@ -54,71 +56,127 @@ const message = {
   received_at: '2026-11-30T10:15:00Z',
   is_unread: true,
   has_attachments: true,
+  attachments: [],
   parsed_quote: parsedQuote,
   quote_parse_status: 'extracted',
-  draft_offer_id: OFFER_ID,
-  draft_offer_number: OFFER_NUMBER,
-  draft_offer_status: 'DRAFT',
-  matched_supplier_id: '88888888-8888-4888-8888-888888888888',
+  draft_offer_id: null,
+  draft_offer_number: null,
+  draft_offer_status: null,
+  supplier_quote_id: QUOTE_ID,
+  supplier_quote_reference: 'Q-4711',
+  supplier_quote_status: 'RECEIVED',
+  matched_supplier_id: SUPPLIER_ID,
   matched_supplier_name: 'Supplier GmbH',
   matched_tender_id: TENDER_ID,
   matched_tender_number: 'TED-297828-2026',
   created_at: '2026-11-30T10:15:00Z',
 }
 
-const draftOffer = {
-  id: OFFER_ID,
-  offer_number: OFFER_NUMBER,
-  customer_name: 'Stadt Fürth',
-  customer_contact_email: null,
-  customer_reference: 'TED-297828-2026',
-  tender_id: TENDER_ID,
-  supplier_id: message.matched_supplier_id,
-  supplier_name: 'Supplier GmbH',
-  supplier_email: 'supplier@example.de',
-  source_email_id: MESSAGE_ID,
-  source_email_subject: 'Re: RFQ TED-297828-2026',
-  status: 'DRAFT',
+const tender = {
+  id: TENDER_ID,
+  tender_number: 'TED-297828-2026',
+  title: 'Toilettenpapier Jahresbedarf',
+  description: 'Hygiene paper tender',
+  client_name: 'Stadt Fürth',
+  client_contact_email: null,
+  procedure: 'OPEN_PROCEDURE',
+  source_format: 'MANUAL',
+  source_reference: 'MANUAL',
+  owner: fixtures.admin.username,
+  cpv_codes: ['33760000-5'],
+  publication_date: '2026-11-20',
+  submission_deadline: '2026-12-20T12:00:00Z',
   currency: 'EUR',
-  lines: [
+  status: 'PUBLISHED',
+  vat_rate: '0.1900',
+  items: [
     {
-      id: '99999999-9999-4999-8999-999999999999',
-      offer_id: OFFER_ID,
+      id: ITEM_ID,
+      tender_id: TENDER_ID,
       position_number: '1',
-      description: 'Toilettenpapier 3-lagig',
-      tender_item_id: null,
-      supplier_quote_line_id: null,
+      lot: null,
+      short_text: 'Toilettenpapier 3-lagig',
+      long_text: null,
       quantity: '10.0000',
       unit: 'KARTON',
-      cost_unit_price_net: '25.6000',
-      margin_rate: '0.0000',
-      unit_price_net: '25.6000',
-      total_net: '256.00',
-      vat_rate: '0.1900',
+      glove_size: 'NOT_APPLICABLE',
+      material: null,
+      color: null,
+      thickness_mm: null,
+      dimensions: null,
+      pack_size: null,
+      packs_per_carton: null,
+      packaging_description: null,
+      delivery_location: null,
+      requested_delivery_date: null,
+      cpv_code: '33760000-5',
+      is_alternative_allowed: false,
+      notes: null,
+      source_reference: null,
+      attributes: {},
     },
   ],
-  margin_rate: '0.0000',
-  total_net: '256.00',
-  vat_rate: '0.1900',
-  total_vat: '48.64',
-  total_gross: '304.64',
-  valid_until: '2026-12-14',
-  payment_terms: '14 Tage netto',
-  delivery_terms: '5–7 Werktage',
-  ed25519_approval_signature: null,
-  approval_payload_hash: null,
-  approved_by: null,
-  approved_at: null,
-  owner: fixtures.admin.username,
-  erpnext_quotation_name: null,
-  invoice_artifacts: {},
-  gaeb_export_path: null,
-  notes: 'Automatically created from a synced supplier e-mail.',
-  created_at: '2026-11-30T10:16:00Z',
-  updated_at: '2026-11-30T10:16:00Z',
+  metadata: {},
+  created_at: '2026-11-20T10:00:00Z',
+  updated_at: '2026-11-20T10:00:00Z',
+  document_access_status: 'not_checked',
+  document_access_reason: null,
+  document_count: 0,
+  documents: [],
+  qualification: null,
 }
 
-test('shows extracted quote and opens the auto-created draft offer', async ({ page }) => {
+const supplierQuote = {
+  id: QUOTE_ID,
+  supplier_id: SUPPLIER_ID,
+  supplier_name: 'Supplier GmbH',
+  supplier_contact_email: 'supplier@example.de',
+  quote_reference: 'Q-4711',
+  tender_id: TENDER_ID,
+  status: 'RECEIVED',
+  currency: 'EUR',
+  valid_until: '2026-12-14',
+  payment_terms: '14 Tage netto',
+  incoterms: null,
+  delivery_days: 7,
+  lines: [
+    {
+      id: QUOTE_LINE_ID,
+      supplier_quote_id: QUOTE_ID,
+      line_number: 1,
+      description: 'Toilettenpapier 3-lagig',
+      tender_item_id: ITEM_ID,
+      material: null,
+      color: null,
+      glove_size: 'NOT_APPLICABLE',
+      quantity: '10.0000',
+      unit: 'KARTON',
+      unit_price_net: '25.6000',
+      moq: '5.0000',
+      tiers: [],
+      pack_size: null,
+      gtin: null,
+      delivery_days: 7,
+      notes: 'Source: PDF attachment: angebot-1778283.pdf',
+      attributes: { source: 'PDF attachment: angebot-1778283.pdf' },
+      is_accepted: false,
+      accepted_at: null,
+    },
+  ],
+  total_net: '256.00',
+  accepted_at: null,
+  accepted_by: null,
+  source_document: 'PDF attachment: angebot-1778283.pdf',
+  raw_extraction: { source: 'email', email_message_id: MESSAGE_ID },
+  created_at: '2026-11-30T10:16:00Z',
+  updated_at: '2026-11-30T10:16:00Z',
+  source: 'EMAIL',
+  line_count: 1,
+}
+
+test('shows extracted supplier quote and links directly to Supplier Quotes on Tender', async ({
+  page,
+}) => {
   let syncCalled = false
   await page.route('**/api/v1/email-accounts/sync-status', async (route) => {
     await route.fulfill({
@@ -147,9 +205,10 @@ test('shows extracted quote and opens the auto-created draft offer', async ({ pa
         supplier_linked: 1,
         tender_linked: 1,
         last_received_at: '2026-11-30T10:15:00Z',
-        attachments_scanned: 0,
+        attachments_scanned: 1,
         quotes_extracted: 1,
-        draft_offers_created: 1,
+        draft_offers_created: 0,
+        supplier_quotes_created: 1,
       },
     })
   })
@@ -194,19 +253,31 @@ test('shows extracted quote and opens the auto-created draft offer', async ({ pa
       json: { messages: [message], count: 1, limit: 100, offset: 0 },
     })
   })
-  await page.route('**/api/v1/offers?*', async (route) => {
+  await page.route('**/api/v1/tenders?*', async (route) => {
     await route.fulfill({
       status: 200,
-      json: { offers: [draftOffer], count: 1, limit: 25, offset: 0 },
+      json: { tenders: [tender], count: 1, limit: 10, offset: 0 },
     })
   })
-  await page.route(`**/api/v1/offers/${OFFER_ID}`, async (route) => {
+  await page.route(`**/api/v1/tenders/${TENDER_ID}`, async (route) => {
     await route.fulfill({
       status: 200,
       json: {
-        offer: draftOffer,
-        vat_breakdown: [{ rate: '0.1900', taxable_amount: '256.00', tax_amount: '48.64' }],
+        tender,
+        document: { available: false, filename: null, source_format: 'MANUAL' },
       },
+    })
+  })
+  await page.route('**/api/v1/supplier-quotes?*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: { quotes: [supplierQuote], count: 1, limit: 50, offset: 0 },
+    })
+  })
+  await page.route('**/api/v1/offers?*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: { offers: [], count: 0, limit: 200, offset: 0 },
     })
   })
 
@@ -219,34 +290,22 @@ test('shows extracted quote and opens the auto-created draft offer', async ({ pa
   await expect(page.getByText('Toilettenpapier 3-lagig', { exact: false }).first()).toBeVisible()
   await expect(page.getByText('5–7 Werktage').first()).toBeVisible()
 
-  const openDraft = page.getByRole('link', { name: 'Open Draft Offer' })
-  await expect(openDraft).toBeVisible()
-  await expect(openDraft).toHaveAttribute('href', `/offers?offer=${OFFER_ID}`)
+  const viewQuote = page.getByRole('link', { name: 'View Supplier Quote on Tender' })
+  await expect(viewQuote).toBeVisible()
+  await expect(viewQuote).toHaveAttribute('href', `/tenders?tender=${TENDER_ID}`)
+  await expect(page.getByText('Q-4711 · Received')).toBeVisible()
   await expect(
-    page.getByRole('button', { name: 'Re-parse & Create Draft Offer' }),
+    page.getByRole('button', { name: 'Re-parse & Sync Supplier Quote' }),
   ).toBeVisible()
 
   await page.getByText('Extraction evidence').click()
   await expect(page.getByText('PDF attachment: angebot-1778283.pdf', { exact: false })).toBeVisible()
 
-  // Navigate in-app so the short-lived access token is reused (a full reload
-  // races the rotating refresh cookie with the pending notification requests).
-  await page.getByRole('link', { name: 'Offers', exact: true }).click()
-  await expect(page).toHaveURL(/\/offers/)
-  await expect(page.getByText(OFFER_NUMBER).first()).toBeVisible()
-  await expect(page.getByText('Draft').first()).toBeVisible()
+  // Clicking the link opens the TenderDetailSheet directly with the synced Email SupplierQuote.
+  await viewQuote.click()
+  await expect(page).toHaveURL(new RegExp(`/tenders\\?tender=${TENDER_ID}`))
+  await expect(page.getByRole('dialog')).toBeVisible()
   await expect(page.getByText('Supplier GmbH').first()).toBeVisible()
-  await expect(page.getByText('supplier@example.de').first()).toBeVisible()
-  await expect(page.getByText('From e-mail').first()).toBeVisible()
-
-  await page.getByRole('button', { name: `View details for ${OFFER_NUMBER}` }).click()
-  const supplierCard = page.getByTestId('offer-supplier-card')
-  await expect(supplierCard).toBeVisible()
-  await expect(supplierCard.getByText('Supplier GmbH')).toBeVisible()
-  await expect(supplierCard.getByRole('link', { name: 'supplier@example.de' })).toHaveAttribute(
-    'href',
-    'mailto:supplier@example.de',
-  )
-  await expect(supplierCard.getByText('Tender reference: TED-297828-2026')).toBeVisible()
-  await expect(supplierCard.getByText('Synced e-mail: Re: RFQ TED-297828-2026')).toBeVisible()
+  await expect(page.getByText('Q-4711').first()).toBeVisible()
+  await expect(page.getByText('Email', { exact: true }).first()).toBeVisible()
 })

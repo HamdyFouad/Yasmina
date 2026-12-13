@@ -2,6 +2,8 @@ import { api } from '@/lib/api-client'
 import { LONG_RUNNING_REQUEST_TIMEOUT_MS } from '@/lib/env'
 import type { TenderCpvFilter } from '@/lib/tenders-api'
 import type {
+  ConvertPrivateToTenderRequest,
+  ConvertPrivateToTenderResponse,
   PrivateDiscoveryResult,
   PrivateDraftResponse,
   PrivateFitVerdict,
@@ -130,6 +132,17 @@ export async function promotePrivateSupplier(
 ): Promise<PromoteSupplierResponse> {
   const response = await api.post<PromoteSupplierResponse>(
     `/private-purchases/${encodeURIComponent(id)}/promote-supplier`,
+  )
+  return response.data
+}
+
+export async function convertPrivateToTender(
+  id: string,
+  payload: ConvertPrivateToTenderRequest = {},
+): Promise<ConvertPrivateToTenderResponse> {
+  const response = await api.post<ConvertPrivateToTenderResponse>(
+    `/private-purchases/${encodeURIComponent(id)}/convert-to-tender`,
+    payload,
   )
   return response.data
 }

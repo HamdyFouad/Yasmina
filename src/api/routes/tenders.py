@@ -43,6 +43,7 @@ from src.api.deps import (
 from src.api.exporting import export_response
 from src.api.metrics import observe_workflow
 from src.api.schemas import (
+    ManualTenderCreatePayload,
     MatchPayload,
     PricePayload,
     QualifyBatchPayload,
@@ -91,6 +92,7 @@ from src.repositories.tender_repository import (
     StoredTender,
     TenderRepository,
     TenderRepositoryError,
+    build_manual_tender,
 )
 from src.repositories.user_repository import UserRepository
 from src.services.audit_service import AuditService, AuditServiceError
@@ -931,6 +933,84 @@ async def fetch_tender_documents(
         "qualification": (
             qualification_dict(qualification.qualification) if qualification is not None else None
         ),
+    }
+
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+async def create_manual_tender(
+    payload: ManualTenderCreatePayload,
+    repository: TenderRepository = Depends(get_tender_repository),
+    users: UserRepository = Depends(get_user_repository),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.ADMIN)),
+) -> dict[str, Any]:
+    """Create a manual tender or customer inquiry with normalized positions."""
+
+    owner = principal.sub
+    if payload.owner_id is not None and principal.has_any((Role.ADMIN,)):
+        target = await users.get_by_username(payload.owner_id)
+        if target is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="owner account not found")
+        if not target.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="owner account is inactive",
+            )
+        owner = target.username
+
+    try:
+        tender = build_manual_tender(
+            title=payload.title,
+            description=payload.description,
+            buyer_name=payload.buyer_name,
+            buyer_email=str(payload.buyer_email) if payload.buyer_email else None,
+            tender_number=payload.tender_number,
+            source_portal=payload.source_portal,
+            deadline_at=payload.deadline_at,
+            cpv_codes=payload.cpv_codes,
+            bundesland=payload.bundesland,
+            owner=owner,
+            vat_rate=payload.vat_rate,
+            currency=payload.currency,
+            positions=[position.model_dump() for position in payload.positions],
+        )
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    try:
+        stored = await repository.save(tender)
+    except TenderRepositoryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"tender could not be created: {exc}",
+        ) from exc
+
+    try:
+        await audit.append(
+            event_type=AuditEventType.TENDER_INGESTED,
+            actor=principal.sub,
+            entity_type="tender",
+            entity_id=str(stored.tender.id),
+            payload={
+                "source_portal": payload.source_portal,
+                "source_format": stored.tender.source_format.value,
+                "tender_number": stored.tender.tender_number,
+                "owner": stored.tender.owner,
+                "position_count": len(stored.tender.items),
+            },
+        )
+    except AuditServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"audit log unavailable: {exc}",
+        ) from exc
+
+    return {
+        "tender_id": str(stored.tender.id),
+        "tender": _stored_payload(stored),
     }
 
 

@@ -19,7 +19,7 @@ from pydantic import (
 
 from src.agents.state import OfferRequest
 from src.api.security import Role
-from src.models.enums import CompanyStage, PurchaseOrderStatus, UnitOfMeasure
+from src.models.enums import CompanyStage, Currency, PurchaseOrderStatus, UnitOfMeasure
 from src.models.schemas import CustomerOffer, SupplierQuote
 from src.services.supplier_categories import normalize_categories
 
@@ -27,6 +27,7 @@ __all__ = [
     "ApprovalPayload",
     "CatalogOverridePayload",
     "CompanyProfilePayload",
+    "ConvertPrivateToTenderPayload",
     "CustomerPayload",
     "EmailSendPayload",
     "InvoiceBuyerPayload",
@@ -39,6 +40,8 @@ __all__ = [
     "LogoutRequest",
     "ManualSupplierQuoteLinePayload",
     "ManualSupplierQuotePayload",
+    "ManualTenderCreatePayload",
+    "ManualTenderPositionPayload",
     "MatchPayload",
     "MfaCodePayload",
     "MfaDisablePayload",
@@ -478,6 +481,101 @@ class SupplierQuoteCallbackPayload(BaseModel):
 
     event_id: str | None = Field(default=None, min_length=1, max_length=128)
     quotes: list[dict[str, Any]] = Field(min_length=1, max_length=500)
+
+
+class ManualTenderPositionPayload(BaseModel):
+    """One position in a manually created tender or converted private RFQ."""
+
+    pos_nr: str = Field(min_length=1, max_length=64)
+    short_text: str = Field(min_length=1, max_length=512)
+    long_text: str | None = Field(default=None, max_length=16_000)
+    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
+    unit: str = Field(default="STUECK", min_length=1, max_length=64)
+    cpv_code: str | None = Field(default=None, max_length=32)
+
+    @field_validator("pos_nr", "short_text", "unit", mode="before")
+    @classmethod
+    def _strip_required(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    @field_validator("long_text", "cpv_code", mode="before")
+    @classmethod
+    def _strip_optional(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned or None
+        return value
+
+
+class ManualTenderCreatePayload(BaseModel):
+    """Create a manual tender or private-sector inquiry without file upload."""
+
+    title: str = Field(min_length=1, max_length=512)
+    description: str | None = Field(default=None, max_length=16_000)
+    buyer_name: str = Field(min_length=1, max_length=256)
+    buyer_email: EmailStr | None = None
+    tender_number: str | None = Field(default=None, max_length=64)
+    source_portal: Literal["MANUAL", "PRIVATE_SECTOR"] = "MANUAL"
+    deadline_at: datetime | None = None
+    cpv_codes: list[str] = Field(default_factory=list, max_length=50)
+    bundesland: str | None = Field(default=None, max_length=64)
+    owner_id: str | None = Field(default=None, max_length=128)
+    vat_rate: Decimal = Field(default=Decimal("0.19"), ge=0, le=1, max_digits=6, decimal_places=4)
+    currency: Currency = Currency.EUR
+    positions: list[ManualTenderPositionPayload] = Field(min_length=1, max_length=500)
+
+    @field_validator("title", "buyer_name", mode="before")
+    @classmethod
+    def _strip_required_fields(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    @field_validator("description", "tender_number", "bundesland", "owner_id", mode="before")
+    @classmethod
+    def _strip_optional_fields(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned or None
+        return value
+
+    @model_validator(mode="after")
+    def _validate_position_numbers(self) -> ManualTenderCreatePayload:
+        numbers = [pos.pos_nr for pos in self.positions]
+        if len(numbers) != len(set(numbers)):
+            raise ValueError("pos_nr values must be unique")
+        return self
+
+
+class ConvertPrivateToTenderPayload(BaseModel):
+    """Optional overrides when converting a private-sector lead into a Tender."""
+
+    title: str | None = Field(default=None, max_length=512)
+    description: str | None = Field(default=None, max_length=16_000)
+    buyer_name: str | None = Field(default=None, max_length=256)
+    deadline_at: datetime | None = None
+    cpv_codes: list[str] | None = Field(default=None, max_length=50)
+    bundesland: str | None = Field(default=None, max_length=64)
+    owner_id: str | None = Field(default=None, max_length=128)
+    positions: list[ManualTenderPositionPayload] | None = Field(default=None, max_length=500)
+
+    @field_validator("title", "description", "buyer_name", "bundesland", "owner_id", mode="before")
+    @classmethod
+    def _strip_optional_overrides(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned or None
+        return value
+
+    @model_validator(mode="after")
+    def _validate_positions(self) -> ConvertPrivateToTenderPayload:
+        if self.positions is not None:
+            numbers = [pos.pos_nr for pos in self.positions]
+            if len(numbers) != len(set(numbers)):
+                raise ValueError("pos_nr values must be unique")
+        return self
 
 
 class ManualSupplierQuoteLinePayload(BaseModel):

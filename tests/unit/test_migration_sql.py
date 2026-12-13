@@ -98,6 +98,10 @@ def test_initial_migration_renders_offline(monkeypatch) -> None:  # type: ignore
     assert "uq_private_sources_url" in sql
     assert "ALTER TABLE private_opportunities ADD COLUMN private_source_id" in sql
     assert "fk_private_opportunities_private_source_id" in sql
+    assert "ALTER TABLE private_opportunities ADD COLUMN linked_tender_id" in sql
+    assert "fk_private_opportunities_linked_tender_id" in sql
+    assert "ALTER TABLE email_messages ADD COLUMN supplier_quote_id" in sql
+    assert "fk_email_messages_supplier_quote_id" in sql
     assert "uq_awarded_contracts_portal_notice" in sql
     assert "uq_private_opportunities_source_url" in sql
     assert "ALTER TABLE suppliers ADD COLUMN relationship_type" in sql

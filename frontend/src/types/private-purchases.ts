@@ -1,3 +1,5 @@
+import type { ManualTenderPositionInput, Tender } from '@/types/domain'
+
 export type PrivateRecordType =
   | 'private_rfp'
   | 'private_supplier'
@@ -64,6 +66,7 @@ export interface PrivateOpportunity {
   qualification_profile_version: number | null
   linked_supplier_id: string | null
   linked_customer_id: string | null
+  linked_tender_id?: string | null
   outreach_draft_json: PrivateOutreachDraft | null
   raw_metadata: Record<string, unknown>
   discovered_at: string | null
@@ -212,5 +215,23 @@ export interface PromoteCustomerResponse {
 
 export interface PromoteSupplierResponse {
   supplier: { id: string; name: string; relationship_type?: string | null }
+  created: boolean
+}
+
+export interface ConvertPrivateToTenderRequest {
+  title?: string | null
+  description?: string | null
+  buyer_name?: string | null
+  deadline_at?: string | null
+  cpv_codes?: string[] | null
+  bundesland?: string | null
+  owner_id?: string | null
+  positions?: ManualTenderPositionInput[] | null
+}
+
+export interface ConvertPrivateToTenderResponse {
+  tender_id: string
+  tender: Tender
+  opportunity: PrivateOpportunity
   created: boolean
 }
