@@ -28,7 +28,7 @@ test('RFQ pending reservation returns 409 and recovers after the TTL', async ({ 
   await uploadDialog.getByRole('button', { name: 'Open tender' }).click()
 
   const sheet = page.getByRole('dialog', { name: 'Tender workspace' })
-  await expect(sheet.getByText('E2E-RFQ')).toBeVisible()
+  await expect(sheet.getByText('E2E-RFQ', { exact: true })).toBeVisible()
 
   await page.request.post('http://127.0.0.1:5678/control/hold')
   try {

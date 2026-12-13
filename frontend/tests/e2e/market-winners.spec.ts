@@ -636,8 +636,8 @@ test('market winners analytics, filters, profile and outreach flow', async ({ pa
   await page.getByRole('button', { name: 'Sync Last 5 Years', exact: true }).click()
   await expect.poll(() => syncBodies.length).toBe(1)
   expect(syncBodies[0]).toEqual({ select_all: true })
-  await expect(page.getByText('Award notices synced', { exact: true })).toBeVisible()
-  await expect(page.getByText('12 fetched, 3 new, 9 updated.')).toBeVisible()
+  await expect(page.getByText('Award notices synced', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('12 fetched, 3 new, 9 updated.').first()).toBeVisible()
 
   await page.getByLabel('Specific year (optional)').fill('2021')
   await page.getByRole('button', { name: 'Backfill 2021', exact: true }).click()
