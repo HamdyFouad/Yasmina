@@ -44,7 +44,7 @@ When given an implementation task:
 1. **Read `docs/DETAILED_SPEC.md`** relevant to the task section first.
 2. Implement code adhering strictly to the typed schemas, naming conventions, and decimal precision rules.
 3. Verify that unit tests pass and that strict mode validation does not encounter un-normalized string errors.
-4. **Keep Windows execution quiet:** every Python child process must use `src.services.subprocess_utils.windows_no_window_kwargs()` (or `CREATE_NO_WINDOW` plus `CREATE_NEW_PROCESS_GROUP` where a detachable worker is needed); Node child processes must set `windowsHide: true`; Playwright stays headless unless debugging visually. Never let shells, test runners, workers or `pg_dump` flash console windows or steal focus.
+4. **Keep Windows execution quiet:** every Python child process must use `src.services.subprocess_utils.windows_no_window_kwargs()` (or `CREATE_NO_WINDOW` plus `CREATE_NEW_PROCESS_GROUP` where a detachable worker is needed); Node child processes must set `windowsHide: true`; Playwright stays headless unless debugging visually. Never let shells, test runners, workers or `pg_dump` flash console windows or steal focus. Agent-shell commands follow the same rule: launch pytest, ruff, mypy, npm, Playwright, servers and long-running jobs with `Start-Process -WindowStyle Hidden` plus stdout/stderr redirected to `var/logs/` (or the harness background runner), poll the log files for results, and never leave an interactive console running in the foreground.
 
 ## 6. Build, Run & Verification Commands
 - Setup: `python -m pip install -e ".[dev,parsing,ai,e-invoicing]"`; `.env` is created from `.env.example` on first preflight/API start (copy it manually for other tooling).
