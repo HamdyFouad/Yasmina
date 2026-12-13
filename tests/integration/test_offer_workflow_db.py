@@ -28,9 +28,11 @@ from src.models.enums import (
     ProcurementProcedure,
     StandardizedColor,
     TenderSourceFormat,
+    TenderStatus,
     UnitOfMeasure,
 )
 from src.models.orm import CustomerOffer as CustomerOfferORM
+from src.models.orm import Tender as TenderORM
 from src.models.schemas import (
     CustomerOffer,
     CustomerOfferLine,
@@ -42,11 +44,13 @@ from src.models.schemas import (
     q4,
 )
 from src.repositories.offer_repository import OfferRepository
+from src.repositories.tender_repository import TenderRepository
 from src.services.approval_service import (
     ApprovalService,
     generate_keypair,
     sign_offer,
 )
+from src.services.offer_editing import OfferLineEdit, edit_draft_offer
 
 DATABASE_URL = os.getenv("YASMINA_TEST_DATABASE_URL")
 
@@ -148,6 +152,77 @@ async def test_offer_repository_roundtrip_and_idempotency() -> None:
         await dispose_engine()
 
 
+async def test_draft_edit_delete_and_lifecycle_roundtrip() -> None:
+    private_key, _ = generate_keypair()
+    settings_value = settings()
+    factory = get_session_factory(settings_value)
+    offer = make_offer(offer_number=f"DB-EDIT-{uuid4().hex[:10]}")
+    approved = sign_offer(
+        offer.model_copy(update={"owner": "sales-db"}),
+        private_key,
+        approver="Tester",
+        approved_at=NOW,
+    )
+    try:
+        async with factory() as session:
+            repository = OfferRepository(session)
+            draft = await repository.save(offer.model_copy(update={"owner": "sales-db"}))
+            assert draft.created is True
+
+            edited = edit_draft_offer(
+                draft.offer,
+                customer_name="Neue Stadt",
+                lines=[
+                    OfferLineEdit(
+                        position_number="1.1",
+                        quantity=Decimal("20"),
+                        margin_rate=Decimal("0.25"),
+                    )
+                ],
+                freight_flat_net=Decimal("25.00"),
+                pallet_unit_net=Decimal("5.00"),
+                pallet_count=2,
+            )
+            saved = await repository.save(edited)
+            assert saved.offer.customer_name == "Neue Stadt"
+            assert saved.offer.total_net == Decimal("285.00")
+            assert saved.offer.total_vat == Decimal("54.15")
+            assert saved.offer.total_gross == Decimal("339.15")
+            assert [line.position_number for line in saved.offer.lines] == [
+                "1.1",
+                "FREIGHT",
+                "PALLET",
+            ]
+            assert await repository.has_linked_invoices(offer.id) is False
+
+            await repository.delete(offer.id)
+            assert await repository.get(offer.id) is None
+    finally:
+        await dispose_engine()
+
+    factory = get_session_factory(settings_value)
+    try:
+        async with factory() as session:
+            repository = OfferRepository(session)
+            stored = await repository.save(approved)
+            assert stored.created is True
+
+            sent = await repository.save(stored.offer.model_copy(update={"status": CustomerOfferStatus.SENT}))
+            assert sent.offer.status is CustomerOfferStatus.SENT
+
+            accepted = await repository.save(
+                sent.offer.model_copy(update={"status": CustomerOfferStatus.ACCEPTED})
+            )
+            assert accepted.offer.status is CustomerOfferStatus.ACCEPTED
+            loaded = await repository.get(approved.id)
+            assert loaded is not None
+            assert loaded.offer.status is CustomerOfferStatus.ACCEPTED
+
+            await repository.delete(approved.id)
+    finally:
+        await dispose_engine()
+
+
 async def test_langgraph_checkpoint_resumes_after_signing() -> None:
     private_key, public_key = generate_keypair()
     settings_value = settings()
@@ -225,4 +300,39 @@ async def test_langgraph_checkpoint_resumes_after_signing() -> None:
         assert await checkpointer.aget_tuple(config) is not None
     finally:
         await checkpointer.adelete_thread(thread_id)
+        await dispose_engine()
+
+
+async def test_tender_status_can_be_awarded() -> None:
+    settings_value = settings()
+    factory = get_session_factory(settings_value)
+    item = TenderItem(
+        position_number="1",
+        short_text="Nitrilhandschuhe blau Gr. M",
+        quantity=Decimal("10.0000"),
+        unit=UnitOfMeasure.KARTON,
+    )
+    tender = Tender(
+        tender_number=f"T-DB-{uuid4().hex[:8]}",
+        title="Award status test",
+        client_name="Stadt Muster",
+        procedure=ProcurementProcedure.OPEN_PROCEDURE,
+        source_format=TenderSourceFormat.MANUAL,
+        submission_deadline=NOW,
+        items=[item],
+    )
+    try:
+        async with factory() as session:
+            repository = TenderRepository(session)
+            await repository.save(tender)
+            assert await repository.set_status(tender.id, TenderStatus.AWARDED) is True
+            loaded = await repository.get(tender.id)
+            assert loaded is not None
+            assert loaded.tender.status is TenderStatus.AWARDED
+            assert await repository.set_status(uuid4(), TenderStatus.AWARDED) is False
+
+        async with factory() as session:
+            await session.execute(delete(TenderORM).where(TenderORM.id == tender.id))
+            await session.commit()
+    finally:
         await dispose_engine()

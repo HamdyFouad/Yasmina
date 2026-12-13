@@ -20,7 +20,7 @@ from src.api.deps import (
 from src.api.schemas import ManualSupplierQuotePayload
 from src.api.security import Principal, Role
 from src.models.enums import AuditEventType, SupplierQuoteStatus
-from src.models.schemas import SupplierQuote, SupplierQuoteLine, q2
+from src.models.schemas import PriceTier, SupplierQuote, SupplierQuoteLine, q2
 from src.repositories.supplier_quote_repository import (
     SupplierQuoteRepository,
     SupplierQuoteRepositoryError,
@@ -198,6 +198,13 @@ async def create_supplier_quote(
             pack_size=line.pack_size,
             delivery_days=line.delivery_days,
             notes=line.notes,
+            tiers=[
+                PriceTier(
+                    min_quantity=tier.min_quantity,
+                    unit_price_net=tier.unit_price_net,
+                )
+                for tier in line.volume_tiers
+            ],
         )
         for line in payload.lines
     ]

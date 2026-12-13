@@ -151,3 +151,81 @@ def test_pricing_rejects_float_and_invalid_ranges() -> None:
         round_quantity(Decimal("0"))
     with pytest.raises(PricingError, match="at least one"):
         service.price_offer([])
+
+
+def test_per_line_margins_and_vat_rates_override_the_defaults() -> None:
+    first = make_line(quantity=Decimal("2.0000"), unit_price_net=Decimal("10.0000"))
+    second = make_line(
+        line_number=2,
+        description="Papierhandtücher",
+        quantity=Decimal("3.0000"),
+        unit_price_net=Decimal("20.0000"),
+    )
+    service = PricingService()
+
+    pricing = service.price_offer(
+        [first, second],
+        margin_rate=Decimal("0.10"),
+        vat_rate=Decimal("0.19"),
+        margin_rates=[Decimal("0.10"), Decimal("0.20")],
+        vat_rates=[Decimal("0.19"), Decimal("0.07")],
+    )
+
+    assert [line.unit_price_net for line in pricing.lines] == [
+        Decimal("11.0000"),
+        Decimal("24.0000"),
+    ]
+    assert pricing.total_net == Decimal("94.00")  # 22.00 + 72.00
+    assert pricing.total_vat == Decimal("9.22")  # 4.18 at 19 % + 5.04 at 7 %
+    assert pricing.total_gross == Decimal("103.22")
+
+
+def test_per_line_override_lengths_must_match_the_lines() -> None:
+    service = PricingService()
+    lines = [make_line(), make_line(line_number=2)]
+
+    with pytest.raises(PricingError, match="margin_rates length"):
+        service.price_offer(lines, margin_rates=[Decimal("0.10")])
+    with pytest.raises(PricingError, match="vat_rates length"):
+        service.price_offer(lines, vat_rates=[Decimal("0.19")])
+
+
+def test_charges_keep_the_global_vat_rate_with_per_line_rates() -> None:
+    line = make_line(quantity=Decimal("10.0000"), unit_price_net=Decimal("10.0000"))
+    service = PricingService()
+
+    pricing = service.price_offer(
+        [line],
+        margin_rate=Decimal("0.15"),
+        vat_rate=Decimal("0.19"),
+        vat_rates=[Decimal("0.07")],
+        freight_flat_net=Decimal("25.00"),
+    )
+
+    assert pricing.total_net == Decimal("140.00")
+    assert pricing.total_vat == Decimal("12.80")  # 8.05 at 7 % + 4.75 at 19 %
+    assert pricing.total_gross == Decimal("152.80")
+
+
+def test_round_to_moq_bills_the_rounded_quantity_in_the_offer_total() -> None:
+    line = make_line(
+        quantity=Decimal("12.0000"),
+        unit_price_net=Decimal("10.0000"),
+        moq=Decimal("50.0000"),
+        tiers=[PriceTier(min_quantity=Decimal("50.0000"), unit_price_net=Decimal("9.0000"))],
+    )
+    service = PricingService()
+
+    pricing = service.price_offer(
+        [line],
+        margin_rate=Decimal("0.15"),
+        vat_rate=Decimal("0.19"),
+        round_to_moq=True,
+    )
+
+    assert pricing.lines[0].billed_quantity == Decimal("50")
+    assert pricing.lines[0].unit_price_net == Decimal("10.3500")
+    assert pricing.lines[0].total_net == Decimal("517.50")
+    assert pricing.total_net == Decimal("517.50")
+    assert pricing.total_vat == Decimal("98.33")
+    assert pricing.total_gross == Decimal("615.83")

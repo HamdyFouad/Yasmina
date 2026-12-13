@@ -13,12 +13,15 @@ from fastapi.testclient import TestClient
 
 from src.api.deps import (
     get_audit_service,
+    get_email_account_service,
     get_erpnext_client,
     get_invoice_repository,
     get_object_storage,
     get_offer_repository,
     get_quotation_sync_repository,
     get_session,
+    get_smtp_notifier,
+    get_tender_repository,
     get_workflow_checkpointer,
 )
 from src.api.security import Role, create_access_token
@@ -26,10 +29,16 @@ from src.config import Settings
 from src.integrations.erpnext_client import ERPQuotation
 from src.integrations.minio_client import ObjectStorageError
 from src.main import create_app
-from src.models.enums import CustomerOfferStatus, UnitOfMeasure
+from src.models.enums import (
+    AuditEventType,
+    CustomerOfferStatus,
+    TenderStatus,
+    UnitOfMeasure,
+)
 from src.models.schemas import CustomerOffer, CustomerOfferLine, q2, q4
 from src.repositories.offer_repository import StoredOffer
 from src.services.approval_service import generate_keypair, verify_offer_signature
+from src.services.email_accounts import EmailNotFoundError
 
 PRIVATE_KEY, PUBLIC_KEY = generate_keypair()
 JWT_SECRET = "test-offer-jwt-secret-with-at-least-32-bytes"
@@ -140,6 +149,7 @@ class FakeInvoiceRepository:
 class FakeOfferRepository:
     def __init__(self) -> None:
         self.offers: dict[str, CustomerOffer] = {}
+        self.linked_invoices: set[UUID] = set()
 
     async def get_by_number(self, offer_number: str) -> StoredOffer | None:
         offer = self.offers.get(offer_number)
@@ -150,6 +160,15 @@ class FakeOfferRepository:
             if offer.id == offer_id:
                 return StoredOffer(offer=offer, created=False)
         return None
+
+    async def has_linked_invoices(self, offer_id: UUID) -> bool:
+        return offer_id in self.linked_invoices
+
+    async def delete(self, offer_id: UUID) -> None:
+        for number, offer in list(self.offers.items()):
+            if offer.id == offer_id:
+                del self.offers[number]
+                return
 
     async def save(self, offer: CustomerOffer, *, commit: bool = True) -> StoredOffer:
         created = offer.offer_number not in self.offers
@@ -230,8 +249,14 @@ class FakeERPNext:
 
 
 class FakeAudit:
+    def __init__(self) -> None:
+        self.events: list[dict[str, Any]] = []
+
     async def append(self, **kwargs: Any) -> None:
-        return None
+        self.events.append(kwargs)
+
+    def event_types(self) -> list[AuditEventType]:
+        return [event["event_type"] for event in self.events]
 
 
 class FakeQuotationSyncRepository:
@@ -261,6 +286,55 @@ class FakeQuotationSyncRepository:
         return job, True
 
 
+class FakeTender:
+    """Minimal tender row so the status route can read and mutate it."""
+
+    def __init__(self, id: UUID, status: TenderStatus) -> None:
+        self.id = id
+        self.status = status
+
+
+class FakeTenderRepository:
+    def __init__(self) -> None:
+        self.tenders: dict[UUID, FakeTender] = {}
+
+    async def get(self, tender_id: UUID) -> SimpleNamespace | None:
+        tender = self.tenders.get(tender_id)
+        return SimpleNamespace(tender=tender, created=False) if tender is not None else None
+
+    async def set_status(self, tender_id: UUID, status: TenderStatus) -> bool:
+        tender = self.tenders.get(tender_id)
+        if tender is None:
+            return False
+        tender.status = status
+        return True
+
+
+class FakeEmailAccountService:
+    def __init__(self) -> None:
+        self.account_id = uuid4()
+        self.available = False
+        self.sent: list[SimpleNamespace] = []
+
+    async def default_account(self) -> SimpleNamespace:
+        if not self.available:
+            raise EmailNotFoundError("no active default Zoho Mail account is connected")
+        return SimpleNamespace(id=self.account_id)
+
+    async def send_message(self, account_id: UUID, **kwargs: Any) -> SimpleNamespace:
+        self.sent.append(SimpleNamespace(account_id=account_id, **kwargs))
+        return SimpleNamespace(id=uuid4())
+
+
+class FakeSmtpNotifier:
+    def __init__(self) -> None:
+        self.configured = True
+        self.offers: list[SimpleNamespace] = []
+
+    async def send_offer(self, recipient: str, **kwargs: Any) -> None:
+        self.offers.append(SimpleNamespace(recipient=recipient, **kwargs))
+
+
 @pytest.fixture()
 def api() -> Any:
     app = create_app(SETTINGS, run_startup_checks=False)
@@ -269,6 +343,10 @@ def api() -> Any:
     erpnext = FakeERPNext()
     session = FakeSession()
     sync_jobs = FakeQuotationSyncRepository()
+    audit = FakeAudit()
+    tenders = FakeTenderRepository()
+    email_service = FakeEmailAccountService()
+    smtp = FakeSmtpNotifier()
 
     async def fake_session() -> Any:
         yield session
@@ -278,8 +356,11 @@ def api() -> Any:
     app.dependency_overrides[get_invoice_repository] = lambda: FakeInvoiceRepository()
     app.dependency_overrides[get_object_storage] = lambda: storage
     app.dependency_overrides[get_erpnext_client] = lambda: erpnext
-    app.dependency_overrides[get_audit_service] = lambda: FakeAudit()
+    app.dependency_overrides[get_audit_service] = lambda: audit
     app.dependency_overrides[get_quotation_sync_repository] = lambda: sync_jobs
+    app.dependency_overrides[get_tender_repository] = lambda: tenders
+    app.dependency_overrides[get_email_account_service] = lambda: email_service
+    app.dependency_overrides[get_smtp_notifier] = lambda: smtp
     app.dependency_overrides[get_workflow_checkpointer] = lambda: None
 
     with TestClient(app) as client:
@@ -290,6 +371,10 @@ def api() -> Any:
             storage=storage,
             erpnext=erpnext,
             sync_jobs=sync_jobs,
+            audit=audit,
+            tenders=tenders,
+            email_service=email_service,
+            smtp=smtp,
         )
 
 
@@ -697,3 +782,408 @@ def test_offer_without_a_supplier_serialises_null_identity_fields(api: Any) -> N
     assert payload["supplier_email"] is None
     assert payload["source_email_id"] is None
     assert payload["source_email_subject"] is None
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: draft editing, deletion, Angebot PDF, send and lifecycle
+# ---------------------------------------------------------------------------
+
+
+def approved_offer(
+    *,
+    offer_number: str = "AN-2026-1000",
+    owner: str = "sales-a",
+    tender_id: UUID | None = None,
+    email: str | None = "einkauf@example.com",
+) -> CustomerOffer:
+    draft = make_offer(offer_number=offer_number, tender_id=tender_id)
+    return draft.model_copy(
+        update={
+            "owner": owner,
+            "customer_contact_email": email,
+            "status": CustomerOfferStatus.APPROVED,
+            "ed25519_approval_signature": "c2lnbmF0dXJl" * 8,
+            "approval_payload_hash": "a" * 64,
+            "approved_by": "approver-user",
+            "approved_at": NOW,
+        }
+    )
+
+
+def pdf_text(response: Any) -> str:
+    from io import BytesIO
+
+    from pypdf import PdfReader
+
+    reader = PdfReader(BytesIO(response.content))
+    return "\n".join(page.extract_text() or "" for page in reader.pages)
+
+
+def test_patch_draft_offer_recalculates_totals_and_audits(api: Any) -> None:
+    draft = make_offer(offer_number="AN-2026-1000").model_copy(update={"owner": "sales-a"})
+    api.repository.offers[draft.offer_number] = draft
+
+    response = api.client.patch(
+        f"/api/v1/offers/{draft.id}",
+        json={
+            "customer_name": "Neue Stadt",
+            "lines": [
+                {
+                    "line_id": str(draft.lines[0].id),
+                    "quantity": "20",
+                    "margin_rate": "0.2500",
+                }
+            ],
+        },
+        headers=auth(SALES_A),
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()["offer"]
+    assert body["customer_name"] == "Neue Stadt"
+    line = body["lines"][0]
+    assert line["unit_price_net"] == "12.5000"
+    assert line["total_net"] == "250.00"
+    assert body["total_net"] == "250.00"
+    assert body["total_vat"] == "47.50"
+    assert body["total_gross"] == "297.50"
+    assert response.json()["vat_breakdown"] == [
+        {"rate": "0.19", "taxable_amount": "250.00", "tax_amount": "47.50"}
+    ]
+    persisted = api.repository.offers[draft.offer_number]
+    assert persisted.total_net == Decimal("250.00")
+    assert persisted.lines[0].margin_rate == Decimal("0.2500")
+    assert api.audit.event_types() == [AuditEventType.OFFER_UPDATED]
+
+
+def test_patch_draft_offer_rebuilds_freight_and_pallet_lines(api: Any) -> None:
+    draft = make_offer(offer_number="AN-2026-1001").model_copy(update={"owner": "sales-a"})
+    api.repository.offers[draft.offer_number] = draft
+
+    response = api.client.patch(
+        f"/api/v1/offers/{draft.id}",
+        json={"freight_flat_net": "25.00", "pallet_unit_net": "5.00", "pallet_count": 2},
+        headers=auth(SALES_A),
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()["offer"]
+    positions = {line["position_number"]: line for line in body["lines"]}
+    assert set(positions) == {"1.1", "FREIGHT", "PALLET"}
+    assert positions["FREIGHT"]["unit_price_net"] == "25.00"
+    assert positions["PALLET"]["quantity"] == "2.0000"
+    assert positions["PALLET"]["unit_price_net"] == "5.00"
+    assert positions["PALLET"]["total_net"] == "10.00"
+    assert body["total_net"] == "150.00"
+    assert body["total_vat"] == "28.50"
+    assert body["total_gross"] == "178.50"
+
+
+def test_patch_rejects_approved_offers_and_unknown_lines(api: Any) -> None:
+    approved = approved_offer(offer_number="AN-2026-1002")
+    api.repository.offers[approved.offer_number] = approved
+
+    locked = api.client.patch(
+        f"/api/v1/offers/{approved.id}",
+        json={"customer_name": "Changed"},
+        headers=auth(SALES_A),
+    )
+    assert locked.status_code == 409
+    assert "DRAFT" in locked.text
+
+    draft = make_offer(offer_number="AN-2026-1003").model_copy(update={"owner": "sales-a"})
+    api.repository.offers[draft.offer_number] = draft
+
+    unknown = api.client.patch(
+        f"/api/v1/offers/{draft.id}",
+        json={"lines": [{"position_number": "9.9", "quantity": "5"}]},
+        headers=auth(SALES_A),
+    )
+    assert unknown.status_code == 422
+
+    inconsistent = api.client.patch(
+        f"/api/v1/offers/{draft.id}",
+        json={"lines": [{"position_number": "1.1", "margin_rate": "0.10", "unit_price_net": "99.00"}]},
+        headers=auth(SALES_A),
+    )
+    assert inconsistent.status_code == 422
+    assert "cost*(1+margin)" in inconsistent.text
+
+
+def test_patch_draft_offer_enforces_owner_scope(api: Any) -> None:
+    draft = make_offer(offer_number="AN-2026-1004").model_copy(update={"owner": "sales-b"})
+    api.repository.offers[draft.offer_number] = draft
+
+    response = api.client.patch(
+        f"/api/v1/offers/{draft.id}",
+        json={"customer_name": "Hijack"},
+        headers=auth(SALES_A),
+    )
+
+    assert response.status_code == 403
+    assert api.repository.offers[draft.offer_number].customer_name == draft.customer_name
+
+
+def test_delete_draft_offer_removes_it_and_audits(api: Any) -> None:
+    draft = make_offer(offer_number="AN-2026-1005").model_copy(update={"owner": "sales-a"})
+    api.repository.offers[draft.offer_number] = draft
+
+    response = api.client.delete(f"/api/v1/offers/{draft.id}", headers=auth(SALES_A))
+
+    assert response.status_code == 204, response.text
+    assert draft.offer_number not in api.repository.offers
+    assert api.audit.event_types() == [AuditEventType.OFFER_DELETED]
+    assert api.audit.events[0]["payload"]["offer_number"] == draft.offer_number
+
+
+def test_delete_refuses_approved_artifacts_and_linked_invoices(api: Any) -> None:
+    approved = approved_offer(offer_number="AN-2026-1006")
+    api.repository.offers[approved.offer_number] = approved
+    assert api.client.delete(f"/api/v1/offers/{approved.id}", headers=auth(SALES_A)).status_code == 409
+
+    artifact_draft = make_offer(offer_number="AN-2026-1007").model_copy(
+        update={"owner": "sales-a", "gaeb_export_path": "/tmp/bid.x84"}
+    )
+    api.repository.offers[artifact_draft.offer_number] = artifact_draft
+    assert api.client.delete(f"/api/v1/offers/{artifact_draft.id}", headers=auth(SALES_A)).status_code == 409
+
+    invoice_draft = make_offer(offer_number="AN-2026-1008").model_copy(update={"owner": "sales-a"})
+    api.repository.offers[invoice_draft.offer_number] = invoice_draft
+    api.repository.linked_invoices.add(invoice_draft.id)
+    assert api.client.delete(f"/api/v1/offers/{invoice_draft.id}", headers=auth(SALES_A)).status_code == 409
+    assert invoice_draft.offer_number in api.repository.offers
+    assert api.audit.events == []
+
+
+def test_approved_offer_pdf_is_branded_and_audited(api: Any) -> None:
+    approved = approved_offer(offer_number="AN-2026-1009")
+    api.repository.offers[approved.offer_number] = approved
+
+    response = api.client.get(f"/api/v1/offers/{approved.id}/pdf", headers=auth(SALES_A))
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/pdf"
+    assert response.content.startswith(b"%PDF-")
+    assert "Angebot-AN-2026-1009.pdf" in response.headers["content-disposition"]
+    assert response.headers["cache-control"] == "no-store"
+    text = pdf_text(response)
+    assert "AN-2026-1009" in text
+    assert "Stadt Muster" in text
+    assert "Yasmina GmbH" in text
+    assert "Gesamtbetrag" in text
+    assert "136,85 EUR" in text
+    assert api.audit.event_types() == [AuditEventType.OFFER_PDF_GENERATED]
+
+
+def test_draft_offer_pdf_is_rejected(api: Any) -> None:
+    draft = make_offer(offer_number="AN-2026-1010")
+    api.repository.offers[draft.offer_number] = draft
+
+    response = api.client.get(f"/api/v1/offers/{draft.id}/pdf", headers=auth(VIEWER))
+
+    assert response.status_code == 409
+    assert "approved" in response.text
+    assert api.audit.events == []
+
+
+def test_external_send_marks_the_offer_sent(api: Any) -> None:
+    approved = approved_offer(offer_number="AN-2026-1011")
+    api.repository.offers[approved.offer_number] = approved
+
+    response = api.client.post(
+        f"/api/v1/offers/{approved.id}/send",
+        json={"transport": "external"},
+        headers=auth(SALES_A),
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["offer"]["status"] == "SENT"
+    assert body["transport"] == "external"
+    assert body["channel"] == "external"
+    assert body["recipient"] == "einkauf@example.com"
+    assert api.repository.offers[approved.offer_number].status is CustomerOfferStatus.SENT
+    assert api.email_service.sent == []
+    assert api.smtp.offers == []
+    assert api.audit.event_types() == [AuditEventType.OFFER_SENT]
+
+
+def test_send_falls_back_to_smtp_with_the_pdf_attachment(api: Any) -> None:
+    approved = approved_offer(offer_number="AN-2026-1012")
+    api.repository.offers[approved.offer_number] = approved
+
+    response = api.client.post(
+        f"/api/v1/offers/{approved.id}/send",
+        json={"channel": "auto", "subject": "Ihr Angebot"},
+        headers=auth(SALES_A),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["channel"] == "smtp"
+    assert len(api.smtp.offers) == 1
+    sent = api.smtp.offers[0]
+    assert sent.recipient == "einkauf@example.com"
+    assert sent.subject == "Ihr Angebot"
+    assert sent.pdf.startswith(b"%PDF-")
+    assert sent.x84 is None
+    assert api.repository.offers[approved.offer_number].status is CustomerOfferStatus.SENT
+
+
+def test_send_prefers_zoho_and_uploads_the_pdf(api: Any) -> None:
+    approved = approved_offer(offer_number="AN-2026-1013")
+    api.repository.offers[approved.offer_number] = approved
+    api.email_service.available = True
+
+    response = api.client.post(
+        f"/api/v1/offers/{approved.id}/send",
+        json={"channel": "auto", "cc_emails": ["leitung@example.com"]},
+        headers=auth(SALES_A),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["channel"] == "zoho"
+    assert len(api.email_service.sent) == 1
+    sent = api.email_service.sent[0]
+    assert sent.to_emails == ("einkauf@example.com",)
+    assert sent.cc_emails == ("leitung@example.com",)
+    assert sent.actor == "sales-a"
+    attachments = sent.attachments
+    assert len(attachments) == 1
+    assert attachments[0].filename == "Angebot-AN-2026-1013.pdf"
+    assert attachments[0].content_type == "application/pdf"
+    assert attachments[0].data.startswith(b"%PDF-")
+    assert api.smtp.offers == []
+    assert api.repository.offers[approved.offer_number].status is CustomerOfferStatus.SENT
+
+
+def test_send_returns_503_without_any_transport(api: Any) -> None:
+    approved = approved_offer(offer_number="AN-2026-1014")
+    api.repository.offers[approved.offer_number] = approved
+    api.smtp.configured = False
+
+    response = api.client.post(f"/api/v1/offers/{approved.id}/send", json={}, headers=auth(SALES_A))
+
+    assert response.status_code == 503
+    assert "SMTP is not configured" in response.text
+    assert api.repository.offers[approved.offer_number].status is CustomerOfferStatus.APPROVED
+
+
+def test_send_zoho_channel_failure_does_not_mark_the_offer_sent(api: Any) -> None:
+    approved = approved_offer(offer_number="AN-2026-1015")
+    api.repository.offers[approved.offer_number] = approved
+
+    response = api.client.post(
+        f"/api/v1/offers/{approved.id}/send",
+        json={"channel": "zoho"},
+        headers=auth(SALES_A),
+    )
+
+    assert response.status_code == 503
+    assert "Zoho Mail is unavailable" in response.text
+    assert api.repository.offers[approved.offer_number].status is CustomerOfferStatus.APPROVED
+    assert api.audit.events == []
+
+
+def test_send_requires_an_approved_offer_and_a_recipient(api: Any) -> None:
+    draft = make_offer(offer_number="AN-2026-1016").model_copy(update={"owner": "sales-a"})
+    api.repository.offers[draft.offer_number] = draft
+    draft_send = api.client.post(
+        f"/api/v1/offers/{draft.id}/send",
+        json={"transport": "external"},
+        headers=auth(SALES_A),
+    )
+    assert draft_send.status_code == 409
+
+    no_email = approved_offer(offer_number="AN-2026-1017", email=None)
+    api.repository.offers[no_email.offer_number] = no_email
+    no_recipient = api.client.post(
+        f"/api/v1/offers/{no_email.id}/send",
+        json={"transport": "email"},
+        headers=auth(SALES_A),
+    )
+    assert no_recipient.status_code == 422
+    assert "e-mail address is missing" in no_recipient.text
+
+
+def test_accepting_an_offer_awards_the_linked_tender(api: Any) -> None:
+    tender_id = uuid4()
+    approved = approved_offer(offer_number="AN-2026-1018", tender_id=tender_id)
+    api.repository.offers[approved.offer_number] = approved
+    api.tenders.tenders[tender_id] = FakeTender(tender_id, TenderStatus.PUBLISHED)
+
+    response = api.client.post(
+        f"/api/v1/offers/{approved.id}/status",
+        json={"status": "ACCEPTED", "note": "Auftrag bestätigt"},
+        headers=auth(SALES_A),
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["offer"]["status"] == "ACCEPTED"
+    assert body["tender_status"] == "AWARDED"
+    assert body["vat_breakdown"][0]["rate"] == "0.19"
+    assert api.repository.offers[approved.offer_number].status is CustomerOfferStatus.ACCEPTED
+    assert api.tenders.tenders[tender_id].status is TenderStatus.AWARDED
+    assert api.audit.event_types() == [AuditEventType.OFFER_STATUS_CHANGED]
+    payload = api.audit.events[0]["payload"]
+    assert payload["from_status"] == "APPROVED"
+    assert payload["to_status"] == "ACCEPTED"
+    assert payload["note"] == "Auftrag bestätigt"
+    assert payload["tender_status"] == "AWARDED"
+
+
+def test_rejecting_and_expiring_sent_offers_is_allowed(api: Any) -> None:
+    rejected = approved_offer(offer_number="AN-2026-1019").model_copy(
+        update={"status": CustomerOfferStatus.SENT}
+    )
+    expired = approved_offer(offer_number="AN-2026-1020").model_copy(
+        update={"status": CustomerOfferStatus.SENT}
+    )
+    api.repository.offers[rejected.offer_number] = rejected
+    api.repository.offers[expired.offer_number] = expired
+
+    lost = api.client.post(
+        f"/api/v1/offers/{rejected.id}/status",
+        json={"status": "REJECTED"},
+        headers=auth(SALES_A),
+    )
+    stale = api.client.post(
+        f"/api/v1/offers/{expired.id}/status",
+        json={"status": "EXPIRED"},
+        headers=auth(SALES_A),
+    )
+
+    assert lost.status_code == 200, lost.text
+    assert lost.json()["offer"]["status"] == "REJECTED"
+    assert stale.status_code == 200, stale.text
+    assert stale.json()["offer"]["status"] == "EXPIRED"
+
+
+def test_status_changes_reject_invalid_transitions(api: Any) -> None:
+    draft = make_offer(offer_number="AN-2026-1021").model_copy(update={"owner": "sales-a"})
+    api.repository.offers[draft.offer_number] = draft
+
+    draft_decision = api.client.post(
+        f"/api/v1/offers/{draft.id}/status",
+        json={"status": "ACCEPTED"},
+        headers=auth(SALES_A),
+    )
+    assert draft_decision.status_code == 409
+
+    accepted = approved_offer(offer_number="AN-2026-1022").model_copy(
+        update={"status": CustomerOfferStatus.ACCEPTED}
+    )
+    api.repository.offers[accepted.offer_number] = accepted
+    repeated = api.client.post(
+        f"/api/v1/offers/{accepted.id}/status",
+        json={"status": "REJECTED"},
+        headers=auth(SALES_A),
+    )
+    assert repeated.status_code == 409
+
+    invalid = api.client.post(
+        f"/api/v1/offers/{accepted.id}/status",
+        json={"status": "DRAFT"},
+        headers=auth(SALES_A),
+    )
+    assert invalid.status_code == 422

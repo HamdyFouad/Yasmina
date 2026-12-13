@@ -135,6 +135,13 @@ export function ManualSupplierQuoteDialog({
   const [costs, setCosts] = React.useState<Record<string, string>>(() =>
     Object.fromEntries(tender.items.map((item) => [item.id, ''])),
   )
+  const [extras, setExtras] = React.useState<
+    Record<string, { moq: string; pack: string; tiers: string }>
+  >(() =>
+    Object.fromEntries(
+      tender.items.map((item) => [item.id, { moq: '', pack: '', tiers: '' }]),
+    ),
+  )
 
   const errors: FieldErrors = {
     costs: Object.fromEntries(
@@ -235,6 +242,21 @@ export function ManualSupplierQuoteDialog({
       if (cost === null) {
         throw new Error('validated cost missing')
       }
+      const extra = extras[item.id] ?? { moq: '', pack: '', tiers: '' }
+      const moq = Number.parseFloat(extra.moq.replace(',', '.'))
+      const pack = Number.parseInt(extra.pack, 10)
+      const tiers = extra.tiers
+        .split(/[,;]+/)
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .flatMap((part) => {
+          const [minimum, price] = part.split('=')
+          const minQuantity = Number.parseFloat((minimum ?? '').trim().replace(',', '.'))
+          const unitPrice = Number.parseFloat((price ?? '').trim().replace(',', '.'))
+          return Number.isFinite(minQuantity) && Number.isFinite(unitPrice) && minQuantity > 0
+            ? [{ min_quantity: String(minQuantity), unit_price_net: String(unitPrice) }]
+            : []
+        })
       return {
         line_number: index + 1,
         description: item.short_text,
@@ -242,6 +264,9 @@ export function ManualSupplierQuoteDialog({
         quantity: item.quantity,
         unit: item.unit,
         unit_price_net: cost,
+        ...(Number.isFinite(moq) && moq > 0 ? { moq: String(moq) } : {}),
+        ...(Number.isFinite(pack) && pack > 0 ? { pack_size: pack } : {}),
+        ...(tiers.length > 0 ? { volume_tiers: tiers } : {}),
       }
     })
     create.mutate({
@@ -442,7 +467,7 @@ export function ManualSupplierQuoteDialog({
               from the quoted quantities.
             </p>
             <div className="max-h-64 overflow-auto rounded-md border border-border">
-              <table className="w-full min-w-[560px] border-collapse text-left text-sm">
+              <table className="w-full min-w-[860px] border-collapse text-left text-sm">
                 <caption className="sr-only">Tender positions with supplier unit prices</caption>
                 <thead className="sticky top-0 bg-card">
                   <tr className="border-b border-border">
@@ -457,6 +482,15 @@ export function ManualSupplierQuoteDialog({
                     </th>
                     <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
                       Unit price net
+                    </th>
+                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
+                      MOQ
+                    </th>
+                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
+                      Pack size
+                    </th>
+                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
+                      Volume tiers
                     </th>
                   </tr>
                 </thead>
@@ -505,6 +539,62 @@ export function ManualSupplierQuoteDialog({
                               {error}
                             </p>
                           ) : null}
+                        </td>
+                        <td className="px-3 py-2 align-top">
+                          <Input
+                            aria-label={`MOQ for position ${item.position_number}`}
+                            className="w-24"
+                            inputMode="decimal"
+                            placeholder="optional"
+                            value={extras[item.id]?.moq ?? ''}
+                            onChange={(event) =>
+                              setExtras((current) => ({
+                                ...current,
+                                [item.id]: {
+                                  ...(current[item.id] ?? { moq: '', pack: '', tiers: '' }),
+                                  moq: event.target.value,
+                                },
+                              }))
+                            }
+                            disabled={create.isPending}
+                          />
+                        </td>
+                        <td className="px-3 py-2 align-top">
+                          <Input
+                            aria-label={`Pack size for position ${item.position_number}`}
+                            className="w-24"
+                            inputMode="numeric"
+                            placeholder="optional"
+                            value={extras[item.id]?.pack ?? ''}
+                            onChange={(event) =>
+                              setExtras((current) => ({
+                                ...current,
+                                [item.id]: {
+                                  ...(current[item.id] ?? { moq: '', pack: '', tiers: '' }),
+                                  pack: event.target.value,
+                                },
+                              }))
+                            }
+                            disabled={create.isPending}
+                          />
+                        </td>
+                        <td className="px-3 py-2 align-top">
+                          <Input
+                            aria-label={`Volume tiers for position ${item.position_number}`}
+                            className="w-48"
+                            placeholder="10=25.60, 50=24.00"
+                            value={extras[item.id]?.tiers ?? ''}
+                            onChange={(event) =>
+                              setExtras((current) => ({
+                                ...current,
+                                [item.id]: {
+                                  ...(current[item.id] ?? { moq: '', pack: '', tiers: '' }),
+                                  tiers: event.target.value,
+                                },
+                              }))
+                            }
+                            disabled={create.isPending}
+                          />
                         </td>
                       </tr>
                     )

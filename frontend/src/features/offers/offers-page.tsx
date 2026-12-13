@@ -6,11 +6,18 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Download,
+  FileText,
   Loader2,
   Mail,
+  Pencil,
   RefreshCw,
+  Send,
   Tags,
+  Trash2,
+  Trophy,
+  XCircle,
 } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -42,12 +49,28 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { ApprovalDialog } from '@/features/offers/approval-dialog'
+import { EditOfferDialog } from '@/features/offers/edit-offer-dialog'
+import {
+  DeleteOfferDialog,
+  OfferDecisionDialog,
+  SendOfferDialog,
+} from '@/features/offers/offer-lifecycle-dialog'
 import { useAuth } from '@/features/auth/auth-context'
 import { apiErrorMessage } from '@/lib/api-error'
 import { unitLabel } from '@/lib/labels'
-import { downloadX84Bid, fetchOffer, fetchOffers } from '@/lib/offers-api'
+import {
+  downloadOfferPdf,
+  downloadX84Bid,
+  fetchOffer,
+  fetchOffers,
+} from '@/lib/offers-api'
 import { formatCurrency, formatDate, formatDateTime, formatPercent } from '@/lib/utils'
-import type { CustomerOffer, CustomerOfferStatus, UnitOfMeasure } from '@/types/domain'
+import type {
+  CustomerOffer,
+  CustomerOfferStatus,
+  OfferStatusRequest,
+  UnitOfMeasure,
+} from '@/types/domain'
 
 const PAGE_SIZE = 25
 
@@ -140,7 +163,25 @@ function OfferDetailSheet({ offerId, onClose }: { offerId: string; onClose: () =
     queryFn: () => fetchOffer(offerId),
   })
   const [downloading, setDownloading] = React.useState(false)
+  const [pdfDownloading, setPdfDownloading] = React.useState(false)
   const data = detail.data
+
+  const handlePdfDownload = async (): Promise<void> => {
+    if (data === undefined) {
+      return
+    }
+    setPdfDownloading(true)
+    try {
+      await downloadOfferPdf(data.offer.id, `Angebot-${data.offer.offer_number}.pdf`)
+      toast.success('Angebot PDF downloaded')
+    } catch (error) {
+      toast.error('Could not download the Angebot PDF', {
+        description: apiErrorMessage(error),
+      })
+    } finally {
+      setPdfDownloading(false)
+    }
+  }
 
   const handleX84Download = async (): Promise<void> => {
     if (data === undefined) {
@@ -323,7 +364,17 @@ function OfferDetailSheet({ offerId, onClose }: { offerId: string; onClose: () =
               </dl>
 
               {X84_EXPORT_STATUSES.has(data.offer.status) ? (
-                <div className="flex justify-end border-t border-border pt-3">
+                <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-3">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={pdfDownloading}
+                    onClick={() => void handlePdfDownload()}
+                  >
+                    {pdfDownloading ? <Loader2 className="animate-spin" /> : <FileText />}
+                    Download Angebot PDF
+                  </Button>
                   <Button
                     type="button"
                     variant="outline"
@@ -358,6 +409,13 @@ export function OffersPage() {
   const [owner, setOwner] = React.useState('')
   const [page, setPage] = React.useState(0)
   const [approving, setApproving] = React.useState<CustomerOffer | null>(null)
+  const [editing, setEditing] = React.useState<CustomerOffer | null>(null)
+  const [deleting, setDeleting] = React.useState<CustomerOffer | null>(null)
+  const [sending, setSending] = React.useState<CustomerOffer | null>(null)
+  const [decision, setDecision] = React.useState<{
+    offer: CustomerOffer
+    status: OfferStatusRequest['status']
+  } | null>(null)
 
   const canApprove = hasRole('approver', 'admin')
   const canViewAll = hasRole('approver', 'admin', 'viewer')
@@ -386,6 +444,17 @@ export function OffersPage() {
     const next = new URLSearchParams(searchParams)
     next.set('offer', offerId)
     setSearchParams(next)
+  }
+
+  const handleTablePdf = async (offer: CustomerOffer): Promise<void> => {
+    try {
+      await downloadOfferPdf(offer.id, `Angebot-${offer.offer_number}.pdf`)
+      toast.success('Angebot PDF downloaded')
+    } catch (error) {
+      toast.error('Could not download the Angebot PDF', {
+        description: apiErrorMessage(error),
+      })
+    }
   }
 
   const closeDetails = (): void => {
@@ -651,6 +720,87 @@ export function OffersPage() {
                               Approve
                             </Button>
                           ) : null}
+                          {offer.status === 'DRAFT' ? (
+                            <>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                aria-label={`Edit draft offer ${offer.offer_number}`}
+                                onClick={() => setEditing(offer)}
+                              >
+                                <Pencil aria-hidden="true" />
+                                Edit Draft
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                aria-label={`Delete draft offer ${offer.offer_number}`}
+                                onClick={() => setDeleting(offer)}
+                              >
+                                <Trash2 aria-hidden="true" />
+                                Delete Draft
+                              </Button>
+                            </>
+                          ) : null}
+                          {offer.status === 'APPROVED' ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              aria-label={`Send offer ${offer.offer_number}`}
+                              onClick={() => setSending(offer)}
+                            >
+                              <Send aria-hidden="true" />
+                              Send Offer
+                            </Button>
+                          ) : null}
+                          {(offer.status === 'APPROVED' || offer.status === 'SENT') ? (
+                            <>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                aria-label={`Mark offer ${offer.offer_number} won`}
+                                onClick={() => setDecision({ offer, status: 'ACCEPTED' })}
+                              >
+                                <Trophy aria-hidden="true" />
+                                Mark Won
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                aria-label={`Mark offer ${offer.offer_number} lost`}
+                                onClick={() => setDecision({ offer, status: 'REJECTED' })}
+                              >
+                                <XCircle aria-hidden="true" />
+                                Mark Lost
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                aria-label={`Mark offer ${offer.offer_number} expired`}
+                                onClick={() => setDecision({ offer, status: 'EXPIRED' })}
+                              >
+                                <Clock aria-hidden="true" />
+                                Mark Expired
+                              </Button>
+                            </>
+                          ) : null}
+                          {X84_EXPORT_STATUSES.has(offer.status) ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`Download Angebot PDF for ${offer.offer_number}`}
+                              onClick={() => void handleTablePdf(offer)}
+                            >
+                              <FileText aria-hidden="true" />
+                              PDF
+                            </Button>
+                          ) : null}
                         </div>
                       </td>
                     </tr>
@@ -695,6 +845,43 @@ export function OffersPage() {
 
       {selectedOfferId !== null ? (
         <OfferDetailSheet key={selectedOfferId} offerId={selectedOfferId} onClose={closeDetails} />
+      ) : null}
+
+      {editing !== null ? (
+        <EditOfferDialog
+          key={editing.id}
+          offer={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => setEditing(null)}
+        />
+      ) : null}
+
+      {deleting !== null ? (
+        <DeleteOfferDialog
+          key={deleting.id}
+          offer={deleting}
+          onClose={() => setDeleting(null)}
+          onDeleted={() => setDeleting(null)}
+        />
+      ) : null}
+
+      {sending !== null ? (
+        <SendOfferDialog
+          key={sending.id}
+          offer={sending}
+          onClose={() => setSending(null)}
+          onSent={() => setSending(null)}
+        />
+      ) : null}
+
+      {decision !== null ? (
+        <OfferDecisionDialog
+          key={`${decision.offer.id}-${decision.status}`}
+          offer={decision.offer}
+          status={decision.status}
+          onClose={() => setDecision(null)}
+          onChanged={() => setDecision(null)}
+        />
       ) : null}
 
       {approving !== null ? (

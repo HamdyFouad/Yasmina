@@ -268,6 +268,17 @@ def price_offer(state: AgentState, context: AgentContext) -> dict[str, Any]:
             if line.tender_item_id is not None:
                 lines_by_item.setdefault(line.tender_item_id, []).append(line)
 
+    overrides_by_item = {
+        override.tender_item_id: override
+        for override in request.line_overrides
+        if override.tender_item_id is not None
+    }
+    overrides_by_position = {
+        (override.position_number or "").strip().casefold(): override
+        for override in request.line_overrides
+        if override.position_number
+    }
+
     offer_lines: list[CustomerOfferLine] = []
     for item in tender.items:
         candidates = lines_by_item.get(item.id, [])
@@ -290,10 +301,19 @@ def price_offer(state: AgentState, context: AgentContext) -> dict[str, Any]:
             errors.append(f"no usable quote line for position {item.position_number}")
             continue
 
+        override = overrides_by_item.get(item.id) or overrides_by_position.get(
+            item.position_number.strip().casefold()
+        )
+        line_margin = (
+            override.margin_rate if override and override.margin_rate is not None else request.margin_rate
+        )
+        line_vat = override.vat_rate if override and override.vat_rate is not None else request.vat_rate
+        line_quantity = override.quantity if override and override.quantity is not None else item.quantity
         priced = context.pricing.price_line(
             best_line,
-            quantity=item.quantity,
-            margin_rate=request.margin_rate,
+            quantity=line_quantity,
+            margin_rate=line_margin,
+            round_to_moq=request.round_to_moq,
         )
         offer_lines.append(
             CustomerOfferLine(
@@ -301,13 +321,13 @@ def price_offer(state: AgentState, context: AgentContext) -> dict[str, Any]:
                 description=item.short_text,
                 tender_item_id=item.id,
                 supplier_quote_line_id=best_line.id,
-                quantity=item.quantity,
+                quantity=priced.billed_quantity,
                 unit=best_line.unit,
                 cost_unit_price_net=priced.cost_unit_price_net,
                 margin_rate=priced.margin_rate,
                 unit_price_net=priced.unit_price_net,
                 total_net=priced.total_net,
-                vat_rate=request.vat_rate,
+                vat_rate=line_vat,
             )
         )
 

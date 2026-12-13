@@ -95,6 +95,15 @@ class EmailAttachmentBlocked(EmailAccountServiceError):
 
 
 @dataclass(frozen=True, slots=True)
+class OutboundAttachment:
+    """One attachment uploaded and sent through Zoho Mail."""
+
+    filename: str
+    content_type: str
+    data: bytes
+
+
+@dataclass(frozen=True, slots=True)
 class EmailSyncResult:
     account_id: UUID
     fetched: int
@@ -1095,6 +1104,7 @@ class EmailAccountService:
         actor: str,
         reply_to_message_id: UUID | None = None,
         tender_id: UUID | None = None,
+        attachments: tuple[OutboundAttachment, ...] = (),
     ) -> EmailMessageView:
         account = await self.accounts.get(account_id)
         if account is None:
@@ -1110,7 +1120,23 @@ class EmailAccountService:
         clean_subject = subject.strip() or "(no subject)"
         content_html = "<p>" + html.escape(body_text).replace("\n", "<br>") + "</p>"
         target_tender = tender_id or (reply_target.matched_tender_id if reply_target else None)
+        uploaded: tuple[Any, ...] = ()
         try:
+            if attachments:
+                uploaded = tuple(
+                    [
+                        await self.mail.upload_attachment(
+                            token,
+                            account.provider_account_id,
+                            filename=item.filename,
+                            data=item.data,
+                        )
+                        for item in attachments
+                    ]
+                )
+            send_kwargs: dict[str, Any] = {}
+            if uploaded:
+                send_kwargs["attachments"] = uploaded
             if reply_target is not None:
                 sent = await self.mail.reply(
                     token,
@@ -1131,6 +1157,7 @@ class EmailAccountService:
                     cc_address=",".join(cc_emails) or None,
                     subject=clean_subject,
                     content=content_html,
+                    **send_kwargs,
                 )
         except ZohoMailError as exc:
             await self.accounts.mark_error(account.id, str(exc))
@@ -1169,7 +1196,7 @@ class EmailAccountService:
             body_text=body_text,
             received_at=datetime.now(UTC),
             is_unread=False,
-            has_attachments=False,
+            has_attachments=bool(attachments),
             matched_supplier_id=supplier_id,
             matched_tender_id=linked_tender,
         )

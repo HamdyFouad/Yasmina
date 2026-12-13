@@ -35,6 +35,7 @@ __all__ = [
     "RedisOAuthStateStore",
     "ZohoAccount",
     "ZohoAttachment",
+    "ZohoUploadedAttachment",
     "ZohoFolder",
     "ZohoMailClient",
     "ZohoMailError",
@@ -237,6 +238,15 @@ class ZohoAttachment:
     name: str
     size: int | None = None
     inline: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ZohoUploadedAttachment:
+    """Reference returned by Zoho's upload-attachment endpoint."""
+
+    store_name: str
+    attachment_name: str
+    attachment_path: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -816,6 +826,7 @@ class ZohoMailClient:
         subject: str,
         content: str,
         cc_address: str | None = None,
+        attachments: tuple[ZohoUploadedAttachment, ...] = (),
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
             "fromAddress": from_address,
@@ -826,6 +837,15 @@ class ZohoMailClient:
         }
         if cc_address:
             body["ccAddress"] = cc_address
+        if attachments:
+            body["attachments"] = [
+                {
+                    "storeName": item.store_name,
+                    "attachmentName": item.attachment_name,
+                    "attachmentPath": item.attachment_path,
+                }
+                for item in attachments
+            ]
         payload = await self._request(
             "POST",
             f"accounts/{account_id}/messages",
@@ -834,6 +854,53 @@ class ZohoMailClient:
         )
         data = self._data(payload)
         return data if isinstance(data, dict) else {"raw": payload}
+
+    async def upload_attachment(
+        self,
+        access_token: str,
+        account_id: str,
+        *,
+        filename: str,
+        data: bytes,
+    ) -> ZohoUploadedAttachment:
+        """Upload one outbound attachment and return its send-time reference."""
+
+        headers = {
+            "Authorization": f"Zoho-oauthtoken {access_token}",
+            "Accept": "application/json",
+            "Content-Type": "application/octet-stream",
+        }
+        try:
+            response = await self._client.request(
+                "POST",
+                self._url(f"accounts/{account_id}/messages/attachments"),
+                headers=headers,
+                params={"fileName": filename, "isInline": "false"},
+                content=data,
+            )
+        except httpx.HTTPError as exc:
+            raise ZohoMailError(f"Zoho Mail API unavailable: {exc}") from exc
+        if not 200 <= response.status_code < 300:
+            raise _response_error(response)
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise ZohoMailError("Zoho attachment upload returned invalid JSON") from exc
+        item = self._data(payload)
+        if isinstance(item, list):
+            item = item[0] if item else None
+        if not isinstance(item, dict):
+            raise ZohoMailError("Zoho attachment upload returned no attachment reference")
+        store_name = _first(item, "storeName", "store_name")
+        attachment_name = _first(item, "attachmentName", "attachment_name")
+        attachment_path = _first(item, "attachmentPath", "attachment_path")
+        if not (store_name and attachment_name and attachment_path):
+            raise ZohoMailError("Zoho attachment upload response is incomplete")
+        return ZohoUploadedAttachment(
+            store_name=str(store_name),
+            attachment_name=str(attachment_name),
+            attachment_path=str(attachment_path),
+        )
 
     async def save_draft(
         self,

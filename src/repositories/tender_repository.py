@@ -530,6 +530,21 @@ class TenderRepository:
         orm.document_access_status = status
         await self.session.commit()
 
+    async def set_status(self, tender_id: UUID, status: TenderStatus) -> bool:
+        """Set a tender's lifecycle status, e.g. AWARDED after an accepted offer."""
+
+        orm = await self.session.get(TenderORM, tender_id)
+        if orm is None:
+            return False
+        orm.status = status
+        orm.updated_at = datetime.now(UTC)
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise TenderRepositoryError(f"tender {tender_id} status could not be updated: {exc}") from exc
+        return True
+
     async def update_tender_fields(self, tender_id: UUID, values: dict[str, Any]) -> StoredTender | None:
         """Update whitelisted portal metadata/timeline fields and return the row."""
 

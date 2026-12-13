@@ -335,6 +335,9 @@ export function OfferCreationDialog({
   const [costs, setCosts] = React.useState<Record<string, string>>(() =>
     Object.fromEntries(tender.items.map((item) => [item.id, ''])),
   )
+  const [lineMargins, setLineMargins] = React.useState<Record<string, string>>({})
+  const [lineVats, setLineVats] = React.useState<Record<string, string>>({})
+  const [roundToMoq, setRoundToMoq] = React.useState(false)
   const [selectedQuoteId, setSelectedQuoteId] = React.useState('auto')
   const quotes = useQuery({
     queryKey: ['supplier-quotes', tender.id],
@@ -403,12 +406,46 @@ export function OfferCreationDialog({
   const hasErrors =
     FIELD_ORDER.some((field) => errors[field] !== undefined) ||
     Object.keys(errors.costs).length > 0
+  const invalidLineOverride = tender.items.some((item) => {
+    const marginText = lineMargins[item.id]?.trim()
+    const vatText = lineVats[item.id]?.trim()
+    return (
+      (marginText !== undefined && marginText !== '' && !Number.isFinite(Number(marginText))) ||
+      (vatText !== undefined && vatText !== '' && !['0', '0.00', '0.07', '0.19', '7', '19'].includes(vatText))
+    )
+  })
+  const lineOverrides = React.useMemo(
+    () =>
+      tender.items.flatMap((item) => {
+        const marginText = lineMargins[item.id]?.trim()
+        const vatText = lineVats[item.id]?.trim()
+        if (!marginText && !vatText) {
+          return []
+        }
+        return [
+          {
+            tender_item_id: item.id,
+            ...(marginText ? { margin_rate: (Number(marginText) / 100).toFixed(4) } : {}),
+            ...(vatText
+              ? {
+                  vat_rate:
+                    Number(vatText) > 1
+                      ? (Number(vatText) / 100).toFixed(4)
+                      : vatText,
+                }
+              : {}),
+          },
+        ]
+      }),
+    [tender.items, lineMargins, lineVats],
+  )
   const marginValue = margin?.value ?? null
   const freightValue = freight?.value ?? null
   const palletUnitValue = palletUnit?.value ?? null
   const payload = React.useMemo<PricePayload | null>(() => {
     if (
       hasErrors ||
+      invalidLineOverride ||
       marginValue === null ||
       freightValue === null ||
       palletUnitValue === null ||
@@ -471,6 +508,8 @@ export function OfferCreationDialog({
         freight_flat_net: freightValue,
         pallet_unit_net: palletUnitValue,
         pallet_count: palletCount,
+        round_to_moq: roundToMoq,
+        ...(lineOverrides.length > 0 ? { line_overrides: lineOverrides } : {}),
       },
     }
   }, [
@@ -479,6 +518,9 @@ export function OfferCreationDialog({
     form.validUntil,
     form.vatRate,
     hasErrors,
+    invalidLineOverride,
+    lineOverrides,
+    roundToMoq,
     marginValue,
     freightValue,
     palletUnitValue,
@@ -794,10 +836,24 @@ export function OfferCreationDialog({
                 Enter one net supplier cost per tender position. These values form the manual
                 supplier quote used by the deterministic pricing engine.
               </p>
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <input
+                  type="checkbox"
+                  checked={roundToMoq}
+                  onChange={(event) => setRoundToMoq(event.target.checked)}
+                  className="h-4 w-4 rounded border-border"
+                />
+                Round quantities to MOQ / pack size from the selected supplier quote
+              </label>
+              {invalidLineOverride ? (
+                <p role="alert" className="text-xs text-destructive">
+                  Per-line margin must be a number in percent; VAT must be 0, 7 or 19.
+                </p>
+              ) : null}
               <div className="max-h-64 overflow-auto rounded-md border border-border">
-                <table className="w-full min-w-[540px] border-collapse text-left text-sm">
+                <table className="w-full min-w-[720px] border-collapse text-left text-sm">
                   <caption className="sr-only">
-                    Tender positions with a supplier cost input
+                    Tender positions with supplier cost, margin and VAT inputs
                   </caption>
                   <thead className="sticky top-0 bg-card">
                     <tr className="border-b border-border">
@@ -812,6 +868,12 @@ export function OfferCreationDialog({
                       </th>
                       <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
                         Supplier cost net
+                      </th>
+                      <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
+                        Margin %
+                      </th>
+                      <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
+                        VAT %
                       </th>
                     </tr>
                   </thead>
@@ -885,6 +947,38 @@ export function OfferCreationDialog({
                                 ) : null}
                               </>
                             )}
+                          </td>
+                          <td className="px-3 py-2 align-top">
+                            <Input
+                              aria-label={`Margin override for ${item.position_number}`}
+                              className="w-24"
+                              inputMode="decimal"
+                              placeholder={form.marginPercent}
+                              value={lineMargins[item.id] ?? ''}
+                              onChange={(event) =>
+                                setLineMargins((current) => ({
+                                  ...current,
+                                  [item.id]: event.target.value,
+                                }))
+                              }
+                              disabled={create.isPending}
+                            />
+                          </td>
+                          <td className="px-3 py-2 align-top">
+                            <Input
+                              aria-label={`VAT override for ${item.position_number}`}
+                              className="w-20"
+                              inputMode="decimal"
+                              placeholder={formatPercent(form.vatRate)}
+                              value={lineVats[item.id] ?? ''}
+                              onChange={(event) =>
+                                setLineVats((current) => ({
+                                  ...current,
+                                  [item.id]: event.target.value,
+                                }))
+                              }
+                              disabled={create.isPending}
+                            />
                           </td>
                         </tr>
                       )

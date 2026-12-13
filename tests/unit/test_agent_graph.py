@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
@@ -10,7 +11,7 @@ import pytest
 from src.agents.deepseek import DeepSeekClient, DeepSeekUnavailable, RawItemSpecs, TenderTriage
 from src.agents.graph import run_agent
 from src.agents.nodes import approval_gate, export_offer, route_after_approval
-from src.agents.state import AgentContext, AgentStatus, OfferRequest, initial_state
+from src.agents.state import AgentContext, AgentStatus, LinePricingOverride, OfferRequest, initial_state
 from src.api import context as api_context
 from src.config import Settings
 from src.models.enums import (
@@ -23,6 +24,7 @@ from src.models.enums import (
     UnitOfMeasure,
 )
 from src.models.schemas import (
+    PriceTier,
     SupplierQuote,
     SupplierQuoteLine,
     Tender,
@@ -390,3 +392,84 @@ def test_graph_adds_freight_and_pallet_lines_to_the_offer() -> None:
     assert offer.total_net == Decimal("165.00")
     assert offer.total_vat == Decimal("31.35")
     assert offer.total_gross == Decimal("196.35")
+
+
+def test_graph_applies_per_line_margin_vat_and_quantity_overrides() -> None:
+    first = make_item()
+    second = make_item(position_number="1.2", short_text="Papierhandtücher")
+    tender = make_tender(first).model_copy(update={"items": [first, second]})
+    _, public_hex = generate_keypair()
+    context = AgentContext(approval=ApprovalService(public_hex))
+    request = replace(
+        make_request(),
+        line_overrides=(
+            LinePricingOverride(
+                tender_item_id=second.id,
+                margin_rate=Decimal("0.2500"),
+                vat_rate=Decimal("0.0700"),
+                quantity=Decimal("5.0000"),
+            ),
+        ),
+    )
+
+    result = run_agent(
+        initial_state(
+            tender=tender,
+            supplier_quotes=[make_quote(first), make_quote(second)],
+            request=request,
+        ),
+        context,
+    )
+
+    offer = result["offer"]
+    assert offer is not None
+    lines = {line.position_number: line for line in offer.lines}
+    assert lines["1.1"].margin_rate == Decimal("0.15")
+    assert lines["1.1"].vat_rate == Decimal("0.19")
+    assert lines["1.2"].quantity == Decimal("5.0000")
+    assert lines["1.2"].margin_rate == Decimal("0.2500")
+    assert lines["1.2"].unit_price_net == Decimal("12.5000")
+    assert lines["1.2"].total_net == Decimal("62.50")
+    assert lines["1.2"].vat_rate == Decimal("0.07")
+    assert offer.total_net == Decimal("177.50")
+    assert offer.total_vat == Decimal("26.23")  # 21.85 at 19 % + 4.38 at 7 %
+    assert offer.total_gross == Decimal("203.73")
+
+
+def test_graph_rounds_to_moq_and_prices_the_matching_tier() -> None:
+    item = make_item(quantity=Decimal("12.0000"))
+    tender = make_tender(item)
+    quote_line = SupplierQuoteLine(
+        line_number=1,
+        description=item.short_text,
+        tender_item_id=item.id,
+        quantity=item.quantity,
+        unit=item.unit,
+        unit_price_net=Decimal("10.0000"),
+        moq=Decimal("50.0000"),
+        tiers=[PriceTier(min_quantity=Decimal("50.0000"), unit_price_net=Decimal("9.0000"))],
+    )
+    quote = SupplierQuote(
+        supplier_name="Hygiene Gross GmbH",
+        quote_reference="ANG-77",
+        lines=[quote_line],
+    )
+    _, public_hex = generate_keypair()
+    context = AgentContext(approval=ApprovalService(public_hex))
+    request = replace(make_request(), round_to_moq=True)
+
+    result = run_agent(
+        initial_state(tender=tender, supplier_quotes=[quote], request=request),
+        context,
+    )
+
+    offer = result["offer"]
+    assert offer is not None
+    line = offer.lines[0]
+    assert line.quantity == Decimal("50.0000")
+    assert line.cost_unit_price_net == Decimal("9.0000")
+    assert line.unit_price_net == Decimal("10.3500")
+    assert line.total_net == Decimal("517.50")
+    assert offer.total_net == Decimal("517.50")
+    assert offer.total_vat == Decimal("98.33")
+    assert offer.total_gross == Decimal("615.83")

@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from typing import Any, Protocol, TypedDict
+from uuid import UUID
 
 from src.models.schemas import CustomerOffer, SupplierQuote, Tender
 from src.services.approval_service import ApprovalService
@@ -18,6 +19,7 @@ __all__ = [
     "AgentState",
     "AgentStatus",
     "ItemSpecExtractor",
+    "LinePricingOverride",
     "OfferRequest",
     "initial_state",
 ]
@@ -58,6 +60,17 @@ class AgentState(TypedDict, total=False):
 
 
 @dataclass(frozen=True, slots=True)
+class LinePricingOverride:
+    """Optional per-position margin/VAT/quantity override for offer pricing."""
+
+    tender_item_id: UUID | None = None
+    position_number: str | None = None
+    margin_rate: Decimal | None = None
+    vat_rate: Decimal | None = None
+    quantity: Decimal | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class OfferRequest:
     """Customer/offer metadata supplied by the caller."""
 
@@ -70,6 +83,8 @@ class OfferRequest:
     freight_flat_net: Decimal = Decimal("0.00")
     pallet_unit_net: Decimal = Decimal("0.00")
     pallet_count: int = 0
+    round_to_moq: bool = False
+    line_overrides: tuple[LinePricingOverride, ...] = ()
 
 
 @dataclass(frozen=True)

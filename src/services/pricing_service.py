@@ -306,18 +306,29 @@ class PricingService:
         *,
         margin_rate: Decimal | int | None = None,
         vat_rate: Decimal | int | None = None,
+        margin_rates: Sequence[Decimal | int] | None = None,
+        vat_rates: Sequence[Decimal | int] | None = None,
         quantities: Sequence[Decimal | int] | None = None,
         round_to_moq: bool = False,
         freight_flat_net: Decimal | int = _ZERO,
         pallet_unit_net: Decimal | int = _ZERO,
         pallet_count: int = 0,
     ) -> OfferPricing:
-        """Price supplier lines plus optional freight/pallet surcharges."""
+        """Price supplier lines plus optional freight/pallet surcharges.
+
+        ``margin_rates``/``vat_rates`` provide optional per-line overrides; the
+        global ``margin_rate``/``vat_rate`` remain the defaults.
+        """
 
         if not lines:
             raise PricingError("at least one supplier quote line is required")
-        if quantities is not None and len(quantities) != len(lines):
-            raise PricingError("quantities length must match lines length")
+        for name, values in (
+            ("quantities", quantities),
+            ("margin_rates", margin_rates),
+            ("vat_rates", vat_rates),
+        ):
+            if values is not None and len(values) != len(lines):
+                raise PricingError(f"{name} length must match lines length")
 
         vat = _decimal(vat_rate if vat_rate is not None else self.default_vat_rate, "vat_rate")
         if vat < 0 or vat > 1:
@@ -328,13 +339,19 @@ class PricingService:
             "margin_rate",
         )
         priced: list[PricedLine] = []
+        line_vat_rates: list[Decimal] = []
         for index, line in enumerate(lines):
             quantity = quantities[index] if quantities is not None else None
+            line_margin = margin_rates[index] if margin_rates is not None else margin
+            line_vat = _decimal(vat_rates[index], "vat_rate") if vat_rates is not None else vat
+            if line_vat < 0 or line_vat > 1:
+                raise PricingError("vat_rate must be between 0 and 1")
+            line_vat_rates.append(line_vat)
             priced.append(
                 self.price_line(
                     line,
                     quantity=quantity,
-                    margin_rate=margin,
+                    margin_rate=line_margin,
                     round_to_moq=round_to_moq,
                 )
             )
@@ -346,7 +363,12 @@ class PricingService:
             vat_rate=vat,
         )
         net = q2(sum((line.total_net for line in priced), start=_ZERO) + charges.total_net)
-        total_vat = q2(net * vat)
+        by_rate: dict[Decimal, Decimal] = {}
+        for priced_line, line_vat in zip(priced, line_vat_rates, strict=True):
+            by_rate[line_vat] = by_rate.get(line_vat, _ZERO) + priced_line.total_net
+        if charges.total_net > 0:
+            by_rate[vat] = by_rate.get(vat, _ZERO) + charges.total_net
+        total_vat = q2(sum((q2(base * rate) for rate, base in by_rate.items()), start=_ZERO))
         total_gross = q2(net + total_vat)
         return OfferPricing(
             lines=tuple(priced),

@@ -15,6 +15,7 @@ from sqlalchemy.orm import selectinload
 from src.models.enums import CustomerOfferStatus
 from src.models.orm import CustomerOffer as CustomerOfferORM
 from src.models.orm import CustomerOfferLine as CustomerOfferLineORM
+from src.models.orm import Invoice as InvoiceORM
 from src.models.schemas import CustomerOffer, CustomerOfferLine
 
 __all__ = [
@@ -332,3 +333,20 @@ class OfferRepository:
         if refreshed is None:
             raise OfferRepositoryError(f"offer {offer.offer_number!r} disappeared after save")
         return StoredOffer(offer=refreshed.offer, created=False)
+
+    async def has_linked_invoices(self, offer_id: UUID) -> bool:
+        statement = select(InvoiceORM.id).where(InvoiceORM.offer_id == offer_id).limit(1)
+        return (await self.session.execute(statement)).scalar_one_or_none() is not None
+
+    async def delete(self, offer_id: UUID) -> None:
+        """Delete a draft offer; the database cascades its lines."""
+
+        row = await self.session.get(CustomerOfferORM, offer_id)
+        if row is None:
+            raise OfferRepositoryError("offer not found")
+        await self.session.delete(row)
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise OfferRepositoryError(f"offer could not be deleted: {exc}") from exc

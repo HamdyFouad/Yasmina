@@ -3,10 +3,14 @@ import { filenameFromDisposition, saveBlob } from '@/lib/download'
 import type {
   ApproveOfferPayload,
   ApproveOfferResponse,
+  CustomerOffer,
   CustomerOfferStatus,
   MatchResponse,
   OfferDetailResponse,
   OfferListResponse,
+  OfferSendRequest,
+  OfferStatusRequest,
+  OfferUpdateRequest,
   PricingResponse,
   TenderWorkflowResponse,
 } from '@/types/domain'
@@ -84,4 +88,54 @@ export async function downloadX84Bid(offerId: string, fallbackFilename: string):
     fallbackFilename || 'bid.x84',
   )
   saveBlob(response.data, filename)
+}
+
+export async function updateDraftOffer(
+  offerId: string,
+  payload: OfferUpdateRequest,
+): Promise<OfferDetailResponse> {
+  const response = await api.patch<OfferDetailResponse>(`/offers/${offerId}`, payload)
+  return response.data
+}
+
+export async function deleteDraftOffer(offerId: string): Promise<void> {
+  await api.delete(`/offers/${offerId}`)
+}
+
+export async function downloadOfferPdf(
+  offerId: string,
+  fallbackFilename: string,
+): Promise<void> {
+  const response = await api.get<Blob>(`/offers/${offerId}/pdf`, {
+    responseType: 'blob',
+  })
+  const filename = filenameFromDisposition(
+    response.headers['content-disposition'],
+    fallbackFilename || 'Angebot.pdf',
+  )
+  saveBlob(response.data, filename)
+}
+
+export async function sendOffer(
+  offerId: string,
+  payload: OfferSendRequest,
+): Promise<{ offer: CustomerOffer; transport: string; channel: string | null; recipient: string | null }> {
+  const response = await api.post<{
+    offer: CustomerOffer
+    transport: string
+    channel: string | null
+    recipient: string | null
+  }>(`/offers/${offerId}/send`, payload)
+  return response.data
+}
+
+export async function changeOfferStatus(
+  offerId: string,
+  payload: OfferStatusRequest,
+): Promise<OfferDetailResponse & { tender_status: string | null }> {
+  const response = await api.post<OfferDetailResponse & { tender_status: string | null }>(
+    `/offers/${offerId}/status`,
+    payload,
+  )
+  return response.data
 }

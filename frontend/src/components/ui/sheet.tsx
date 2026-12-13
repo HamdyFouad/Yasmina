@@ -63,7 +63,7 @@ function SheetFooter({ className, ...props }: React.HTMLAttributes<HTMLDivElemen
   return (
     <div
       className={cn(
-        'mt-auto flex flex-col-reverse gap-2 border-t border-border p-5 sm:flex-row sm:justify-end',
+        'mt-auto flex shrink-0 flex-col-reverse flex-wrap gap-2 border-t border-border p-5 sm:flex-row sm:justify-end',
         className,
       )}
       {...props}

@@ -137,6 +137,58 @@ class SmtpNotifier:
         )
         return await self._send(message, context="invoice")
 
+    async def send_offer(
+        self,
+        recipient: str,
+        *,
+        offer_number: str,
+        customer_name: str,
+        pdf: bytes,
+        subject: str | None = None,
+        message_text: str | None = None,
+        cc_emails: tuple[str, ...] = (),
+        x84: bytes | None = None,
+        x84_filename: str | None = None,
+    ) -> bool:
+        """Send the branded Angebot PDF (and optional GAEB .x84) to the customer."""
+
+        if not self.configured:
+            raise SmtpError("SMTP is not configured")
+        if not recipient.strip():
+            raise SmtpError("recipient e-mail address is missing")
+
+        message = EmailMessage()
+        message["From"] = formataddr((self.settings.smtp_from_name, self.sender_email))
+        message["To"] = recipient.strip()
+        if cc_emails:
+            message["Cc"] = ", ".join(item for item in cc_emails if item.strip())
+        message["Subject"] = subject or f"Angebot {offer_number} / Quotation {offer_number}"
+        greeting = "Sehr geehrte Damen und Herren,"
+        body = (
+            f"{greeting}\n\n"
+            f"anbei erhalten Sie unser Angebot {offer_number} für {customer_name}.\n"
+            f"Please find our quotation {offer_number} attached.\n\n"
+        )
+        if message_text:
+            body += f"{message_text.strip()}\n\n"
+        body += "Mit freundlichen Grüßen / Kind regards\n"
+        body += f"{self.settings.company_name or 'OneEuro'}\n"
+        message.set_content(body)
+        message.add_attachment(
+            pdf,
+            maintype="application",
+            subtype="pdf",
+            filename=f"Angebot-{offer_number}.pdf",
+        )
+        if x84 is not None and x84_filename:
+            message.add_attachment(
+                x84,
+                maintype="application",
+                subtype="xml",
+                filename=x84_filename,
+            )
+        return await self._send(message, context="offer")
+
     async def send_rfq(
         self,
         recipient: str,

@@ -41,7 +41,7 @@ test('tender to export: sales prices, approver signs, and .x84 downloads', async
 
     const tenderSheet = salesPage.getByRole('dialog', { name: 'Tender workspace' })
     await expect(tenderSheet).toBeVisible()
-    await expect(tenderSheet.getByText('E2E-EXPORT')).toBeVisible()
+    await expect(tenderSheet.getByText('E2E-EXPORT').first()).toBeVisible()
 
     // Add a dashboard supplier quote, then use it to price the offer.
     await tenderSheet.getByRole('button', { name: 'Add supplier quote' }).click()

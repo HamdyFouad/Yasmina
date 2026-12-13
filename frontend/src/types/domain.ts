@@ -884,6 +884,7 @@ export interface ManualSupplierQuoteLineRequest {
   pack_size?: number | null
   delivery_days?: number | null
   notes?: string | null
+  volume_tiers?: { min_quantity: string; unit_price_net: string }[]
 }
 
 export interface ManualSupplierQuoteRequest {
@@ -896,6 +897,39 @@ export interface ManualSupplierQuoteRequest {
   incoterms?: string | null
   delivery_days?: number | null
   lines: ManualSupplierQuoteLineRequest[]
+}
+
+export interface OfferLineUpdateRequest {
+  line_id?: string | null
+  position_number?: string | null
+  margin_rate?: string | null
+  vat_rate?: string | null
+  unit_price_net?: string | null
+  quantity?: string | null
+}
+
+export interface OfferUpdateRequest {
+  customer_name?: string | null
+  customer_contact_email?: string | null
+  valid_until?: string | null
+  freight_flat_net?: string | null
+  pallet_unit_net?: string | null
+  pallet_count?: number | null
+  lines?: OfferLineUpdateRequest[]
+}
+
+export interface OfferSendRequest {
+  transport?: 'email' | 'external'
+  channel?: 'auto' | 'zoho' | 'smtp'
+  to_email?: string | null
+  cc_emails?: string[]
+  subject?: string | null
+  message?: string | null
+}
+
+export interface OfferStatusRequest {
+  status: 'ACCEPTED' | 'REJECTED' | 'EXPIRED'
+  note?: string | null
 }
 
 export interface RfqSupplier {

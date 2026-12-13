@@ -43,7 +43,7 @@ test('tender intake: upload, review, price and create an offer', async ({ page }
   await uploadDialog.getByRole('button', { name: 'Open tender' }).click()
   const tenderSheet = page.getByRole('dialog', { name: 'Tender workspace' })
   await expect(tenderSheet).toBeVisible()
-  await expect(tenderSheet.getByText('E2E-INTAKE')).toBeVisible()
+  await expect(tenderSheet.getByText('E2E-INTAKE').first()).toBeVisible()
   await expect(tenderSheet.getByText('Nitrilhandschuhe blau Gr. M')).toBeVisible()
 
   await tenderSheet.getByRole('button', { name: 'Create offer' }).click()

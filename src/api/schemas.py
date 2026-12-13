@@ -17,7 +17,7 @@ from pydantic import (
     model_validator,
 )
 
-from src.agents.state import OfferRequest
+from src.agents.state import LinePricingOverride, OfferRequest
 from src.api.security import Role
 from src.models.enums import CompanyStage, Currency, PurchaseOrderStatus, UnitOfMeasure
 from src.models.schemas import CustomerOffer, SupplierQuote
@@ -149,6 +149,24 @@ class CatalogOverridePayload(BaseModel):
         return self
 
 
+class OfferLinePricingPayload(BaseModel):
+    """Per-position margin/VAT/quantity override for the pricing preview."""
+
+    tender_item_id: UUID | None = None
+    position_number: str | None = Field(default=None, max_length=64)
+    margin_rate: Decimal | None = Field(default=None, ge=0, le=5, max_digits=6, decimal_places=4)
+    vat_rate: Decimal | None = Field(default=None, ge=0, le=1, max_digits=6, decimal_places=4)
+    quantity: Decimal | None = Field(default=None, gt=0, max_digits=18, decimal_places=4)
+
+    @model_validator(mode="after")
+    def _validate_selector_and_values(self) -> OfferLinePricingPayload:
+        if self.tender_item_id is None and not (self.position_number or "").strip():
+            raise ValueError("each line override needs tender_item_id or position_number")
+        if self.margin_rate is None and self.vat_rate is None and self.quantity is None:
+            raise ValueError("each line override needs margin_rate, vat_rate or quantity")
+        return self
+
+
 class OfferRequestPayload(BaseModel):
     customer_name: str = Field(min_length=1, max_length=256)
     offer_number: str = Field(min_length=1, max_length=128)
@@ -159,6 +177,18 @@ class OfferRequestPayload(BaseModel):
     freight_flat_net: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=18, decimal_places=2)
     pallet_unit_net: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=18, decimal_places=2)
     pallet_count: int = Field(default=0, ge=0, le=10_000)
+    round_to_moq: bool = False
+    line_overrides: list[OfferLinePricingPayload] = Field(default_factory=list, max_length=500)
+
+    @model_validator(mode="after")
+    def _validate_line_override_keys(self) -> OfferRequestPayload:
+        keys = [
+            str(override.tender_item_id) if override.tender_item_id else override.position_number
+            for override in self.line_overrides
+        ]
+        if len(keys) != len(set(keys)):
+            raise ValueError("line overrides must target unique positions")
+        return self
 
     def to_request(self) -> OfferRequest:
         return OfferRequest(
@@ -171,6 +201,17 @@ class OfferRequestPayload(BaseModel):
             freight_flat_net=self.freight_flat_net,
             pallet_unit_net=self.pallet_unit_net,
             pallet_count=self.pallet_count,
+            round_to_moq=self.round_to_moq,
+            line_overrides=tuple(
+                LinePricingOverride(
+                    tender_item_id=override.tender_item_id,
+                    position_number=(override.position_number or "").strip() or None,
+                    margin_rate=override.margin_rate,
+                    vat_rate=override.vat_rate,
+                    quantity=override.quantity,
+                )
+                for override in self.line_overrides
+            ),
         )
 
 
@@ -578,6 +619,13 @@ class ConvertPrivateToTenderPayload(BaseModel):
         return self
 
 
+class ManualSupplierQuoteTierPayload(BaseModel):
+    """One volume tier on a manually entered supplier quote line."""
+
+    min_quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
+    unit_price_net: Decimal = Field(ge=0, max_digits=18, decimal_places=4)
+
+
 class ManualSupplierQuoteLinePayload(BaseModel):
     line_number: int = Field(ge=1)
     description: str = Field(min_length=1, max_length=512)
@@ -589,6 +637,7 @@ class ManualSupplierQuoteLinePayload(BaseModel):
     pack_size: int | None = Field(default=None, gt=0, le=1_000_000)
     delivery_days: int | None = Field(default=None, ge=0, le=365)
     notes: str | None = Field(default=None, max_length=4000)
+    volume_tiers: list[ManualSupplierQuoteTierPayload] = Field(default_factory=list, max_length=50)
 
 
 class ManualSupplierQuotePayload(BaseModel):
@@ -612,9 +661,54 @@ class ManualSupplierQuotePayload(BaseModel):
         return self
 
 
-class PurchaseOrderCreatePayload(BaseModel):
-    """Generate a PO from one accepted supplier quotation."""
+class OfferLineUpdatePayload(BaseModel):
+    """Line-level draft offer edit."""
 
+    line_id: UUID | None = None
+    position_number: str | None = Field(default=None, max_length=64)
+    margin_rate: Decimal | None = Field(default=None, ge=0, le=5, max_digits=6, decimal_places=4)
+    vat_rate: Decimal | None = Field(default=None, ge=0, le=1, max_digits=6, decimal_places=4)
+    unit_price_net: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4)
+    quantity: Decimal | None = Field(default=None, gt=0, max_digits=18, decimal_places=4)
+
+    @model_validator(mode="after")
+    def _validate_selector(self) -> OfferLineUpdatePayload:
+        if self.line_id is None and not (self.position_number or "").strip():
+            raise ValueError("each line update needs line_id or position_number")
+        return self
+
+
+class OfferUpdatePayload(BaseModel):
+    """Editable fields of a DRAFT offer; totals are always recalculated server-side."""
+
+    customer_name: str | None = Field(default=None, min_length=1, max_length=256)
+    customer_contact_email: EmailStr | None = None
+    valid_until: date | None = None
+    freight_flat_net: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=2)
+    pallet_unit_net: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=2)
+    pallet_count: int | None = Field(default=None, ge=0, le=10_000)
+    lines: list[OfferLineUpdatePayload] = Field(default_factory=list, max_length=500)
+
+
+class OfferSendPayload(BaseModel):
+    """Send an approved Angebot by e-mail or mark an external portal submission."""
+
+    transport: Literal["email", "external"] = "email"
+    channel: Literal["auto", "zoho", "smtp"] = "auto"
+    to_email: EmailStr | None = None
+    cc_emails: list[EmailStr] = Field(default_factory=list, max_length=20)
+    subject: str | None = Field(default=None, max_length=256)
+    message: str | None = Field(default=None, max_length=8000)
+
+
+class OfferStatusPayload(BaseModel):
+    """Won/Lost/Expired decision for an approved or sent offer."""
+
+    status: Literal["ACCEPTED", "REJECTED", "EXPIRED"]
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class PurchaseOrderCreatePayload(BaseModel):
     supplier_quote_id: UUID
     customer_offer_id: UUID | None = None
     expected_delivery_date: date | None = None
