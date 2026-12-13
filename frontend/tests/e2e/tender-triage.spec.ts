@@ -50,7 +50,8 @@ test('tender triage: missing links, readiness badges and bulk qualification', as
 
   await expect(missingRow.getByText('0 docs', { exact: true })).toBeVisible()
   await expect(missingRow.getByText('0 pos', { exact: true })).toBeVisible()
-  await expect(missingRow.getByText('No links', { exact: true })).toBeVisible()
+  await expect(missingRow.getByText('No portal link', { exact: true })).toBeVisible()
+  await expect(missingRow.getByText('No document URL', { exact: true })).toBeVisible()
 
   await missingRow.getByRole('button', { name: 'Open' }).click()
   const sheet = page.getByRole('dialog', { name: 'Tender workspace' })

@@ -62,7 +62,7 @@ import {
   type TenderSort,
 } from '@/lib/tenders-api'
 import { formatDate } from '@/lib/utils'
-import { documentCountLabel, linkStatusLabel, linkStatusTitle, positionBadgeLabel } from '@/lib/tender-readiness'
+import { documentCountLabel, positionBadgeLabel } from '@/lib/tender-readiness'
 import type { Tender, TenderStatus } from '@/types/domain'
 
 const PAGE_SIZE = 10
@@ -504,17 +504,24 @@ export function TendersPage() {
                       <QualificationBadge qualification={tender.qualification} />
                     </TableCell>
                     <TableCell>
-                      <div className="flex min-w-[9.5rem] flex-wrap items-center gap-1">
+                      <div className="flex min-w-[9.5rem] flex-col items-start gap-1">
                         <Badge variant={documentCount > 0 ? 'secondary' : 'warning'}>
                           {documentCountLabel(documentCount)}
                         </Badge>
-                        <Badge
-                          variant="outline"
-                          className="text-[10px] text-muted-foreground"
-                          title={linkStatusTitle(hasPortal, hasDocumentUrl)}
-                        >
-                          {linkStatusLabel(hasPortal, hasDocumentUrl)}
-                        </Badge>
+                        <div className="flex flex-wrap gap-1">
+                          <Badge
+                            variant={hasPortal ? 'outline' : 'warning'}
+                            className="text-[10px]"
+                          >
+                            {hasPortal ? 'Portal link' : 'No portal link'}
+                          </Badge>
+                          <Badge
+                            variant={hasDocumentUrl ? 'outline' : 'warning'}
+                            className="text-[10px]"
+                          >
+                            {hasDocumentUrl ? 'Doc URL' : 'No document URL'}
+                          </Badge>
+                        </div>
                       </div>
                     </TableCell>
                     <TableCell className="whitespace-nowrap">
