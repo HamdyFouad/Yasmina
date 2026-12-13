@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ from src.services.private_procurement import (
     PrivateProcurementService,
     PrivateSearchHit,
     WebPrivateDiscoverySource,
+    _assert_public_resolution,
     build_private_outreach_draft,
     normalize_source_url,
     resolve_private_bundesland,
@@ -157,6 +159,54 @@ def test_normalize_source_url_removes_tracking_and_fragment() -> None:
         == "https://example.com/einkauf?foo=1"
     )
     assert normalize_source_url("https://example.com/") == "https://example.com/"
+
+
+async def test_private_source_resolution_rejects_private_dns_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_getaddrinfo(*args: Any, **kwargs: Any) -> list[Any]:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.7", 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    with pytest.raises(ScraperError, match="non-public address"):
+        await _assert_public_resolution("https://attacker-controlled.example/rfq")
+
+
+async def test_private_source_resolution_allows_public_dns_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_getaddrinfo(*args: Any, **kwargs: Any) -> list[Any]:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    await _assert_public_resolution("https://buyer.example/rfq")
+
+
+async def test_public_only_scraper_rejects_private_dns_before_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, text="internal")
+
+    def fake_getaddrinfo(*args: Any, **kwargs: Any) -> list[Any]:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.7", 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        scraper = BaseScraper(
+            make_settings(),
+            client=client,
+            public_only=True,
+            request_delay_seconds=0,
+        )
+        with pytest.raises(ScraperError, match="non-public"):
+            await scraper.fetch("https://attacker-controlled.example/rfq")
+
+    assert calls == 0
 
 
 def test_postal_code_resolves_to_bundesland() -> None:

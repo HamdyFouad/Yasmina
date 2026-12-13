@@ -54,6 +54,7 @@ from src.api.schemas import (
     parse_supplier_quotes,
 )
 from src.api.security import Principal, Role
+from src.api.uploads import UploadTooLargeError, read_upload_limited
 from src.config import Settings
 from src.integrations.clamav_client import ClamAVError, ClamAVScanner
 from src.integrations.minio_client import (
@@ -574,20 +575,18 @@ async def upload_tender_documents(
     for upload in files:
         filename = upload.filename or "document"
         try:
-            data = await upload.read()
+            data = await read_upload_limited(
+                upload,
+                settings.document_max_download_mb * 1024 * 1024,
+            )
+        except UploadTooLargeError as exc:
+            errors.append({"filename": filename, "error": str(exc)})
+            continue
         except Exception as exc:
             errors.append({"filename": filename, "error": f"cannot read upload: {exc}"})
             continue
         if not data:
             errors.append({"filename": filename, "error": "empty upload"})
-            continue
-        if len(data) > settings.document_max_download_mb * 1024 * 1024:
-            errors.append(
-                {
-                    "filename": filename,
-                    "error": f"file exceeds {settings.document_max_download_mb} MB",
-                }
-            )
             continue
         try:
             rows = await ingestor.ingest(
@@ -1148,14 +1147,15 @@ async def upload_tender(
             detail="unsupported file type; expected .x83, .d83 or .pdf",
         )
 
-    data = await file.read()
-    if not data:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="empty upload")
-    if len(data) > settings.max_upload_size_mb * 1024 * 1024:
+    try:
+        data = await read_upload_limited(file, settings.max_upload_size_mb * 1024 * 1024)
+    except UploadTooLargeError as exc:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"upload exceeds {settings.max_upload_size_mb} MB",
-        )
+            detail=str(exc),
+        ) from exc
+    if not data:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="empty upload")
 
     upload_id = uuid4()
     object_name = object_name_for_tender(upload_id, filename)

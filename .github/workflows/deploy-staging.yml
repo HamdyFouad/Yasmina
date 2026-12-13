@@ -112,7 +112,7 @@ jobs:
     timeout-minutes: 25
     environment:
       name: staging
-      url: https://staging.yasmina.bayerclean.net
+      url: https://staging.yasmina.oneeuro.net
     steps:
       - name: Checkout deployment scripts
         uses: actions/checkout@v4

@@ -437,6 +437,24 @@ def _dispatch_headers(key: str = "rfq-key-0001") -> dict[str, str]:
     return {**auth(SALES_TOKEN), "Idempotency-Key": key}
 
 
+def test_rfq_dispatch_rejects_a_tender_owned_by_another_sales_user(api: Any) -> None:
+    api.tender.owner = "sales-b"
+    payload = {
+        "tender_id": str(api.tender.id),
+        "suppliers": [{"name": "Hygiene Gross GmbH", "email": "sales@example.com"}],
+    }
+
+    response = api.client.post(
+        "/api/v1/integrations/rfq/dispatch",
+        json=payload,
+        headers=_dispatch_headers("rfq-key-owner-check"),
+    )
+
+    assert response.status_code == 403
+    assert "tenders they own" in response.text
+    assert api.n8n.calls == []
+
+
 def test_rfq_dispatch_is_idempotent_and_signed(api: Any) -> None:
     payload = {
         "tender_id": str(api.tender.id),

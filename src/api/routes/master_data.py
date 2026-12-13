@@ -17,6 +17,7 @@ from src.api.deps import (
 from src.api.exporting import export_response
 from src.api.schemas import CustomerPayload, SupplierPayload
 from src.api.security import Principal, Role
+from src.api.uploads import UploadTooLargeError, read_upload_limited
 from src.models.enums import AuditEventType, SupplierRelationshipType
 from src.repositories.master_data_repository import (
     CustomerInput,
@@ -270,14 +271,15 @@ async def import_suppliers(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="unsupported file type; expected an .xlsx workbook",
         )
-    data = await file.read()
-    if not data:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="empty upload")
-    if len(data) > MAX_SUPPLIER_IMPORT_BYTES:
+    try:
+        data = await read_upload_limited(file, MAX_SUPPLIER_IMPORT_BYTES)
+    except UploadTooLargeError as exc:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"supplier workbook exceeds {MAX_SUPPLIER_IMPORT_BYTES // (1024 * 1024)} MB",
-        )
+            detail=str(exc),
+        ) from exc
+    if not data:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="empty upload")
     try:
         rows = parse_supplier_workbook(data)
     except SupplierImportError as exc:

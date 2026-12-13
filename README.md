@@ -1480,7 +1480,7 @@ Until the staging secrets exist, a `guard` job reports a skipped run instead of
 failing every push to `main`.
 
 `Caddyfile.staging` uses the real domain
-`staging.yasmina.bayerclean.net`, automatic Let's Encrypt TLS (no `tls internal`)
+`staging.yasmina.oneeuro.net`, automatic Let's Encrypt TLS (no `tls internal`)
 and returns `404` for `/docs*`, `/openapi.json` and `/redoc*`. DNS must point
 the name at the VPS and ports 80/443 must be open. Caddy joins the Docker `edge`
 network for ACME egress while the databases stay on the internal `backend`
@@ -1493,13 +1493,13 @@ Create these under **Settings → Secrets and variables → Actions**. The
 
 | Secret | Example / purpose |
 |---|---|
-| `STAGING_HOST` | `203.0.113.10` or `staging.yasmina.bayerclean.net` |
+| `STAGING_HOST` | `203.0.113.10` or `staging.yasmina.oneeuro.net` |
 | `STAGING_USER` | `deploy` |
 | `STAGING_SSH_KEY` | Private key whose public half is in `deploy@HOST:~/.ssh/authorized_keys` |
 | `STAGING_SSH_PORT` | `22` (optional; defaults to 22) |
 | `STAGING_SSH_FINGERPRINT` | `SHA256:...` from `ssh-keyscan` |
 | `STAGING_DEPLOY_DIR` | `/opt/yasmina/staging` |
-| `STAGING_BASE_URL` | `https://staging.yasmina.bayerclean.net` |
+| `STAGING_BASE_URL` | `https://staging.yasmina.oneeuro.net` |
 | `STAGING_SMOKE_USERNAME` | A staging operator account (bootstrap admin is fine) |
 | `STAGING_SMOKE_PASSWORD` | Password for that account; at least 12 characters |
 | `GHCR_READ_TOKEN` | GitHub PAT with `read:packages` for the VPS to pull private images |

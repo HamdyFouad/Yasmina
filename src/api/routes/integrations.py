@@ -90,6 +90,18 @@ def _request_hash(payload: Any) -> str:
     return hashlib.sha256(canonical).hexdigest()
 
 
+def _ensure_tender_access(tender: Any, principal: Principal) -> None:
+    """Match the tender workspace rule: pure sales users act only on their tenders."""
+
+    if Role.ADMIN in principal.roles:
+        return
+    if Role.SALES in principal.roles and tender.owner is not None and tender.owner != principal.sub:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="sales users may only dispatch RFQs for tenders they own",
+        )
+
+
 def _reject_key_reuse(
     *,
     operation: str,
@@ -159,6 +171,7 @@ async def dispatch_rfq(
     stored = await tender_repository.get(payload.tender_id)
     if stored is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="tender not found")
+    _ensure_tender_access(stored.tender, principal)
 
     request_hash = _request_hash(payload.model_dump(mode="json"))
     record, created = await repository.reserve(

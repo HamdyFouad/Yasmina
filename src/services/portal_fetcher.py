@@ -122,7 +122,7 @@ class PortalDocumentFetcher:
             (BaseScraper,),
             {"portal_name": portal_name, "portal_code": portal_code},
         )
-        self.fetcher = scraper_cls(self.settings, self.storage)
+        self.fetcher = scraper_cls(self.settings, self.storage, public_only=True)
         return self.fetcher
 
     @staticmethod

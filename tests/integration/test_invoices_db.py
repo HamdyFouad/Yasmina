@@ -14,7 +14,7 @@ from src.config import Settings
 from src.db import dispose_engine, get_session_factory
 from src.generators.invoice_models import Invoice, InvoiceLine, InvoiceParty
 from src.generators.xrechnung_generator import XRechnungGenerator
-from src.models.enums import CustomerOfferStatus, UnitOfMeasure
+from src.models.enums import CustomerOfferStatus, InvoiceStatus, UnitOfMeasure
 from src.models.orm import (
     CustomerOffer as CustomerOfferORM,
 )
@@ -231,6 +231,48 @@ async def test_invoice_sequence_is_gapless_after_rolled_back_insert() -> None:
             retry = await invoices.create(make_invoice(), offer_id=second_offer.id)
             assert retry.invoice.invoice_number == "INV-2099-0002"
             assert [line.line_id for line in retry.invoice.lines] == [1, 2, 3]
+    finally:
+        async with factory() as session:
+            await _cleanup(session)
+        await dispose_engine()
+
+
+async def test_reissued_invoice_after_cancellation_keeps_both_rows() -> None:
+    factory = get_session_factory(settings())
+    try:
+        async with factory() as session:
+            await _cleanup(session)
+            offer = (await OfferRepository(session).save(make_offer())).offer
+            invoices = InvoiceRepository(session)
+
+            first = await invoices.create(make_invoice(), offer_id=offer.id)
+            await invoices.cancel(first.id, reason="wrong buyer address")
+            cancelled = await invoices.get_by_id(first.id)
+            assert cancelled is not None
+            assert cancelled.status is InvoiceStatus.CANCELLED
+
+            second = await invoices.create(
+                make_invoice(),
+                offer_id=offer.id,
+                allow_reissue=True,
+            )
+
+            assert second.id != first.id
+            assert second.invoice.invoice_number == "INV-2099-0002"
+            latest = await invoices.get_by_offer(offer.id)
+            assert latest is not None
+            assert latest.id == second.id
+            history = (
+                (
+                    await session.execute(
+                        text("select count(*) from invoices where offer_id = :offer_id"),
+                        {"offer_id": offer.id},
+                    )
+                )
+                .scalars()
+                .one()
+            )
+            assert history == 2
     finally:
         async with factory() as session:
             await _cleanup(session)

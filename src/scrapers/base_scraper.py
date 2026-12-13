@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
+import socket
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -32,6 +34,8 @@ __all__ = [
     "ScraperError",
     "ScraperHTTPError",
     "ScraperRobotsError",
+    "assert_public_url",
+    "is_public_host",
 ]
 
 DEFAULT_USER_AGENTS: tuple[str, ...] = (
@@ -67,6 +71,56 @@ class RobotsDeniedError(ScraperRobotsError):
 
 class ScraperArchiveError(ScraperError):
     """Raised when a raw page cannot be archived in object storage."""
+
+
+def is_public_host(host: str) -> bool:
+    """True when a literal host is an ordinary public internet address.
+
+    Hostnames are accepted here because they still need DNS resolution; the
+    async :func:`assert_public_url` performs that second step.
+    """
+
+    normalized = host.strip().lower().strip("[]")
+    if not normalized or normalized == "localhost" or normalized.endswith((".local", ".internal")):
+        return False
+    try:
+        address = ipaddress.ip_address(normalized)
+    except ValueError:
+        return True
+    return not (
+        address.is_private
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_reserved
+        or address.is_multicast
+        or address.is_unspecified
+    )
+
+
+async def assert_public_url(url: str, *, timeout: float = 5.0) -> None:
+    """Reject a URL that resolves to loopback, private or reserved addresses.
+
+    A literal-host check is insufficient: an attacker-controlled hostname can
+    resolve to ``127.0.0.1`` or an RFC1918 address. Every A/AAAA answer must be
+    public, otherwise the URL is refused before the HTTP client sees it.
+    """
+
+    parts = urlsplit(url)
+    host = (parts.hostname or "").strip().lower().strip("[]")
+    if parts.scheme not in {"http", "https"} or not host:
+        raise ScraperError(f"unsupported URL: {url!r}")
+    if not is_public_host(host):
+        raise ScraperError(f"URL host {host!r} is not a public internet host")
+    try:
+        answers = await asyncio.wait_for(
+            asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM),
+            timeout=timeout,
+        )
+    except (TimeoutError, OSError) as exc:
+        raise ScraperError(f"URL host could not be resolved: {host}") from exc
+    addresses = {str(answer[4][0]).split("%", 1)[0] for answer in answers if len(answer) >= 5 and answer[4]}
+    if not addresses or not all(is_public_host(address) for address in addresses):
+        raise ScraperError(f"URL host {host!r} resolves to a non-public address")
 
 
 class ObjectWriter(Protocol):
@@ -171,11 +225,13 @@ class BaseScraper:
         request_delay_seconds: float | None = None,
         rate_limiter: DomainRateLimiter | None = None,
         cpv_selection: CpvSelection | None = None,
+        public_only: bool = False,
     ) -> None:
         self.settings = settings
         self.cpv_selection = cpv_selection or default_cpv_selection()
         self._storage = storage
         self._client = client
+        self._public_only = public_only
         self._sleep = sleep or asyncio.sleep
         self._clock = clock or time.monotonic
         agents = tuple(user_agents or settings.scraper_user_agents or DEFAULT_USER_AGENTS)
@@ -259,6 +315,8 @@ class BaseScraper:
     ) -> httpx.Response:
         last_error: str | None = None
         for attempt in range(self.settings.scraper_max_retries + 1):
+            if self._public_only:
+                await assert_public_url(url)
             await self._throttle(url, crawl_delay)
             try:
                 response = await self._send(url, user_agent, headers)
@@ -268,6 +326,12 @@ class BaseScraper:
                     raise ScraperHTTPError(f"portal request failed: {last_error}") from exc
                 await self._sleep(self.settings.scraper_retry_backoff_seconds * (2**attempt))
                 continue
+
+            if self._public_only:
+                # httpx follows redirects internally, so verify every hop after
+                # the fact as well as the final destination.
+                for hop in (*response.history, response):
+                    await assert_public_url(str(hop.url))
 
             if response.status_code in _RETRY_STATUSES and attempt < self.settings.scraper_max_retries:
                 retry_after = response.headers.get("Retry-After", "").strip()

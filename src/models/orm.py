@@ -1247,7 +1247,6 @@ class Invoice(Base, TimestampMixin):
         PGUUID(as_uuid=True),
         ForeignKey("customer_offers.id", ondelete="RESTRICT"),
         nullable=False,
-        unique=True,
     )
     invoice_number: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
     invoice_year: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -1361,6 +1360,12 @@ class Invoice(Base, TimestampMixin):
         Index("ix_invoices_status_due", "status", "due_date"),
         Index("ix_invoices_dunning_due", "status", "due_date", "dunning_level"),
         Index("ix_invoices_issue_date", "issue_date"),
+        Index(
+            "uq_invoices_active_offer",
+            "offer_id",
+            unique=True,
+            postgresql_where=text("status NOT IN ('CANCELLED', 'CREDITED')"),
+        ),
     )
 
 

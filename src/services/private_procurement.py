@@ -8,7 +8,6 @@ private RFPs, corporate buyer portals and supplier leads live in
 
 from __future__ import annotations
 
-import ipaddress
 import logging
 import re
 from collections.abc import Mapping, Sequence
@@ -56,6 +55,8 @@ from src.scrapers.base_scraper import (
     ScraperError,
     ScraperHTTPError,
     ScraperRobotsError,
+    assert_public_url,
+    is_public_host,
 )
 from src.scrapers.models import extract_cpv_codes
 from src.services.audit_service import AuditService, AuditServiceError
@@ -289,7 +290,9 @@ class WebPrivateDiscoverySource:
         return hits
 
     async def fetch(self, url: str) -> PrivateFetchedPage:
+        await _assert_public_resolution(url)
         page = await self.scraper.fetch(url, archive=False)
+        await _assert_public_resolution(page.final_url)
         soup = BeautifulSoup(page.text, "html.parser")
         title = soup.title.get_text(" ", strip=True) if soup.title is not None else ""
         text = soup.get_text("\n", strip=True)
@@ -351,21 +354,7 @@ def _record_types(value: str | None) -> tuple[str, ...]:
 def _is_public_host(host: str) -> bool:
     """Reject loopback/private/reserved hosts before fetching a search result."""
 
-    normalized = host.strip().lower().strip("[]")
-    if not normalized or normalized == "localhost" or normalized.endswith((".local", ".internal")):
-        return False
-    try:
-        address = ipaddress.ip_address(normalized)
-    except ValueError:
-        return True
-    return not (
-        address.is_private
-        or address.is_loopback
-        or address.is_link_local
-        or address.is_reserved
-        or address.is_multicast
-        or address.is_unspecified
-    )
+    return is_public_host(host)
 
 
 def _is_excluded_domain(host: str, settings: Settings) -> bool:
@@ -377,6 +366,17 @@ def _is_excluded_domain(host: str, settings: Settings) -> bool:
     }
     suffixes.update({"bund.de", "europa.eu", "gov", "gv.at", "admin.ch"})
     return any(host == suffix or host.endswith(f".{suffix}") for suffix in suffixes)
+
+
+async def _assert_public_resolution(url: str) -> None:
+    """Resolve a URL host and reject any private/reserved address before fetching.
+
+    Checking only the literal hostname is not enough: an attacker-controlled
+    domain can resolve to ``127.0.0.1`` or an internal RFC1918 address. Resolve
+    every A/AAAA record and reject the URL when *any* answer is non-public.
+    """
+
+    await assert_public_url(url)
 
 
 def _company_type(text: str, record_type: PrivateRecordType) -> PrivateCompanyType:

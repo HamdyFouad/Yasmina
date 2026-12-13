@@ -246,7 +246,12 @@ def test_invoice_and_vat_tables_shape() -> None:
     splits = Base.metadata.tables["invoice_vat_splits"]
     sequences = Base.metadata.tables["invoice_number_sequences"]
 
-    assert invoices.c.offer_id.unique is True
+    assert invoices.c.offer_id.unique is None
+    active_offer_index = next(index for index in invoices.indexes if index.name == "uq_invoices_active_offer")
+    assert active_offer_index.unique is True
+    assert "status NOT IN ('CANCELLED', 'CREDITED')" in str(
+        active_offer_index.dialect_options["postgresql"]["where"]
+    )
     assert invoices.c.vat_breakdown.nullable is False
     assert invoices.c.status.nullable is False
     assert {

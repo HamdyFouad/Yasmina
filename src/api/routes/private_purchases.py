@@ -29,6 +29,7 @@ from src.api.schemas import (
     PrivateStatusPayload,
 )
 from src.api.security import Principal, Role
+from src.api.uploads import UploadTooLargeError, read_upload_limited
 from src.models.enums import AuditEventType
 from src.repositories.user_repository import UserRepository
 from src.services.audit_service import AuditService
@@ -340,15 +341,15 @@ async def import_private_purchases_csv(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="unsupported file type; expected a .csv file",
         )
-    data = await file.read()
-    if not data:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="empty upload")
-    if len(data) > MAX_PRIVATE_IMPORT_BYTES:
-        limit = MAX_PRIVATE_IMPORT_BYTES // (1024 * 1024)
+    try:
+        data = await read_upload_limited(file, MAX_PRIVATE_IMPORT_BYTES)
+    except UploadTooLargeError as exc:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"CSV file exceeds {limit} MB",
-        )
+            detail=str(exc),
+        ) from exc
+    if not data:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="empty upload")
     try:
         return await service.import_csv(data, filename=filename, actor=principal.sub)
     except PrivateImportError as exc:

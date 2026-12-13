@@ -10,7 +10,7 @@
 
 set -euo pipefail
 
-BASE_URL="${STAGING_BASE_URL:-${BASE_URL:-https://staging.yasmina.bayerclean.net}}"
+BASE_URL="${STAGING_BASE_URL:-${BASE_URL:-https://staging.yasmina.oneeuro.net}}"
 BASE_URL="${BASE_URL%/}"
 
 : "${SMOKE_USERNAME:?SMOKE_USERNAME is required}"

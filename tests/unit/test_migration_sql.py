@@ -112,6 +112,7 @@ def test_initial_migration_renders_offline(monkeypatch) -> None:  # type: ignore
     assert "ALTER TABLE quotation_sync_jobs ADD COLUMN reference_id" in sql
     assert "ALTER TABLE quotation_sync_jobs ADD COLUMN payload" in sql
     assert "uq_quotation_sync_jobs_document" in sql
+    assert "uq_invoices_active_offer" in sql
     assert "ck_tenders_source_format_valid" in sql
     assert "ck_customer_offers_four_eyes" in sql
     assert "EMAIL_SENT" in sql

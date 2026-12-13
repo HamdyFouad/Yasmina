@@ -1,13 +1,13 @@
 # Staging edge for Project Yasmina.
 #
-# DNS must point staging.yasmina.bayerclean.net at the VPS and ports 80/443 must
+# DNS must point staging.yasmina.oneeuro.net at the VPS and ports 80/443 must
 # be reachable. Omitting a `tls` directive lets Caddy obtain and renew a public
 # Let's Encrypt certificate automatically.
 #
 # Swagger/OpenAPI are intentionally not exposed on staging. Use the API through
 # the authenticated proxy or access the API container through a private tunnel.
 
-staging.yasmina.bayerclean.net {
+staging.yasmina.oneeuro.net {
 	encode zstd gzip
 
 	header {
