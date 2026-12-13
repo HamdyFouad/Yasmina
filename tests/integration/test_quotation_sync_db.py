@@ -148,6 +148,76 @@ async def test_enqueue_claim_backoff_and_complete() -> None:
         await dispose_engine()
 
 
+async def test_generic_document_jobs_round_trip_doctype_and_payload() -> None:
+    current_settings = settings()
+    factory = get_session_factory(current_settings)
+    job_ids: list = []
+    try:
+        async with factory() as session:
+            jobs = QuotationSyncJobRepository(session)
+            reference_id = uuid4()
+
+            job, created = await jobs.enqueue_document(
+                "Sales Order",
+                "customer_offer",
+                reference_id,
+                reference="AN-2026-4242",
+                payload={"source": "test"},
+                max_attempts=2,
+            )
+            job_ids.append(job.id)
+            assert created is True
+            assert job.doctype == "Sales Order"
+            assert job.reference_type == "customer_offer"
+            assert job.reference_id == reference_id
+            assert job.payload == {"source": "test"}
+            assert job.document_name is None
+
+            replay, created_again = await jobs.enqueue_document(
+                "Sales Order",
+                "customer_offer",
+                reference_id,
+                reference="AN-2026-4242",
+            )
+            assert created_again is False
+            assert replay.id == job.id
+
+            payment, _ = await jobs.enqueue_document(
+                "Payment Entry",
+                "customer_invoice",
+                reference_id,
+                reference="INV-2026-4242",
+                payload={"amount": "50.00"},
+            )
+            job_ids.append(payment.id)
+
+            page, total = await jobs.list_jobs(doctype="Payment Entry", limit=10)
+            assert total >= 1
+            assert [item.doctype for item in page] == ["Payment Entry"]
+
+            counts = await jobs.doctype_counts()
+            assert counts["Sales Order"] >= 1
+            assert counts["Payment Entry"] >= 1
+
+            claimed = await jobs.claim_pending(limit=10, worker_id="phase4-db-worker")
+            claimed_ids = {item.id for item in claimed}
+            assert {job.id, payment.id} <= claimed_ids
+
+            await jobs.complete(job.id, quotation_name="SO-2026-0001")
+            completed = await jobs.get_by_document("Sales Order", "customer_offer", reference_id)
+            assert completed is not None
+            assert completed.status == "succeeded"
+            assert completed.document_name == "SO-2026-0001"
+
+            for job_id in job_ids:
+                row = await session.get(QuotationSyncJob, job_id)
+                if row is not None:
+                    await session.delete(row)
+            await session.commit()
+    finally:
+        await dispose_engine()
+
+
 async def test_list_and_retry_a_terminal_failed_job() -> None:
     current_settings = settings()
     number = f"P72-{uuid4().hex[:12]}"

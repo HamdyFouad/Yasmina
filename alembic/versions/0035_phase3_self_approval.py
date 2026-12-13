@@ -30,7 +30,7 @@ def upgrade() -> None:
             server_default=sa.text("false"),
         ),
     )
-    op.drop_constraint("ck_customer_offers_four_eyes", "customer_offers", type_="check")
+    op.execute("ALTER TABLE customer_offers DROP CONSTRAINT IF EXISTS ck_customer_offers_four_eyes")
     op.execute(
         "ALTER TABLE customer_offers ADD CONSTRAINT ck_customer_offers_four_eyes "
         "CHECK ("
@@ -42,7 +42,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_constraint("ck_customer_offers_four_eyes", "customer_offers", type_="check")
+    op.execute("ALTER TABLE customer_offers DROP CONSTRAINT IF EXISTS ck_customer_offers_four_eyes")
     op.execute(
         "ALTER TABLE customer_offers ADD CONSTRAINT ck_customer_offers_four_eyes "
         "CHECK (approved_by IS NULL OR owner IS NULL OR lower(approved_by) <> lower(owner)) "

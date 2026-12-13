@@ -24,6 +24,7 @@ from src.api.deps import (
     get_invoice_repository,
     get_object_storage,
     get_offer_repository,
+    get_quotation_sync_repository,
     get_session,
     get_supplier_quote_repository,
     get_tender_repository,
@@ -167,6 +168,66 @@ class FakeSession:
 
     async def rollback(self) -> None:
         return None
+
+
+class FakeQuotationSyncRepository:
+    """Outbox double so document enqueues never touch a live session."""
+
+    def __init__(self) -> None:
+        self.documents: list[dict[str, Any]] = []
+
+    async def enqueue(
+        self,
+        offer_id: UUID,
+        *,
+        offer_number: str,
+        max_attempts: int = 6,
+        commit: bool = True,
+    ) -> tuple[SimpleNamespace, bool]:
+        return await self.enqueue_document(
+            "Quotation",
+            "customer_offer",
+            offer_id,
+            reference=offer_number,
+            offer_id=offer_id,
+            max_attempts=max_attempts,
+            commit=commit,
+        )
+
+    async def enqueue_document(
+        self,
+        doctype: str,
+        reference_type: str,
+        reference_id: UUID,
+        *,
+        reference: str,
+        offer_id: UUID | None = None,
+        payload: dict[str, Any] | None = None,
+        max_attempts: int = 6,
+        commit: bool = True,
+    ) -> tuple[SimpleNamespace, bool]:
+        self.documents.append(
+            {
+                "doctype": doctype,
+                "reference_type": reference_type,
+                "reference_id": reference_id,
+                "reference": reference,
+                "offer_id": offer_id,
+                "payload": payload,
+            }
+        )
+        return (
+            SimpleNamespace(
+                id=uuid4(),
+                doctype=doctype,
+                reference_type=reference_type,
+                reference_id=reference_id,
+                offer_number=reference,
+                offer_id=offer_id,
+                payload=payload or {},
+            ),
+            True,
+        )
 
 
 class FakeInvoiceRepository:
@@ -357,6 +418,7 @@ def api(workspace_tmp):  # type: ignore[no-untyped-def]
     app.dependency_overrides[get_offer_repository] = lambda: offers
     app.dependency_overrides[get_supplier_quote_repository] = lambda: quotes
     app.dependency_overrides[get_invoice_repository] = lambda: FakeInvoiceRepository()
+    app.dependency_overrides[get_quotation_sync_repository] = FakeQuotationSyncRepository
     app.dependency_overrides[get_workflow_checkpointer] = lambda: None
     app.state.test_audit = audit
     app.state.test_offers = offers

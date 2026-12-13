@@ -133,15 +133,26 @@ class FakeQuotationSyncRepository:
     async def get(self, job_id: UUID) -> QuotationSyncJobView | None:
         return next((job for job in self.jobs if job.id == job_id), None)
 
+    async def doctype_counts(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for job in self.jobs:
+            counts[job.doctype] = counts.get(job.doctype, 0) + 1
+        return counts
+
     async def list_jobs(
         self,
         *,
         status: str | None = None,
+        doctype: str | None = None,
         limit: int = 25,
         offset: int = 0,
     ) -> tuple[list[QuotationSyncJobView], int]:
-        self.list_calls.append({"status": status, "limit": limit, "offset": offset})
-        matches = [job for job in self.jobs if status is None or job.status == status]
+        self.list_calls.append({"status": status, "doctype": doctype, "limit": limit, "offset": offset})
+        matches = [
+            job
+            for job in self.jobs
+            if (status is None or job.status == status) and (doctype is None or job.doctype == doctype)
+        ]
         return matches[offset : offset + limit], len(matches)
 
     async def retry_failed(self, job_id: UUID, *, now: Any | None = None) -> QuotationSyncJobView:
@@ -250,16 +261,16 @@ def test_outbox_status_is_visible_to_admin_and_viewer_only() -> None:
         sales_response = client.get("/api/v1/ops/outbox-status", headers=sales)
 
     assert admin_response.status_code == 200, admin_response.text
-    assert admin_response.json() == {
-        "quotation_sync": {
-            "pending": 2,
-            "processing": 1,
-            "succeeded": 9,
-            "failed": 0,
-            "skipped": 1,
-        },
-        "total": 13,
+    payload = admin_response.json()
+    assert payload["quotation_sync"] == {
+        "pending": 2,
+        "processing": 1,
+        "succeeded": 9,
+        "failed": 0,
+        "skipped": 1,
     }
+    assert payload["doctypes"] == {"Quotation": 2}
+    assert payload["total"] == 13
     assert viewer_response.status_code == 200
     assert sales_response.status_code == 403
 
@@ -296,7 +307,7 @@ def test_outbox_listing_returns_jobs_with_last_error_and_pagination() -> None:
     assert job["last_error"] == "ERPNext unavailable"
     assert job["attempts"] == 6
     assert job["created_at"] == "2026-02-01T11:00:00+00:00"
-    assert repository.list_calls == [{"status": "failed", "limit": 1, "offset": 0}]
+    assert repository.list_calls == [{"status": "failed", "doctype": None, "limit": 1, "offset": 0}]
 
 
 def test_outbox_listing_is_visible_to_admin_approver_and_viewer_only() -> None:

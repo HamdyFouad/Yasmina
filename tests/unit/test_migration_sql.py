@@ -107,6 +107,11 @@ def test_initial_migration_renders_offline(monkeypatch) -> None:  # type: ignore
     assert "ALTER TABLE suppliers ADD COLUMN relationship_type" in sql
     assert "ROUND(thickness_um / 1000.0, 3)" in sql
     assert "ALTER TABLE customer_offers ALTER COLUMN margin_rate TYPE NUMERIC(6, 4)" in sql
+    assert "ALTER TABLE quotation_sync_jobs ADD COLUMN doctype" in sql
+    assert "ALTER TABLE quotation_sync_jobs ADD COLUMN reference_type" in sql
+    assert "ALTER TABLE quotation_sync_jobs ADD COLUMN reference_id" in sql
+    assert "ALTER TABLE quotation_sync_jobs ADD COLUMN payload" in sql
+    assert "uq_quotation_sync_jobs_document" in sql
     assert "ck_tenders_source_format_valid" in sql
     assert "ck_customer_offers_four_eyes" in sql
     assert "EMAIL_SENT" in sql

@@ -47,6 +47,7 @@ from src.services.approval_service import (
     approval_payload,
 )
 from src.services.audit_service import AuditService, AuditServiceError
+from src.services.quotation_sync import queue_erpnext_document
 
 __all__ = ["router"]
 
@@ -350,6 +351,20 @@ async def approve_offer_endpoint(
             "reason": "ERPNext API credentials are not configured",
         }
 
+    invoice_sync: dict[str, Any] | None = None
+    if persisted.invoice_artifacts:
+        stored_invoice = await invoices.get_by_offer(persisted.id)
+        if stored_invoice is not None:
+            invoice_sync = await queue_erpnext_document(
+                sync_jobs,
+                settings,
+                doctype="Sales Invoice",
+                reference_type="customer_invoice",
+                reference_id=stored_invoice.id,
+                reference=stored_invoice.invoice.invoice_number,
+                offer_id=persisted.id,
+            )
+
     try:
         await audit.append(
             event_type=AuditEventType.OFFER_APPROVED,
@@ -375,6 +390,7 @@ async def approve_offer_endpoint(
         "offer": persisted.model_dump(mode="json"),
         "artifacts": artifacts,
         "erpnext": erpnext_result,
+        "erpnext_invoice": invoice_sync,
         "created": stored.created,
     }
 

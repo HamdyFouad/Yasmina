@@ -1193,6 +1193,7 @@ export interface QuotationSyncCounts {
 
 export interface OutboxStatus {
   quotation_sync: QuotationSyncCounts
+  doctypes?: Record<string, number>
   total: number
 }
 
@@ -1230,10 +1231,22 @@ export interface CatalogOverrideRequest {
 
 export type QuotationSyncStatus = 'pending' | 'processing' | 'succeeded' | 'failed' | 'skipped'
 
+export type ErpNextDoctype =
+  | 'Quotation'
+  | 'Sales Order'
+  | 'Purchase Order'
+  | 'Sales Invoice'
+  | 'Purchase Invoice'
+  | 'Payment Entry'
+
 export interface QuotationSyncJob {
   id: string
-  offer_id: string
+  offer_id: string | null
   offer_number: string
+  doctype: ErpNextDoctype
+  reference_type: string
+  reference_id: string | null
+  document_name: string | null
   status: QuotationSyncStatus
   attempts: number
   max_attempts: number
@@ -1249,6 +1262,7 @@ export interface OutboxJobsResponse {
   total: number
   limit: number
   offset: number
+  doctype_counts?: Record<string, number>
 }
 
 export interface OutboxRetryResponse {

@@ -15,6 +15,7 @@ from src.api.deps import (
     get_audit_service,
     get_email_account_service,
     get_procurement_repository,
+    get_quotation_sync_repository,
     get_session,
     get_smtp_notifier,
     get_supplier_repository,
@@ -98,6 +99,46 @@ class FakeAudit:
 
     async def append(self, **kwargs: Any) -> None:
         self.entries.append(kwargs)
+
+
+class FakeQuotationSyncRepository:
+    def __init__(self) -> None:
+        self.documents: list[dict[str, Any]] = []
+
+    async def enqueue_document(
+        self,
+        doctype: str,
+        reference_type: str,
+        reference_id: UUID,
+        *,
+        reference: str,
+        offer_id: UUID | None = None,
+        payload: dict[str, Any] | None = None,
+        max_attempts: int = 6,
+        commit: bool = True,
+    ) -> tuple[SimpleNamespace, bool]:
+        self.documents.append(
+            {
+                "doctype": doctype,
+                "reference_type": reference_type,
+                "reference_id": reference_id,
+                "reference": reference,
+                "offer_id": offer_id,
+                "payload": payload,
+            }
+        )
+        return (
+            SimpleNamespace(
+                id=uuid4(),
+                doctype=doctype,
+                reference_type=reference_type,
+                reference_id=reference_id,
+                offer_number=reference,
+                offer_id=offer_id,
+                payload=payload or {},
+            ),
+            True,
+        )
 
 
 def make_po() -> PurchaseOrderView:
@@ -285,6 +326,7 @@ def make_client(
     repo.smtp = smtp  # type: ignore[attr-defined]
     app.dependency_overrides[get_session] = lambda: FakeSession()
     app.dependency_overrides[get_procurement_repository] = lambda: repo
+    app.dependency_overrides[get_quotation_sync_repository] = FakeQuotationSyncRepository
     app.dependency_overrides[get_audit_service] = lambda: audit
     app.dependency_overrides[get_supplier_repository] = lambda: FakeSupplierRepository()
     app.dependency_overrides[get_smtp_notifier] = lambda: smtp

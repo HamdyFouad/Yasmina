@@ -34,6 +34,19 @@ logger = logging.getLogger("yasmina.rate_limit")
 
 _SKIP_PATHS = frozenset({"/healthz", "/readyz", "/metrics", "/docs", "/redoc", "/openapi.json"})
 
+# Only credential-handling auth endpoints consume the small auth bucket. Cheap
+# authenticated reads such as ``/auth/me`` fall into the business budget so a
+# normal dashboard session (which reloads the profile on every navigation)
+# cannot exhaust the login budget.
+_AUTH_CREDENTIAL_PREFIXES = (
+    "/api/v1/auth/token",
+    "/api/v1/auth/refresh",
+    "/api/v1/auth/logout",
+    "/api/v1/auth/password",
+    "/api/v1/auth/mfa",
+    "/api/v1/auth/recovery",
+)
+
 REDIS_TOKEN_BUCKET_LUA = """
 local capacity = tonumber(ARGV[1])
 local window = tonumber(ARGV[2])
@@ -227,7 +240,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     def _scope(self, path: str) -> tuple[str, int] | None:
         if not self.settings.rate_limit_enabled or path in _SKIP_PATHS:
             return None
-        if path.startswith("/api/v1/auth"):
+        if path.startswith(_AUTH_CREDENTIAL_PREFIXES):
             return "auth", self.settings.rate_limit_auth_per_minute
         if path.startswith("/api/v1/tenders/upload"):
             return "upload", self.settings.rate_limit_upload_per_minute

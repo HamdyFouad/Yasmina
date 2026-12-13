@@ -14,6 +14,7 @@ from src.api.deps import (
     get_invoice_repository,
     get_object_storage,
     get_offer_repository,
+    get_quotation_sync_repository,
     get_session,
 )
 from src.api.security import Role, create_access_token
@@ -126,6 +127,46 @@ class FakeInvoiceRepository:
         return True
 
 
+class FakeQuotationSyncRepository:
+    def __init__(self) -> None:
+        self.documents: list[dict[str, Any]] = []
+
+    async def enqueue_document(
+        self,
+        doctype: str,
+        reference_type: str,
+        reference_id: UUID,
+        *,
+        reference: str,
+        offer_id: UUID | None = None,
+        payload: dict[str, Any] | None = None,
+        max_attempts: int = 6,
+        commit: bool = True,
+    ) -> tuple[SimpleNamespace, bool]:
+        self.documents.append(
+            {
+                "doctype": doctype,
+                "reference_type": reference_type,
+                "reference_id": reference_id,
+                "reference": reference,
+                "offer_id": offer_id,
+                "payload": payload,
+            }
+        )
+        return (
+            SimpleNamespace(
+                id=uuid4(),
+                doctype=doctype,
+                reference_type=reference_type,
+                reference_id=reference_id,
+                offer_number=reference,
+                offer_id=offer_id,
+                payload=payload or {},
+            ),
+            True,
+        )
+
+
 class FakeCreditNoteRepository:
     def __init__(self) -> None:
         self.note_id = uuid4()
@@ -201,6 +242,7 @@ def make_client(
     app.dependency_overrides[get_offer_repository] = lambda: FakeOfferRepository(owner=offer_owner)
     app.dependency_overrides[get_object_storage] = lambda: FakeStorage(present=storage_present)
     app.dependency_overrides[get_audit_service] = lambda: audit
+    app.dependency_overrides[get_quotation_sync_repository] = FakeQuotationSyncRepository
     token = create_access_token(settings, subject, roles or [Role.ADMIN])
     return TestClient(app), invoices, credits, token
 

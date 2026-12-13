@@ -188,12 +188,16 @@ def test_ingestion_outbox_and_watermark_shape() -> None:
 def test_quotation_sync_outbox_shape() -> None:
     jobs = Base.metadata.tables["quotation_sync_jobs"]
 
-    assert jobs.c.offer_id.unique is True
+    assert jobs.c.offer_id.nullable is True
+    assert jobs.c.doctype.nullable is False
+    assert jobs.c.reference_type.nullable is False
+    assert jobs.c.payload.nullable is False
     assert jobs.c.status.nullable is False
     assert jobs.c.max_attempts.server_default is not None
     assert {
         "ck_quotation_sync_jobs_status_valid",
         "ck_quotation_sync_jobs_attempts_non_negative",
+        "uq_quotation_sync_jobs_document",
     } <= {constraint.name for constraint in jobs.constraints}
     assert "ix_quotation_sync_jobs_status_available" in {index.name for index in jobs.indexes}
 

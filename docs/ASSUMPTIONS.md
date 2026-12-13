@@ -864,6 +864,58 @@ for deterministic fixture and chain-verification tests.
   empty `clear` removes every pin. Responses include the current override list
   and article metadata.
 
+## ERPNext multi-document outbox assumptions (Phase 4)
+
+- Migration `0036_phase4_erpnext_outbox` generalizes `quotation_sync_jobs`
+  instead of adding five parallel tables: rows gain `doctype`, `reference_type`,
+  `reference_id` (backfilled from `offer_id`) and a JSONB `payload`, `offer_id`
+  becomes nullable, and the unique `offer_id` constraint is replaced by
+  `(doctype, reference_type, reference_id)`. `quotation_name` is reused as the
+  generic created-document name; no per-entity ERPNext columns were added to
+  offers, purchase orders or invoices.
+- Only `Quotation` rows keep the offer foreign key. Sales Order rows carry
+  `reference_type=customer_offer` plus the offer id in both `reference_id` and
+  `offer_id`; Purchase Order rows use `purchase_order`, supplier invoices use
+  `supplier_invoice`, and Sales Invoice/Payment Entry use `customer_invoice`.
+- `ERPNextClient` idempotency keys are deterministic natural keys, so a worker
+  crash after ERPNext created the document but before the job completed cannot
+  duplicate it: Sales Order `po_no=YAS-<offer_number>`, Purchase Order
+  `remarks="Yasmina PO <po_number>"`, Sales Invoice
+  `remarks="Yasmina invoice <invoice_number>"`, Purchase Invoice
+  `bill_no=<invoice_number>` + `supplier`, Payment Entry
+  `reference_no=<payment reference|invoice number>` + `party`. A duplicate
+  response (`409`/`417`) falls back to looking the document up by the same
+  filters.
+- HTTP requests never call ERPNext. Offer acceptance, invoice issuance (manual
+  and approval-time), payment recording, PO send and supplier-invoice approval
+  only commit an outbox row through `queue_erpnext_document`; the response adds
+  an `erpnext` object (`status="queued"`, `doctype`, `job_id`, `created`,
+  `reference`). Repeating the action is idempotent because the job lookup is by
+  document reference.
+- Payment Entries take `paid_amount` from the queued `payload["amount"]`
+  (the amount actually recorded), falling back to the stored invoice
+  `paid_amount` and then its gross total; the payment `reference` is forwarded
+  as `reference_no`.
+- The worker dispatches per doctype, resolves the source row through the offer,
+  invoice or procurement repository, skips rows that disappeared or an
+  unsupported doctype, and audits
+  `ERP_SALES_ORDER_CREATED`/`ERP_PURCHASE_ORDER_CREATED`/
+  `ERP_SALES_INVOICE_CREATED`/`ERP_PURCHASE_INVOICE_CREATED`/
+  `ERP_PAYMENT_ENTRY_CREATED` with the reference, document name, job id and
+  attempt. Retry/backoff, stale-lease reclaiming and the terminal Telegram alert
+  are unchanged.
+- `/ops/outbox` exposes `doctype`, `reference_type`, `reference_id`,
+  `document_name` (alias of `quotation_name`), a `doctype` filter and
+  `doctype_counts`; `/ops/outbox-status` adds `doctypes`. The dashboard labels
+  each row with its document type, shows the ERPNext document name, links only
+  offer-backed rows into `/offers`, and offers the same retry action for every
+  document type.
+- `ERPNEXT_ENABLED=false` disables the client globally (outbox rows stay
+  pending); the worker still leaves the queue untouched when the client is not
+  configured. Optional Payment Entry ledger accounts are configured through
+  `ERPNEXT_PAYMENT_PAID_FROM`/`ERPNEXT_PAYMENT_PAID_TO`; all other document
+  types reuse the configured company and price lists.
+
 ## Frontend admin parity and local edge assumptions (P6.5)
 
 - The dashboard Catalogue Admin page is restricted to the `admin` role in both

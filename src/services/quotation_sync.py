@@ -6,14 +6,24 @@ import logging
 import os
 import socket
 from asyncio import Event
+from collections.abc import Awaitable, Callable
+from decimal import Decimal, InvalidOperation
 from typing import Any
+from uuid import UUID
 
 from src.config import Settings
 from src.db import dispose_engine, get_session_factory
-from src.integrations.erpnext_client import ERPNextClient, ERPNextError, ERPNextNotConfigured
+from src.integrations.erpnext_client import (
+    ERPNextClient,
+    ERPNextError,
+    ERPNextNotConfigured,
+    ERPSyncResult,
+)
 from src.integrations.telegram_notifier import TelegramNotifier
 from src.models.enums import AuditEventType
+from src.repositories.invoice_repository import InvoiceRepository, StoredInvoice
 from src.repositories.offer_repository import OfferRepository, OfferRepositoryError
+from src.repositories.procurement_repository import ProcurementRepository
 from src.repositories.quotation_sync_repository import (
     QuotationSyncJobRepository,
     QuotationSyncJobView,
@@ -21,9 +31,49 @@ from src.repositories.quotation_sync_repository import (
 )
 from src.services.audit_service import AuditService
 
-__all__ = ["failure_alert_text", "process_quotation_sync_jobs_once", "quotation_sync_backoff"]
+__all__ = [
+    "failure_alert_text",
+    "process_quotation_sync_jobs_once",
+    "queue_erpnext_document",
+    "quotation_sync_backoff",
+]
 
 logger = logging.getLogger("yasmina.quotation_sync")
+
+
+async def queue_erpnext_document(
+    jobs: QuotationSyncJobRepository,
+    settings: Settings,
+    *,
+    doctype: str,
+    reference_type: str,
+    reference_id: UUID,
+    reference: str,
+    offer_id: UUID | None = None,
+    payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Queue one ERPNext document on the durable outbox (idempotent).
+
+    The HTTP request never calls ERPNext directly: it only commits the outbox
+    row, and the background worker retries the external call with backoff.
+    """
+
+    job, queued = await jobs.enqueue_document(
+        doctype,
+        reference_type,
+        reference_id,
+        reference=reference,
+        offer_id=offer_id,
+        payload=payload,
+        max_attempts=settings.quotation_sync_max_attempts,
+    )
+    return {
+        "status": "queued",
+        "doctype": doctype,
+        "job_id": str(job.id),
+        "created": queued,
+        "reference": reference,
+    }
 
 
 def quotation_sync_backoff(attempts: int, base_seconds: int) -> int:
@@ -68,6 +118,8 @@ async def process_quotation_sync_jobs_once(
         async with factory() as session:
             jobs = QuotationSyncJobRepository(session)
             offers = OfferRepository(session)
+            invoices = InvoiceRepository(session)
+            procurement = ProcurementRepository(session)
             audit = AuditService(session)
             claimed = await jobs.claim_pending(limit=batch_size, worker_id=active_worker)
             for job in claimed:
@@ -85,6 +137,8 @@ async def process_quotation_sync_jobs_once(
                     client=client,
                     settings=settings,
                     notifier=active_notifier,
+                    invoices=invoices,
+                    procurement=procurement,
                 )
                 summaries.append(summary)
     finally:
@@ -102,12 +156,9 @@ async def _process_one(
     client: ERPNextClient,
     settings: Settings,
     notifier: TelegramNotifier | None = None,
+    invoices: InvoiceRepository | None = None,
+    procurement: ProcurementRepository | None = None,
 ) -> dict[str, Any]:
-    stored = await offers.get(job.offer_id)
-    if stored is None:
-        await jobs.skip(job.id, "offer row disappeared")
-        return {"job_id": str(job.id), "offer_number": job.offer_number, "status": "skipped"}
-
     async def _record_failure(exc: Exception) -> dict[str, Any]:
         await jobs.session.rollback()
         status = await jobs.fail(
@@ -123,61 +174,276 @@ async def _process_one(
         return {
             "job_id": str(job.id),
             "offer_number": job.offer_number,
+            "doctype": job.doctype,
             "status": status,
             "error": str(exc),
         }
 
     try:
-        if stored.offer.erpnext_quotation_name:
-            await jobs.complete(job.id, quotation_name=stored.offer.erpnext_quotation_name)
-            return {
-                "job_id": str(job.id),
-                "offer_number": job.offer_number,
-                "status": "succeeded",
-                "quotation_name": stored.offer.erpnext_quotation_name,
-            }
-
-        quotation = await client.create_quotation(stored.offer)
-        await audit.append(
-            event_type=AuditEventType.ERP_QUOTATION_CREATED,
-            actor="quotation_sync_worker",
-            entity_type="customer_offer",
-            entity_id=str(stored.offer.id),
-            payload={
-                "offer_number": stored.offer.offer_number,
-                "quotation_name": quotation.name,
-                "created": quotation.created,
-                "approved_by": stored.offer.approved_by,
-                "job_id": str(job.id),
-                "attempt": job.attempts,
-            },
-            commit=False,
+        if job.doctype == "Quotation":
+            return await _process_quotation(job, jobs=jobs, offers=offers, audit=audit, client=client)
+        return await _process_document(
+            job,
+            jobs=jobs,
+            offers=offers,
+            audit=audit,
+            client=client,
+            settings=settings,
+            invoices=invoices,
+            procurement=procurement,
         )
-        updated = stored.offer.model_copy(update={"erpnext_quotation_name": quotation.name})
-        await offers.save(updated, commit=False)
-        await jobs.complete(job.id, quotation_name=quotation.name)
+    except ERPNextNotConfigured as exc:
+        await jobs.skip(job.id, f"ERPNext is not configured: {exc}")
         return {
             "job_id": str(job.id),
             "offer_number": job.offer_number,
-            "status": "succeeded",
-            "quotation_name": quotation.name,
+            "doctype": job.doctype,
+            "status": "skipped",
         }
-    except ERPNextNotConfigured as exc:
-        await jobs.skip(job.id, f"ERPNext is not configured: {exc}")
-        return {"job_id": str(job.id), "offer_number": job.offer_number, "status": "skipped"}
-    except (ERPNextError, OfferRepositoryError, QuotationSyncRepositoryError) as exc:
+    except (
+        ERPNextError,
+        OfferRepositoryError,
+        QuotationSyncRepositoryError,
+    ) as exc:
         return await _record_failure(exc)
     except Exception as exc:  # pragma: no cover - defensive worker boundary
-        logger.exception("unexpected quotation sync failure job=%s", job.id)
+        logger.exception("unexpected erpnext sync failure job=%s", job.id)
         return await _record_failure(exc)
+
+
+async def _process_quotation(
+    job: QuotationSyncJobView,
+    *,
+    jobs: QuotationSyncJobRepository,
+    offers: OfferRepository,
+    audit: AuditService,
+    client: ERPNextClient,
+) -> dict[str, Any]:
+    if job.offer_id is None:
+        await jobs.skip(job.id, "quotation job is missing its offer reference")
+        return {
+            "job_id": str(job.id),
+            "offer_number": job.offer_number,
+            "doctype": job.doctype,
+            "status": "skipped",
+        }
+
+    stored = await offers.get(job.offer_id)
+    if stored is None:
+        await jobs.skip(job.id, "offer row disappeared")
+        return {
+            "job_id": str(job.id),
+            "offer_number": job.offer_number,
+            "doctype": job.doctype,
+            "status": "skipped",
+        }
+
+    if stored.offer.erpnext_quotation_name:
+        await jobs.complete(job.id, quotation_name=stored.offer.erpnext_quotation_name)
+        return {
+            "job_id": str(job.id),
+            "offer_number": job.offer_number,
+            "doctype": job.doctype,
+            "status": "succeeded",
+            "quotation_name": stored.offer.erpnext_quotation_name,
+        }
+
+    quotation = await client.create_quotation(stored.offer)
+    await audit.append(
+        event_type=AuditEventType.ERP_QUOTATION_CREATED,
+        actor="quotation_sync_worker",
+        entity_type="customer_offer",
+        entity_id=str(stored.offer.id),
+        payload={
+            "offer_number": stored.offer.offer_number,
+            "quotation_name": quotation.name,
+            "created": quotation.created,
+            "approved_by": stored.offer.approved_by,
+            "job_id": str(job.id),
+            "attempt": job.attempts,
+        },
+        commit=False,
+    )
+    updated = stored.offer.model_copy(update={"erpnext_quotation_name": quotation.name})
+    await offers.save(updated, commit=False)
+    await jobs.complete(job.id, quotation_name=quotation.name)
+    return {
+        "job_id": str(job.id),
+        "offer_number": job.offer_number,
+        "doctype": job.doctype,
+        "status": "succeeded",
+        "quotation_name": quotation.name,
+    }
+
+
+_AUDIT_EVENTS: dict[str, AuditEventType] = {
+    "Sales Order": AuditEventType.ERP_SALES_ORDER_CREATED,
+    "Purchase Order": AuditEventType.ERP_PURCHASE_ORDER_CREATED,
+    "Sales Invoice": AuditEventType.ERP_SALES_INVOICE_CREATED,
+    "Purchase Invoice": AuditEventType.ERP_PURCHASE_INVOICE_CREATED,
+    "Payment Entry": AuditEventType.ERP_PAYMENT_ENTRY_CREATED,
+}
+
+
+def _summary(
+    job: QuotationSyncJobView,
+    status: str,
+    *,
+    document_name: str | None = None,
+    error: str | None = None,
+) -> dict[str, Any]:
+    summary: dict[str, Any] = {
+        "job_id": str(job.id),
+        "offer_number": job.offer_number,
+        "doctype": job.doctype,
+        "status": status,
+    }
+    if document_name is not None:
+        summary["document_name"] = document_name
+    if error is not None:
+        summary["error"] = error
+    return summary
+
+
+async def _process_document(
+    job: QuotationSyncJobView,
+    *,
+    jobs: QuotationSyncJobRepository,
+    offers: OfferRepository,
+    audit: AuditService,
+    client: ERPNextClient,
+    settings: Settings,
+    invoices: InvoiceRepository | None,
+    procurement: ProcurementRepository | None,
+) -> dict[str, Any]:
+    if job.reference_id is None:
+        await jobs.skip(job.id, f"{job.doctype} job is missing its reference")
+        return _summary(job, "skipped")
+
+    document = await _resolve_document(
+        job,
+        jobs=jobs,
+        offers=offers,
+        client=client,
+        invoices=invoices,
+        procurement=procurement,
+    )
+    if document is None:
+        return _summary(job, "skipped")
+
+    existing, create = document
+    if existing is not None:
+        await jobs.complete(job.id, quotation_name=existing)
+        return _summary(job, "succeeded", document_name=existing)
+
+    created = await create()
+    await audit.append(
+        event_type=_AUDIT_EVENTS[job.doctype],
+        actor="quotation_sync_worker",
+        entity_type=job.reference_type,
+        entity_id=str(job.reference_id),
+        payload={
+            "reference": job.offer_number,
+            "doctype": job.doctype,
+            "document_name": created.name,
+            "created": created.created,
+            "job_id": str(job.id),
+            "attempt": job.attempts,
+        },
+        commit=False,
+    )
+    await jobs.complete(job.id, quotation_name=created.name)
+    return _summary(job, "succeeded", document_name=created.name)
+
+
+async def _resolve_document(
+    job: QuotationSyncJobView,
+    *,
+    jobs: QuotationSyncJobRepository,
+    offers: OfferRepository,
+    client: ERPNextClient,
+    invoices: InvoiceRepository | None,
+    procurement: ProcurementRepository | None,
+) -> tuple[str | None, Callable[[], Awaitable[ERPSyncResult]]] | None:
+    """Load the source row for a queued document and return its create call."""
+
+    if job.reference_id is None:
+        await jobs.skip(job.id, f"{job.doctype} job is missing its reference")
+        return None
+
+    if job.doctype == "Sales Order":
+        stored = await offers.get(job.reference_id)
+        if stored is None:
+            await jobs.skip(job.id, "offer row disappeared")
+            return None
+        return job.document_name, lambda: client.create_sales_order(stored.offer)
+
+    if job.doctype == "Purchase Order":
+        if procurement is None:
+            await jobs.skip(job.id, "procurement repository unavailable")
+            return None
+        purchase_order = await procurement.get_purchase_order(job.reference_id)
+        if purchase_order is None:
+            await jobs.skip(job.id, "purchase order row disappeared")
+            return None
+        return job.document_name, lambda: client.create_purchase_order(purchase_order)
+
+    if job.doctype == "Purchase Invoice":
+        if procurement is None:
+            await jobs.skip(job.id, "procurement repository unavailable")
+            return None
+        supplier_invoice = await procurement.get_supplier_invoice(job.reference_id)
+        if supplier_invoice is None:
+            await jobs.skip(job.id, "supplier invoice row disappeared")
+            return None
+        return job.document_name, lambda: client.create_purchase_invoice(supplier_invoice)
+
+    if job.doctype in {"Sales Invoice", "Payment Entry"}:
+        if invoices is None:
+            await jobs.skip(job.id, "invoice repository unavailable")
+            return None
+        stored_invoice = await invoices.get_by_id(job.reference_id)
+        if stored_invoice is None:
+            await jobs.skip(job.id, "invoice row disappeared")
+            return None
+        if job.doctype == "Sales Invoice":
+            stored_offer = await offers.get(stored_invoice.offer_id)
+            if stored_offer is None:
+                await jobs.skip(job.id, "offer behind invoice disappeared")
+                return None
+            return job.document_name, lambda: client.create_sales_invoice(stored_invoice, stored_offer.offer)
+        amount = _payment_amount(job, stored_invoice)
+        reference = str(job.payload.get("reference") or "") or None
+        return job.document_name, lambda: client.create_payment_entry(
+            stored_invoice, amount=amount, reference=reference
+        )
+
+    await jobs.skip(job.id, f"unsupported ERPNext document type {job.doctype}")
+    return None
+
+
+def _payment_amount(job: QuotationSyncJobView, stored: StoredInvoice) -> Decimal:
+    """Recorded payment amount, falling back to the invoice's paid total."""
+
+    raw = job.payload.get("amount")
+    if raw is not None:
+        try:
+            amount = Decimal(str(raw))
+        except (InvalidOperation, ValueError):
+            amount = Decimal("0")
+        if amount > 0:
+            return amount
+    if stored.paid_amount > 0:
+        return Decimal(stored.paid_amount)
+    return Decimal(stored.invoice.total_gross)
 
 
 def failure_alert_text(job: QuotationSyncJobView, error: str) -> str:
-    """Telegram message for a quotation job that exhausted its retries."""
+    """Telegram message for an outbox job that exhausted its retries."""
 
     return (
-        "ERPNext quotation sync failed\n"
-        f"Offer: {job.offer_number}\n"
+        f"ERPNext {job.doctype} sync failed\n"
+        f"Reference: {job.offer_number}\n"
         f"Attempts: {job.attempts}/{job.max_attempts}\n"
         f"Error: {error}"
     )[:3900]

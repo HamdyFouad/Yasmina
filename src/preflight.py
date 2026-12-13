@@ -126,7 +126,7 @@ def check_configuration(settings: Settings) -> list[CheckResult]:
             problems.append("APPROVAL_SIGNATURE_REQUIRED must remain true in production")
         if not settings.deepseek_api_key:
             warnings.append("DEEPSEEK_API_KEY is not set; LLM extraction will be disabled")
-        if not settings.erpnext_api_key or not settings.erpnext_api_secret:
+        if settings.erpnext_enabled and (not settings.erpnext_api_key or not settings.erpnext_api_secret):
             warnings.append("ERPNext credentials are not set; ERPNext export will be disabled")
     else:
         if not settings.deepseek_api_key:

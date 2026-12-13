@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import func, or_, select
@@ -20,13 +21,13 @@ __all__ = [
 
 
 class QuotationSyncRepositoryError(ValueError):
-    """Raised when a quotation sync job cannot be queued or claimed."""
+    """Raised when an ERPNext sync job cannot be queued or claimed."""
 
 
 @dataclass(frozen=True, slots=True)
 class QuotationSyncJobView:
     id: UUID
-    offer_id: UUID
+    offer_id: UUID | None
     offer_number: str
     status: str
     attempts: int
@@ -36,6 +37,14 @@ class QuotationSyncJobView:
     last_error: str | None
     created_at: datetime
     updated_at: datetime
+    doctype: str = "Quotation"
+    reference_type: str = "customer_offer"
+    reference_id: UUID | None = None
+    payload: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def document_name(self) -> str | None:
+        return self.quotation_name
 
 
 def _view(row: QuotationSyncJob) -> QuotationSyncJobView:
@@ -51,6 +60,10 @@ def _view(row: QuotationSyncJob) -> QuotationSyncJobView:
         last_error=row.last_error,
         created_at=row.created_at,
         updated_at=row.updated_at,
+        doctype=row.doctype,
+        reference_type=row.reference_type,
+        reference_id=row.reference_id,
+        payload=dict(row.payload or {}),
     )
 
 
@@ -64,7 +77,31 @@ class QuotationSyncJobRepository:
         row = (
             (
                 await self.session.execute(
-                    select(QuotationSyncJob).where(QuotationSyncJob.offer_id == offer_id)
+                    select(QuotationSyncJob).where(
+                        QuotationSyncJob.doctype == "Quotation",
+                        QuotationSyncJob.reference_id == offer_id,
+                    )
+                )
+            )
+            .scalars()
+            .first()
+        )
+        return _view(row) if row is not None else None
+
+    async def get_by_document(
+        self,
+        doctype: str,
+        reference_type: str,
+        reference_id: UUID,
+    ) -> QuotationSyncJobView | None:
+        row = (
+            (
+                await self.session.execute(
+                    select(QuotationSyncJob).where(
+                        QuotationSyncJob.doctype == doctype,
+                        QuotationSyncJob.reference_type == reference_type,
+                        QuotationSyncJob.reference_id == reference_id,
+                    )
                 )
             )
             .scalars()
@@ -80,12 +117,17 @@ class QuotationSyncJobRepository:
         self,
         *,
         status: str | None = None,
+        doctype: str | None = None,
         limit: int = 25,
         offset: int = 0,
     ) -> tuple[list[QuotationSyncJobView], int]:
-        """Newest-first page of outbox jobs plus the unfiltered total."""
+        """Newest-first page of outbox jobs plus the filtered total."""
 
-        filters = [QuotationSyncJob.status == status] if status else []
+        filters: list[Any] = []
+        if status:
+            filters.append(QuotationSyncJob.status == status)
+        if doctype:
+            filters.append(QuotationSyncJob.doctype == doctype)
         total = await self.session.scalar(select(func.count()).select_from(QuotationSyncJob).where(*filters))
         statement = (
             select(QuotationSyncJob)
@@ -134,14 +176,42 @@ class QuotationSyncJobRepository:
         max_attempts: int = 6,
         commit: bool = True,
     ) -> tuple[QuotationSyncJobView, bool]:
-        """Create one job per offer; replay returns the existing row."""
+        """Create the one quotation job for an offer (legacy convenience API)."""
 
-        existing = await self.get_by_offer(offer_id)
+        return await self.enqueue_document(
+            "Quotation",
+            "customer_offer",
+            offer_id,
+            reference=offer_number,
+            offer_id=offer_id,
+            max_attempts=max_attempts,
+            commit=commit,
+        )
+
+    async def enqueue_document(
+        self,
+        doctype: str,
+        reference_type: str,
+        reference_id: UUID,
+        *,
+        reference: str,
+        offer_id: UUID | None = None,
+        payload: dict[str, Any] | None = None,
+        max_attempts: int = 6,
+        commit: bool = True,
+    ) -> tuple[QuotationSyncJobView, bool]:
+        """Create one idempotent outbox job per document reference."""
+
+        existing = await self.get_by_document(doctype, reference_type, reference_id)
         if existing is not None:
             return existing, False
         row = QuotationSyncJob(
+            doctype=doctype,
+            reference_type=reference_type,
+            reference_id=reference_id,
             offer_id=offer_id,
-            offer_number=offer_number,
+            offer_number=reference,
+            payload=dict(payload or {}),
             status="pending",
             attempts=0,
             max_attempts=max_attempts,
@@ -154,11 +224,11 @@ class QuotationSyncJobRepository:
                 await self.session.flush()
         except IntegrityError as exc:
             await self.session.rollback()
-            existing = await self.get_by_offer(offer_id)
+            existing = await self.get_by_document(doctype, reference_type, reference_id)
             if existing is not None:
                 return existing, False
             raise QuotationSyncRepositoryError(
-                f"quotation sync job for offer {offer_id} already exists"
+                f"{doctype} sync job for reference {reference_id} already exists"
             ) from exc
         return _view(row), True
 
@@ -259,3 +329,11 @@ class QuotationSyncJobRepository:
         for status, count in rows:
             counts[str(status)] = int(count)
         return counts
+
+    async def doctype_counts(self) -> dict[str, int]:
+        rows = (
+            await self.session.execute(
+                select(QuotationSyncJob.doctype, func.count()).group_by(QuotationSyncJob.doctype)
+            )
+        ).all()
+        return {str(doctype): int(count) for doctype, count in rows}

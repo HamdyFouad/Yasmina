@@ -78,8 +78,12 @@ WorkerCommandStatus = Literal["queued", "running", "succeeded", "failed", "cance
 def _job_payload(job: QuotationSyncJobView) -> dict[str, object]:
     return {
         "id": str(job.id),
-        "offer_id": str(job.offer_id),
+        "offer_id": str(job.offer_id) if job.offer_id is not None else None,
         "offer_number": job.offer_number,
+        "doctype": job.doctype,
+        "reference_type": job.reference_type,
+        "reference_id": str(job.reference_id) if job.reference_id is not None else None,
+        "document_name": job.document_name,
         "status": job.status,
         "attempts": job.attempts,
         "max_attempts": job.max_attempts,
@@ -665,19 +669,26 @@ async def dashboard_summary(
 @api_router.get("/outbox")
 async def list_outbox_jobs(
     status_filter: OutboxJobStatus | None = Query(default=None, alias="status"),
+    doctype: str | None = Query(default=None, max_length=64),
     limit: int = Query(default=25, ge=1, le=100),
     offset: int = Query(default=0, ge=0, le=100000),
     repository: QuotationSyncJobRepository = Depends(get_quotation_sync_repository),
     _: Principal = Depends(require_roles(Role.ADMIN, Role.APPROVER, Role.VIEWER)),
 ) -> dict[str, object]:
-    """Paginated ERPNext quotation outbox with the last failure per job."""
+    """Paginated ERPNext outbox (all document types) with the last failure per job."""
 
-    jobs, total = await repository.list_jobs(status=status_filter, limit=limit, offset=offset)
+    jobs, total = await repository.list_jobs(
+        status=status_filter,
+        doctype=doctype,
+        limit=limit,
+        offset=offset,
+    )
     return {
         "jobs": [_job_payload(job) for job in jobs],
         "total": total,
         "limit": limit,
         "offset": offset,
+        "doctype_counts": await repository.doctype_counts(),
     }
 
 
@@ -711,8 +722,9 @@ async def retry_outbox_job(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
     logger.info(
-        "outbox job retried job_id=%s offer_number=%s actor=%s",
+        "outbox job retried job_id=%s doctype=%s reference=%s actor=%s",
         retried.id,
+        retried.doctype,
         retried.offer_number,
         principal.sub,
     )
@@ -723,6 +735,8 @@ async def retry_outbox_job(
         entity_id=str(retried.id),
         payload={
             "offer_number": retried.offer_number,
+            "doctype": retried.doctype,
+            "reference_type": retried.reference_type,
             "previous_status": current.status,
             "previous_attempts": current.attempts,
             "previous_error": current.last_error,
@@ -736,10 +750,12 @@ async def outbox_status(
     repository: QuotationSyncJobRepository = Depends(get_quotation_sync_repository),
     _: Principal = Depends(require_roles(Role.ADMIN, Role.VIEWER)),
 ) -> dict[str, object]:
-    """ERPNext quotation outbox counts for the operations dashboard."""
+    """ERPNext outbox counts per status and document type for the dashboard."""
 
     counts = await repository.status_counts()
+    doctypes = await repository.doctype_counts()
     return {
         "quotation_sync": counts,
+        "doctypes": doctypes,
         "total": sum(counts.values()),
     }

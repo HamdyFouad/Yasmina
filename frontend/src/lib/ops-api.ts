@@ -1,6 +1,7 @@
 import { api } from '@/lib/api-client'
 import type {
   ActivityResponse,
+  ErpNextDoctype,
   IngestionJob,
   IngestionJobsResponse,
   IngestionJobStatus,
@@ -42,6 +43,7 @@ export async function fetchOutboxStatus(): Promise<OutboxStatus> {
 
 export interface OutboxJobsParams {
   status?: QuotationSyncStatus | null
+  doctype?: ErpNextDoctype | null
   limit?: number
   offset?: number
 }
@@ -54,6 +56,7 @@ export async function fetchOutboxJobs(
       limit: params.limit ?? 25,
       offset: params.offset ?? 0,
       ...(params.status != null ? { status: params.status } : {}),
+      ...(params.doctype != null ? { doctype: params.doctype } : {}),
     },
   })
   return response.data

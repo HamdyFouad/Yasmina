@@ -15,6 +15,7 @@ from src.api.deps import (
     get_invoice_repository,
     get_object_storage,
     get_offer_repository,
+    get_quotation_sync_repository,
     require_roles,
 )
 from src.api.invoices import (
@@ -49,6 +50,7 @@ from src.repositories.invoice_repository import (
     StoredInvoice,
 )
 from src.repositories.offer_repository import OfferRepository
+from src.repositories.quotation_sync_repository import QuotationSyncJobRepository
 from src.services.audit_service import AuditService, AuditServiceError
 from src.services.credit_note_documents import generate_credit_note_documents
 from src.services.dunning import DunningError, run_dunning
@@ -58,6 +60,7 @@ from src.services.email_accounts import (
     EmailNotFoundError,
     OutboundAttachment,
 )
+from src.services.quotation_sync import queue_erpnext_document
 
 __all__ = ["router"]
 
@@ -141,6 +144,7 @@ async def create_invoice(
     storage: MinioObjectStorage = Depends(get_object_storage),
     repository: InvoiceRepository = Depends(get_invoice_repository),
     offers: OfferRepository = Depends(get_offer_repository),
+    sync_jobs: QuotationSyncJobRepository = Depends(get_quotation_sync_repository),
     audit: AuditService = Depends(get_audit_service),
     principal: Principal = Depends(require_roles(Role.SALES, Role.ADMIN)),
 ) -> dict[str, Any]:
@@ -202,10 +206,20 @@ async def create_invoice(
             detail=f"invoice issued but audit logging failed: {exc}",
         ) from exc
 
+    erpnext_result = await queue_erpnext_document(
+        sync_jobs,
+        settings,
+        doctype="Sales Invoice",
+        reference_type="customer_invoice",
+        reference_id=stored.id,
+        reference=stored.invoice.invoice_number,
+        offer_id=offer.offer.id,
+    )
     return {
         "invoice": stored.as_dict(),
         "artifacts": artifacts,
         "events": await repository.events(stored.id),
+        "erpnext": erpnext_result,
     }
 
 
@@ -396,7 +410,9 @@ async def list_invoice_events(
 async def record_invoice_payment(
     invoice_id: UUID,
     payload: InvoicePaymentPayload,
+    settings: Settings = Depends(get_app_settings),
     repository: InvoiceRepository = Depends(get_invoice_repository),
+    sync_jobs: QuotationSyncJobRepository = Depends(get_quotation_sync_repository),
     principal: Principal = Depends(require_roles(Role.ADMIN)),
 ) -> dict[str, Any]:
     try:
@@ -411,9 +427,23 @@ async def record_invoice_payment(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         ) from exc
+    erpnext_result = await queue_erpnext_document(
+        sync_jobs,
+        settings,
+        doctype="Payment Entry",
+        reference_type="customer_invoice",
+        reference_id=invoice_id,
+        reference=invoice.invoice.invoice_number,
+        offer_id=invoice.offer_id,
+        payload={
+            "amount": format(payload.amount, "f"),
+            "reference": payload.reference,
+        },
+    )
     return {
         "invoice": invoice.as_dict(),
         "events": await repository.events(invoice_id),
+        "erpnext": erpnext_result,
     }
 
 

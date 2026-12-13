@@ -1847,7 +1847,7 @@ class TenderIngestionJob(Base, TimestampMixin):
 
 
 class QuotationSyncJob(Base, TimestampMixin):
-    """Durable outbox row for asynchronous ERPNext quotation creation."""
+    """Durable ERPNext outbox row for all synchronized business documents."""
 
     __tablename__ = "quotation_sync_jobs"
 
@@ -1858,14 +1858,23 @@ class QuotationSyncJob(Base, TimestampMixin):
     id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), primary_key=True, default=uuid4, server_default=text("gen_random_uuid()")
     )
-    offer_id: Mapped[UUID] = mapped_column(
+    offer_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
         ForeignKey("customer_offers.id", ondelete="CASCADE"),
-        nullable=False,
-        unique=True,
+        nullable=True,
         index=True,
     )
     offer_number: Mapped[str] = mapped_column(String(128), nullable=False)
+    doctype: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="Quotation", server_default=text("'Quotation'")
+    )
+    reference_type: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="customer_offer", server_default=text("'customer_offer'")
+    )
+    reference_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="pending", server_default=text("'pending'")
     )
@@ -1885,6 +1894,12 @@ class QuotationSyncJob(Base, TimestampMixin):
             name="status_valid",
         ),
         CheckConstraint("attempts >= 0", name="attempts_non_negative"),
+        UniqueConstraint(
+            "doctype",
+            "reference_type",
+            "reference_id",
+            name="uq_quotation_sync_jobs_document",
+        ),
         Index("ix_quotation_sync_jobs_status_available", "status", "available_at"),
     )
 

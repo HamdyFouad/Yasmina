@@ -17,6 +17,7 @@ from src.api.deps import (
     get_email_account_service,
     get_object_storage,
     get_offer_repository,
+    get_quotation_sync_repository,
     get_smtp_notifier,
     get_tender_repository,
     require_roles,
@@ -39,6 +40,7 @@ from src.repositories.offer_repository import (
     OfferRepositoryConflict,
     OfferRepositoryError,
 )
+from src.repositories.quotation_sync_repository import QuotationSyncJobRepository
 from src.repositories.tender_repository import TenderRepository, TenderRepositoryError
 from src.services.approval_service import ApprovalService
 from src.services.audit_service import AuditService, AuditServiceError
@@ -49,6 +51,7 @@ from src.services.email_accounts import (
     OutboundAttachment,
 )
 from src.services.offer_editing import OfferEditError, OfferLineEdit, edit_draft_offer
+from src.services.quotation_sync import queue_erpnext_document
 from src.services.tender_documents import TenderDocumentError, load_tender_document
 
 __all__ = ["router"]
@@ -621,8 +624,10 @@ async def send_customer_offer(
 async def change_offer_status(
     offer_id: UUID,
     payload: OfferStatusPayload,
+    settings: Settings = Depends(get_app_settings),
     repository: OfferRepository = Depends(get_offer_repository),
     tenders: TenderRepository = Depends(get_tender_repository),
+    sync_jobs: QuotationSyncJobRepository = Depends(get_quotation_sync_repository),
     audit: AuditService = Depends(get_audit_service),
     principal: Principal = Depends(require_roles(Role.SALES, Role.ADMIN)),
 ) -> dict[str, Any]:
@@ -660,6 +665,18 @@ async def change_offer_status(
                     exc,
                 )
 
+    erpnext_result: dict[str, Any] | None = None
+    if target is CustomerOfferStatus.ACCEPTED:
+        erpnext_result = await queue_erpnext_document(
+            sync_jobs,
+            settings,
+            doctype="Sales Order",
+            reference_type="customer_offer",
+            reference_id=saved.offer.id,
+            reference=saved.offer.offer_number,
+            offer_id=saved.offer.id,
+        )
+
     await audit.append(
         event_type=AuditEventType.OFFER_STATUS_CHANGED,
         actor=principal.sub,
@@ -671,10 +688,12 @@ async def change_offer_status(
             "to_status": target.value,
             "note": payload.note,
             "tender_status": tender_status,
+            "erpnext_status": erpnext_result["status"] if erpnext_result else None,
         },
     )
     return {
         "offer": saved.offer.model_dump(mode="json"),
         "vat_breakdown": _vat_breakdown(saved.offer),
         "tender_status": tender_status,
+        "erpnext": erpnext_result,
     }

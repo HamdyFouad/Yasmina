@@ -273,6 +273,7 @@ class FakeAudit:
 class FakeQuotationSyncRepository:
     def __init__(self) -> None:
         self.jobs: dict[UUID, Any] = {}
+        self.documents: dict[tuple[str, str, UUID], Any] = {}
 
     async def enqueue(
         self,
@@ -294,6 +295,37 @@ class FakeQuotationSyncRepository:
             max_attempts=max_attempts,
         )
         self.jobs[offer_id] = job
+        return job, True
+
+    async def enqueue_document(
+        self,
+        doctype: str,
+        reference_type: str,
+        reference_id: UUID,
+        *,
+        reference: str,
+        offer_id: UUID | None = None,
+        payload: dict[str, Any] | None = None,
+        max_attempts: int = 6,
+        commit: bool = True,
+    ) -> tuple[Any, bool]:
+        key = (doctype, reference_type, reference_id)
+        existing = self.documents.get(key)
+        if existing is not None:
+            return existing, False
+        job = SimpleNamespace(
+            id=uuid4(),
+            doctype=doctype,
+            reference_type=reference_type,
+            reference_id=reference_id,
+            offer_number=reference,
+            offer_id=offer_id,
+            payload=payload or {},
+            status="pending",
+            attempts=0,
+            max_attempts=max_attempts,
+        )
+        self.documents[key] = job
         return job, True
 
 

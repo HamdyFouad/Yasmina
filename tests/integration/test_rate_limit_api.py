@@ -41,6 +41,30 @@ def test_auth_endpoint_returns_429_after_bucket_exhaustion() -> None:
     assert health.status_code == 200
 
 
+def test_auth_profile_reads_use_the_business_budget() -> None:
+    app = create_app(
+        make_settings(rate_limit_auth_per_minute=1, rate_limit_business_per_minute=2),
+        run_startup_checks=False,
+    )
+    payload = {"username": "admin", "password": "test-admin-password"}
+
+    with TestClient(app) as client:
+        token = client.post("/api/v1/auth/token", json=payload)
+        exhausted_login = client.post("/api/v1/auth/token", json=payload)
+        # /auth/me is not a credential endpoint: the exhausted login bucket must
+        # not turn the profile read into a 429 (it fails auth with 401 here).
+        first_me = client.get("/api/v1/auth/me")
+        second_me = client.get("/api/v1/auth/me")
+        third_me = client.get("/api/v1/auth/me")
+
+    assert token.status_code == 200
+    assert exhausted_login.status_code == 429
+    assert first_me.status_code == 401
+    assert second_me.status_code == 401
+    assert third_me.status_code == 429
+    assert third_me.headers["X-RateLimit-Remaining"] == "0"
+
+
 def test_buckets_follow_x_forwarded_for_when_proxies_are_trusted() -> None:
     app = create_app(
         make_settings(

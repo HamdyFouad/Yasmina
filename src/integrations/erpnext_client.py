@@ -26,8 +26,11 @@ from urllib.parse import quote
 import httpx
 
 from src.config import Settings
+from src.generators.invoice_models import Invoice
 from src.models.enums import UnitOfMeasure
-from src.models.schemas import CustomerOffer
+from src.models.schemas import CustomerOffer, q2
+from src.repositories.invoice_repository import StoredInvoice
+from src.repositories.procurement_repository import PurchaseOrderView, SupplierInvoiceView
 from src.services.approval_service import verify_offer_signature
 
 __all__ = [
@@ -40,8 +43,13 @@ __all__ = [
     "erp_uom",
     "item_code_for_offer_line",
     "item_payload",
+    "payment_entry_payload",
+    "purchase_invoice_payload",
+    "purchase_order_payload",
     "quotation_payload",
     "quotation_title",
+    "sales_invoice_payload",
+    "sales_order_payload",
     "supplier_payload",
 ]
 
@@ -208,6 +216,238 @@ def quotation_payload(
     return payload
 
 
+def _unit(value: str | UnitOfMeasure) -> UnitOfMeasure:
+    return value if isinstance(value, UnitOfMeasure) else UnitOfMeasure(value)
+
+
+def _offer_items(offer: CustomerOffer) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for line in sorted(offer.lines, key=lambda entry: entry.position_number):
+        items.append(
+            {
+                "item_code": item_code_for_offer_line(offer.offer_number, line.position_number),
+                "item_name": line.description[:140],
+                "description": line.description,
+                "qty": _decimal(line.quantity),
+                "uom": erp_uom(line.unit),
+                "rate": _decimal(line.unit_price_net),
+                "amount": _decimal(line.total_net),
+            }
+        )
+    return items
+
+
+def sales_order_payload(
+    offer: CustomerOffer,
+    *,
+    company: str,
+    selling_price_list: str,
+    sales_order_series: str = "SAL-ORD-.YYYY.-",
+) -> dict[str, Any]:
+    """Map an accepted offer to an ERPNext Sales Order."""
+
+    order_date = (
+        offer.approved_at.astimezone(UTC).date()
+        if offer.approved_at is not None
+        else offer.created_at.astimezone(UTC).date()
+    )
+    payload: dict[str, Any] = {
+        "naming_series": sales_order_series,
+        "customer": offer.customer_name,
+        "customer_name": offer.customer_name,
+        "po_no": f"YAS-{offer.offer_number}",
+        "transaction_date": order_date.isoformat(),
+        "delivery_date": offer.valid_until.isoformat(),
+        "company": company,
+        "order_type": "Sales",
+        "currency": offer.currency.value,
+        "conversion_rate": 1,
+        "selling_price_list": selling_price_list,
+        "price_list_currency": offer.currency.value,
+        "plc_conversion_rate": 1,
+        "items": _offer_items(offer),
+        "remarks": f"Yasmina offer {offer.offer_number}",
+    }
+    if offer.customer_contact_email:
+        payload["contact_email"] = str(offer.customer_contact_email)
+    if offer.payment_terms:
+        payload["payment_terms_template"] = offer.payment_terms
+    return payload
+
+
+def purchase_order_payload(
+    purchase_order: PurchaseOrderView,
+    *,
+    company: str,
+    buying_price_list: str,
+    purchase_order_series: str = "PUR-ORD-.YYYY.-",
+) -> dict[str, Any]:
+    """Map a Yasmina purchase order to an ERPNext Purchase Order."""
+
+    schedule_date = purchase_order.expected_delivery_date or purchase_order.order_date
+    items: list[dict[str, Any]] = []
+    for line in purchase_order.lines:
+        items.append(
+            {
+                "item_code": f"YAS-{_safe_code(purchase_order.po_number)}-{line.line_number}"[
+                    :_MAX_ITEM_CODE_LENGTH
+                ],
+                "item_name": line.description[:140],
+                "description": line.description,
+                "qty": _decimal(line.quantity),
+                "uom": erp_uom(_unit(line.unit)),
+                "rate": _decimal(line.unit_price_net),
+                "amount": _decimal(line.total_net),
+                "schedule_date": schedule_date.isoformat(),
+            }
+        )
+    return {
+        "naming_series": purchase_order_series,
+        "supplier": purchase_order.supplier_name,
+        "supplier_name": purchase_order.supplier_name,
+        "transaction_date": purchase_order.order_date.isoformat(),
+        "schedule_date": schedule_date.isoformat(),
+        "company": company,
+        "currency": purchase_order.currency,
+        "conversion_rate": 1,
+        "buying_price_list": buying_price_list,
+        "price_list_currency": purchase_order.currency,
+        "plc_conversion_rate": 1,
+        "items": items,
+        "remarks": f"Yasmina PO {purchase_order.po_number}",
+    }
+
+
+def _invoice_items(
+    invoice: Invoice,
+    offer: CustomerOffer | None,
+) -> list[dict[str, Any]]:
+    offer_lines = sorted(offer.lines, key=lambda entry: entry.position_number) if offer is not None else []
+    items: list[dict[str, Any]] = []
+    for index, line in enumerate(invoice.lines, start=1):
+        position = offer_lines[index - 1].position_number if index <= len(offer_lines) else None
+        code = (
+            item_code_for_offer_line(offer.offer_number, position)
+            if offer is not None and position is not None
+            else f"YAS-INV-{_safe_code(invoice.invoice_number)}-{index}"[:_MAX_ITEM_CODE_LENGTH]
+        )
+        items.append(
+            {
+                "item_code": code,
+                "item_name": line.name[:140],
+                "description": line.description or line.name,
+                "qty": _decimal(line.quantity),
+                "uom": erp_uom(line.unit),
+                "rate": _decimal(line.unit_price),
+                "amount": _decimal(line.line_total),
+            }
+        )
+    return items
+
+
+def sales_invoice_payload(
+    stored: StoredInvoice,
+    offer: CustomerOffer,
+    *,
+    company: str,
+    selling_price_list: str,
+    sales_invoice_series: str = "SINV-.YYYY.-",
+) -> dict[str, Any]:
+    """Map a Yasmina customer invoice to an ERPNext Sales Invoice."""
+
+    invoice = stored.invoice
+    return {
+        "naming_series": sales_invoice_series,
+        "customer": invoice.buyer.name,
+        "customer_name": invoice.buyer.name,
+        "posting_date": invoice.issue_date.isoformat(),
+        "due_date": invoice.due_date.isoformat(),
+        "company": company,
+        "currency": invoice.currency.value,
+        "conversion_rate": 1,
+        "selling_price_list": selling_price_list,
+        "price_list_currency": invoice.currency.value,
+        "plc_conversion_rate": 1,
+        "items": _invoice_items(invoice, offer),
+        "remarks": f"Yasmina invoice {invoice.invoice_number}",
+        "po_no": offer.customer_reference,
+    }
+
+
+def purchase_invoice_payload(
+    invoice: SupplierInvoiceView,
+    *,
+    company: str,
+    buying_price_list: str,
+    purchase_invoice_series: str = "PINV-.YYYY.-",
+) -> dict[str, Any]:
+    """Map a booked supplier invoice to an ERPNext Purchase Invoice."""
+
+    items: list[dict[str, Any]] = []
+    for index, line in enumerate(invoice.lines, start=1):
+        items.append(
+            {
+                "item_code": f"YAS-PINV-{_safe_code(invoice.invoice_number)}-{index}"[:_MAX_ITEM_CODE_LENGTH],
+                "item_name": line.description[:140],
+                "description": line.description,
+                "qty": _decimal(line.quantity),
+                "uom": erp_uom(_unit(line.unit)),
+                "rate": _decimal(line.unit_price_net),
+                "amount": _decimal(line.total_net),
+            }
+        )
+    return {
+        "naming_series": purchase_invoice_series,
+        "supplier": invoice.supplier_name,
+        "supplier_name": invoice.supplier_name,
+        "bill_no": invoice.invoice_number,
+        "bill_date": invoice.invoice_date.isoformat(),
+        "posting_date": invoice.invoice_date.isoformat(),
+        "due_date": invoice.due_date.isoformat() if invoice.due_date else None,
+        "company": company,
+        "currency": invoice.currency,
+        "conversion_rate": 1,
+        "buying_price_list": buying_price_list,
+        "price_list_currency": invoice.currency,
+        "plc_conversion_rate": 1,
+        "items": items,
+        "remarks": f"Yasmina purchase invoice {invoice.invoice_number}",
+    }
+
+
+def payment_entry_payload(
+    stored: StoredInvoice,
+    *,
+    amount: Decimal,
+    reference: str | None,
+    company: str,
+    payment_entry_series: str = "ACC-PAY-.YYYY.-",
+    paid_from: str | None = None,
+    paid_to: str | None = None,
+) -> dict[str, Any]:
+    """Map a recorded customer payment to an ERPNext Payment Entry."""
+
+    invoice = stored.invoice
+    payload: dict[str, Any] = {
+        "naming_series": payment_entry_series,
+        "payment_type": "Receive",
+        "party_type": "Customer",
+        "party": invoice.buyer.name,
+        "paid_amount": _decimal(q2(amount)),
+        "received_amount": _decimal(q2(amount)),
+        "reference_no": reference or invoice.invoice_number,
+        "reference_date": invoice.issue_date.isoformat(),
+        "posting_date": invoice.issue_date.isoformat(),
+        "company": company,
+        "currency": invoice.currency.value,
+    }
+    if paid_from:
+        payload["paid_from"] = paid_from
+    if paid_to:
+        payload["paid_to"] = paid_to
+    return payload
+
+
 class ERPNextClient:
     """Async, retrying ERPNext client with explicit idempotency semantics."""
 
@@ -225,7 +465,8 @@ class ERPNextClient:
     @property
     def configured(self) -> bool:
         return bool(
-            self.settings.erpnext_base_url
+            self.settings.erpnext_enabled
+            and self.settings.erpnext_base_url
             and self.settings.erpnext_api_key
             and self.settings.erpnext_api_key.get_secret_value()
             and self.settings.erpnext_api_secret
@@ -520,4 +761,183 @@ class ERPNextClient:
             title=title,
             created=True,
             payload=payload,
+        )
+
+    async def _upsert_document(
+        self,
+        doctype: str,
+        filters: Sequence[Sequence[str]],
+        payload: Mapping[str, Any],
+    ) -> ERPSyncResult:
+        """Create one document unless its deterministic reference already exists."""
+
+        existing = await self._find_one(doctype, filters)
+        if existing:
+            return ERPSyncResult(doctype, str(existing["name"]), False)
+        try:
+            created = await self._create(doctype, payload)
+        except ERPNextError as exc:
+            if exc.status_code not in _DUPLICATE_STATUSES:
+                raise
+            existing = await self._find_one(doctype, filters)
+            if existing is None:
+                raise
+            return ERPSyncResult(doctype, str(existing["name"]), False)
+        return ERPSyncResult(doctype, str(created["name"]), True)
+
+    async def create_sales_order(self, offer: CustomerOffer) -> ERPSyncResult:
+        """Create (or return) the ERPNext Sales Order for an accepted offer."""
+
+        reference = f"YAS-{offer.offer_number}"
+        await self.ensure_customer(
+            offer.customer_name,
+            email=str(offer.customer_contact_email) if offer.customer_contact_email else None,
+        )
+        payload = sales_order_payload(
+            offer,
+            company=self.settings.erpnext_company,
+            selling_price_list=self.settings.erpnext_selling_price_list,
+            sales_order_series=self.settings.erpnext_sales_order_series,
+        )
+        for line, item in zip(
+            sorted(offer.lines, key=lambda entry: entry.position_number),
+            payload["items"],
+            strict=True,
+        ):
+            await self.sync_item(
+                ERPItem(
+                    item_code=item["item_code"],
+                    item_name=line.description,
+                    unit=line.unit,
+                    description=line.description,
+                    item_group=self.settings.erpnext_item_group,
+                )
+            )
+        return await self._upsert_document(
+            "Sales Order",
+            [["Sales Order", "po_no", "=", reference]],
+            payload,
+        )
+
+    async def create_purchase_order(self, purchase_order: PurchaseOrderView) -> ERPSyncResult:
+        """Create (or return) the ERPNext Purchase Order for a Yasmina PO."""
+
+        await self.sync_supplier(
+            purchase_order.supplier_name,
+            purchase_order.supplier_contact_email,
+        )
+        payload = purchase_order_payload(
+            purchase_order,
+            company=self.settings.erpnext_company,
+            buying_price_list=self.settings.erpnext_buying_price_list,
+            purchase_order_series=self.settings.erpnext_purchase_order_series,
+        )
+        for line, item in zip(purchase_order.lines, payload["items"], strict=True):
+            await self.sync_item(
+                ERPItem(
+                    item_code=item["item_code"],
+                    item_name=line.description,
+                    unit=_unit(line.unit),
+                    description=line.description,
+                    item_group=self.settings.erpnext_item_group,
+                )
+            )
+        return await self._upsert_document(
+            "Purchase Order",
+            [["Purchase Order", "remarks", "=", payload["remarks"]]],
+            payload,
+        )
+
+    async def create_sales_invoice(
+        self,
+        stored: StoredInvoice,
+        offer: CustomerOffer,
+    ) -> ERPSyncResult:
+        """Create (or return) the ERPNext Sales Invoice for a Yasmina invoice."""
+
+        invoice = stored.invoice
+        await self.ensure_customer(
+            invoice.buyer.name,
+            email=str(invoice.buyer.email) if invoice.buyer.email else None,
+        )
+        payload = sales_invoice_payload(
+            stored,
+            offer,
+            company=self.settings.erpnext_company,
+            selling_price_list=self.settings.erpnext_selling_price_list,
+            sales_invoice_series=self.settings.erpnext_sales_invoice_series,
+        )
+        for line, item in zip(invoice.lines, payload["items"], strict=True):
+            await self.sync_item(
+                ERPItem(
+                    item_code=item["item_code"],
+                    item_name=line.name,
+                    unit=line.unit,
+                    description=line.description or line.name,
+                    item_group=self.settings.erpnext_item_group,
+                )
+            )
+        return await self._upsert_document(
+            "Sales Invoice",
+            [["Sales Invoice", "remarks", "=", payload["remarks"]]],
+            payload,
+        )
+
+    async def create_purchase_invoice(
+        self,
+        invoice: SupplierInvoiceView,
+    ) -> ERPSyncResult:
+        """Create (or return) the ERPNext Purchase Invoice for a booked invoice."""
+
+        await self.sync_supplier(invoice.supplier_name)
+        payload = purchase_invoice_payload(
+            invoice,
+            company=self.settings.erpnext_company,
+            buying_price_list=self.settings.erpnext_buying_price_list,
+            purchase_invoice_series=self.settings.erpnext_purchase_invoice_series,
+        )
+        for line, item in zip(invoice.lines, payload["items"], strict=True):
+            await self.sync_item(
+                ERPItem(
+                    item_code=item["item_code"],
+                    item_name=line.description,
+                    unit=_unit(line.unit),
+                    description=line.description,
+                    item_group=self.settings.erpnext_item_group,
+                )
+            )
+        return await self._upsert_document(
+            "Purchase Invoice",
+            [
+                ["Purchase Invoice", "bill_no", "=", invoice.invoice_number],
+                ["Purchase Invoice", "supplier", "=", invoice.supplier_name],
+            ],
+            payload,
+        )
+
+    async def create_payment_entry(
+        self,
+        stored: StoredInvoice,
+        *,
+        amount: Decimal,
+        reference: str | None = None,
+    ) -> ERPSyncResult:
+        """Create (or return) an ERPNext customer Payment Entry."""
+
+        payload = payment_entry_payload(
+            stored,
+            amount=amount,
+            reference=reference,
+            company=self.settings.erpnext_company,
+            payment_entry_series=self.settings.erpnext_payment_entry_series,
+            paid_from=self.settings.erpnext_payment_paid_from,
+            paid_to=self.settings.erpnext_payment_paid_to,
+        )
+        return await self._upsert_document(
+            "Payment Entry",
+            [
+                ["Payment Entry", "reference_no", "=", payload["reference_no"]],
+                ["Payment Entry", "party", "=", payload["party"]],
+            ],
+            payload,
         )

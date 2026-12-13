@@ -134,7 +134,7 @@ test('golden path: approve with invoice, pay it, and retry the outbox job', asyn
     })
     await expect(outboxRow.getByText('Failed', { exact: true })).toBeVisible()
     await outboxRow
-      .getByRole('button', { name: `Retry quotation ${fixtures.outbox_offer_number}` })
+      .getByRole('button', { name: `Retry Quotation ${fixtures.outbox_offer_number}` })
       .click()
 
     await expect(adminPage.getByText('Retry queued', { exact: true })).toBeVisible()

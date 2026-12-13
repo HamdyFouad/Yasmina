@@ -12,6 +12,7 @@ from src.api.deps import (
     get_audit_service,
     get_email_account_service,
     get_procurement_repository,
+    get_quotation_sync_repository,
     get_smtp_notifier,
     get_supplier_quote_repository,
     get_supplier_repository,
@@ -38,6 +39,7 @@ from src.repositories.procurement_repository import (
     SupplierInvoiceInput,
     SupplierInvoiceLineInput,
 )
+from src.repositories.quotation_sync_repository import QuotationSyncJobRepository
 from src.repositories.supplier_quote_repository import SupplierQuoteRepository
 from src.services.audit_service import AuditService, AuditServiceError
 from src.services.email_accounts import (
@@ -47,6 +49,7 @@ from src.services.email_accounts import (
     OutboundAttachment,
 )
 from src.services.procurement_service import PurchaseOrderTransitionError
+from src.services.quotation_sync import queue_erpnext_document
 
 router = APIRouter(prefix="/procurement", tags=["procurement"])
 
@@ -244,6 +247,7 @@ async def send_purchase_order(
     suppliers: SupplierRepository = Depends(get_supplier_repository),
     email_service: EmailAccountService = Depends(get_email_account_service),
     smtp: SmtpNotifier = Depends(get_smtp_notifier),
+    sync_jobs: QuotationSyncJobRepository = Depends(get_quotation_sync_repository),
     audit: AuditService = Depends(get_audit_service),
     principal: Principal = Depends(require_roles(*WRITE_ROLES)),
 ) -> dict[str, object]:
@@ -368,11 +372,20 @@ async def send_purchase_order(
             "supplier_name": purchase_order.supplier_name,
         },
     )
+    erpnext_result = await queue_erpnext_document(
+        sync_jobs,
+        settings,
+        doctype="Purchase Order",
+        reference_type="purchase_order",
+        reference_id=purchase_order.id,
+        reference=purchase_order.po_number,
+    )
     return {
         "purchase_order": purchase_order.as_dict(),
         "transport": body.transport,
         "channel": channel,
         "recipient": recipient,
+        "erpnext": erpnext_result,
     }
 
 
@@ -498,7 +511,9 @@ async def rematch_supplier_invoice(
 async def approve_supplier_invoice(
     invoice_id: UUID,
     payload: SupplierInvoiceResolutionPayload,
+    settings: Settings = Depends(get_app_settings),
     repository: ProcurementRepository = Depends(get_procurement_repository),
+    sync_jobs: QuotationSyncJobRepository = Depends(get_quotation_sync_repository),
     audit: AuditService = Depends(get_audit_service),
     principal: Principal = Depends(require_roles(*WRITE_ROLES)),
 ) -> dict[str, object]:
@@ -508,7 +523,9 @@ async def approve_supplier_invoice(
         invoice_id,
         SupplierInvoiceStatus.APPROVED,
         payload.note,
+        settings=settings,
         repository=repository,
+        sync_jobs=sync_jobs,
         audit=audit,
         principal=principal,
     )
@@ -518,7 +535,9 @@ async def approve_supplier_invoice(
 async def reject_supplier_invoice(
     invoice_id: UUID,
     payload: SupplierInvoiceResolutionPayload,
+    settings: Settings = Depends(get_app_settings),
     repository: ProcurementRepository = Depends(get_procurement_repository),
+    sync_jobs: QuotationSyncJobRepository = Depends(get_quotation_sync_repository),
     audit: AuditService = Depends(get_audit_service),
     principal: Principal = Depends(require_roles(*WRITE_ROLES)),
 ) -> dict[str, object]:
@@ -528,7 +547,9 @@ async def reject_supplier_invoice(
         invoice_id,
         SupplierInvoiceStatus.REJECTED,
         payload.note,
+        settings=settings,
         repository=repository,
+        sync_jobs=sync_jobs,
         audit=audit,
         principal=principal,
     )
@@ -539,7 +560,9 @@ async def _resolve_supplier_invoice(
     target: SupplierInvoiceStatus,
     note: str,
     *,
+    settings: Settings,
     repository: ProcurementRepository,
+    sync_jobs: QuotationSyncJobRepository,
     audit: AuditService,
     principal: Principal,
 ) -> dict[str, object]:
@@ -570,7 +593,20 @@ async def _resolve_supplier_invoice(
             "note": note,
         },
     )
-    return {"supplier_invoice": invoice.as_dict()}
+    erpnext_result: dict[str, object] | None = None
+    if target is SupplierInvoiceStatus.APPROVED:
+        erpnext_result = await queue_erpnext_document(
+            sync_jobs,
+            settings,
+            doctype="Purchase Invoice",
+            reference_type="supplier_invoice",
+            reference_id=invoice.id,
+            reference=invoice.invoice_number,
+        )
+    return {
+        "supplier_invoice": invoice.as_dict(),
+        "erpnext": erpnext_result,
+    }
 
 
 @router.get("/margins")

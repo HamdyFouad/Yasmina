@@ -29,7 +29,7 @@ import { useAuth } from '@/features/auth/auth-context'
 import { apiErrorMessage } from '@/lib/api-error'
 import { fetchOutboxJobs, retryOutboxJob } from '@/lib/ops-api'
 import { formatDateTime } from '@/lib/utils'
-import type { QuotationSyncJob, QuotationSyncStatus } from '@/types/domain'
+import type { ErpNextDoctype, QuotationSyncJob, QuotationSyncStatus } from '@/types/domain'
 
 const PAGE_SIZE = 25
 
@@ -42,8 +42,42 @@ const STATUS_OPTIONS: { value: QuotationSyncStatus | 'ALL'; label: string }[] = 
   { value: 'skipped', label: 'Skipped' },
 ]
 
+const DOCTYPE_OPTIONS: { value: ErpNextDoctype | 'ALL'; label: string }[] = [
+  { value: 'ALL', label: 'All documents' },
+  { value: 'Quotation', label: 'Quotation' },
+  { value: 'Sales Order', label: 'Sales Order' },
+  { value: 'Purchase Order', label: 'Purchase Order' },
+  { value: 'Sales Invoice', label: 'Sales Invoice' },
+  { value: 'Purchase Invoice', label: 'Purchase Invoice' },
+  { value: 'Payment Entry', label: 'Payment Entry' },
+]
+
+const DOCTYPE_SHORT: Record<ErpNextDoctype, string> = {
+  Quotation: 'Quotation',
+  'Sales Order': 'Sales Order',
+  'Purchase Order': 'Purchase Order',
+  'Sales Invoice': 'Sales Invoice',
+  'Purchase Invoice': 'Purchase Invoice',
+  'Payment Entry': 'Payment',
+}
+
 function isQuotationSyncStatus(value: string): value is QuotationSyncStatus {
   return STATUS_OPTIONS.some((option) => option.value === value && option.value !== 'ALL')
+}
+
+function isErpNextDoctype(value: string): value is ErpNextDoctype {
+  return DOCTYPE_OPTIONS.some((option) => option.value === value && option.value !== 'ALL')
+}
+
+/** Human-readable reference for any ERPNext document kind. */
+function jobReference(job: QuotationSyncJob): string {
+  if (job.doctype === 'Quotation' || job.doctype === 'Sales Order') {
+    return `Offer ${job.offer_number}`
+  }
+  if (job.doctype === 'Payment Entry') {
+    return `Payment for ${job.offer_number}`
+  }
+  return job.offer_number
 }
 
 function nextAttempt(job: QuotationSyncJob): React.ReactNode {
@@ -71,6 +105,8 @@ export function OutboxPage() {
 
   const rawStatus = searchParams.get('status')
   const status = rawStatus !== null && isQuotationSyncStatus(rawStatus) ? rawStatus : null
+  const rawDoctype = searchParams.get('doctype')
+  const doctype = rawDoctype !== null && isErpNextDoctype(rawDoctype) ? rawDoctype : null
   const [page, setPage] = React.useState(0)
   const [announcement, setAnnouncement] = React.useState('')
 
@@ -78,8 +114,8 @@ export function OutboxPage() {
   const offset = page * PAGE_SIZE
 
   const jobsQuery = useQuery({
-    queryKey: ['ops', 'outbox', { status, offset }],
-    queryFn: () => fetchOutboxJobs({ status, limit: PAGE_SIZE, offset }),
+    queryKey: ['ops', 'outbox', { status, doctype, offset }],
+    queryFn: () => fetchOutboxJobs({ status, doctype, limit: PAGE_SIZE, offset }),
     placeholderData: keepPreviousData,
   })
 
@@ -87,9 +123,9 @@ export function OutboxPage() {
     mutationFn: (job: QuotationSyncJob) => retryOutboxJob(job.id),
     onSuccess: async (_job, submitted) => {
       setAnnouncement(
-        `Retry queued for ${submitted.offer_number}. The job is pending again with zero attempts.`,
+        `Retry queued for ${jobReference(submitted)}. The job is pending again with zero attempts.`,
       )
-      toast.success('Retry queued', { description: submitted.offer_number })
+      toast.success('Retry queued', { description: jobReference(submitted) })
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['ops', 'outbox'] }),
         queryClient.invalidateQueries({ queryKey: ['ops', 'outbox-status'] }),
@@ -97,7 +133,7 @@ export function OutboxPage() {
       ])
     },
     onError: (error, submitted) => {
-      setAnnouncement(`Retry failed for ${submitted.offer_number}: ${apiErrorMessage(error)}`)
+      setAnnouncement(`Retry failed for ${jobReference(submitted)}: ${apiErrorMessage(error)}`)
       toast.error('Retry failed', { description: apiErrorMessage(error) })
     },
   })
@@ -119,6 +155,19 @@ export function OutboxPage() {
     setPage(0)
   }
 
+  const handleDoctypeChange = (value: string): void => {
+    const params = new URLSearchParams(searchParams)
+    if (isErpNextDoctype(value)) {
+      params.set('doctype', value)
+    } else {
+      params.delete('doctype')
+    }
+    setSearchParams(params, { replace: true })
+    setPage(0)
+  }
+
+  const doctypeCounts = jobsQuery.data?.doctype_counts ?? {}
+
   const handleRetry = (job: QuotationSyncJob): void => {
     if (!canRetry || retry.isPending) {
       return
@@ -130,7 +179,7 @@ export function OutboxPage() {
     <div className="space-y-6">
       <PageHeader
         title="ERPNext outbox"
-        description="Quotation sync jobs, their retry budget and the last ERPNext error. Failed jobs can be requeued by an admin or approver."
+        description="ERPNext document sync jobs (quotations, orders, invoices and payments), their retry budget and the last error. Failed jobs can be requeued by an admin or approver."
         actions={
           <Button
             type="button"
@@ -172,8 +221,29 @@ export function OutboxPage() {
             </SelectContent>
           </Select>
         </div>
+        <div className="flex items-center gap-2">
+          <label htmlFor="outbox-doctype" className="text-sm text-muted-foreground">
+            Document
+          </label>
+          <Select value={doctype ?? 'ALL'} onValueChange={handleDoctypeChange}>
+            <SelectTrigger id="outbox-doctype" className="w-48">
+              <SelectValue placeholder="All documents" />
+            </SelectTrigger>
+            <SelectContent>
+              {DOCTYPE_OPTIONS.map((option) => {
+                const count = option.value === 'ALL' ? undefined : doctypeCounts[option.value]
+                return (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                    {count !== undefined ? ` (${count.toLocaleString('de-DE')})` : ''}
+                  </SelectItem>
+                )
+              })}
+            </SelectContent>
+          </Select>
+        </div>
         <p className="text-xs text-muted-foreground">
-          {total.toLocaleString('de-DE')} quotation job(s)
+          {total.toLocaleString('de-DE')} sync job(s)
         </p>
       </div>
 
@@ -207,11 +277,11 @@ export function OutboxPage() {
       ) : jobs.length === 0 ? (
         <EmptyState
           icon={Inbox}
-          title="No quotation jobs found"
+          title="No ERPNext jobs found"
           description={
-            status === null
-              ? 'Approving a customer offer enqueues an ERPNext quotation job; the sync worker drains this queue.'
-              : 'No jobs match the selected status filter.'
+            status === null && doctype === null
+              ? 'Approving an offer, sending a purchase order, issuing an invoice or recording a payment enqueues an ERPNext job; the sync worker drains this queue.'
+              : 'No jobs match the selected filters.'
           }
           hint="Every job records its attempts, retry budget and last ERPNext error."
         />
@@ -226,7 +296,7 @@ export function OutboxPage() {
           >
             <table className="w-full min-w-[880px] border-collapse text-sm">
               <caption id={captionId} className="sr-only">
-                ERPNext quotation sync jobs with status, attempts and the last error
+                ERPNext outbox jobs with document type, status, attempts and the last error
               </caption>
               <thead className="sticky top-0 z-10 bg-card shadow-sm">
                 <tr className="border-b border-border">
@@ -234,7 +304,7 @@ export function OutboxPage() {
                     scope="col"
                     className="h-10 px-3 text-left align-middle text-xs font-medium uppercase tracking-wide text-muted-foreground"
                   >
-                    Offer
+                    Reference
                   </th>
                   <th
                     scope="col"
@@ -280,18 +350,25 @@ export function OutboxPage() {
                         scope="row"
                         className="px-3 py-3 text-left align-top font-mono text-sm font-medium"
                       >
-                        <Link
-                          to={`/offers?offer=${encodeURIComponent(job.offer_id)}`}
-                          aria-label={`Open offer ${job.offer_number}`}
-                          className="rounded-sm text-primary underline-offset-4 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                        >
-                          {job.offer_number}
-                        </Link>
-                        {job.quotation_name !== null ? (
-                          <span className="block font-sans text-xs font-normal text-muted-foreground">
-                            {job.quotation_name}
+                        {job.offer_id !== null ? (
+                          <Link
+                            to={`/offers?offer=${encodeURIComponent(job.offer_id)}`}
+                            aria-label={`Open offer ${job.offer_number}`}
+                            className="rounded-sm text-primary underline-offset-4 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                          >
+                            {jobReference(job)}
+                          </Link>
+                        ) : (
+                          <span>{jobReference(job)}</span>
+                        )}
+                        <span className="mt-1 flex flex-wrap items-center gap-1.5 font-sans text-xs font-normal text-muted-foreground">
+                          <span className="rounded border border-border px-1.5 py-0.5 text-[11px] uppercase tracking-wide">
+                            {DOCTYPE_SHORT[job.doctype] ?? job.doctype}
                           </span>
-                        ) : null}
+                          {job.document_name !== null ? (
+                            <span className="font-mono">{job.document_name}</span>
+                          ) : null}
+                        </span>
                       </th>
                       <td data-label="Status" className="px-3 py-3 align-top">
                         <StatusBadge status={job.status} />
@@ -327,7 +404,7 @@ export function OutboxPage() {
                               size="sm"
                               aria-disabled={retrying}
                               aria-busy={retrying}
-                              aria-label={`Retry quotation ${job.offer_number}`}
+                              aria-label={`Retry ${job.doctype} ${job.offer_number}`}
                               onClick={() => handleRetry(job)}
                             >
                               {retrying ? (
