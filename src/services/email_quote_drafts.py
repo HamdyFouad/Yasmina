@@ -624,7 +624,9 @@ async def upsert_supplier_quote_from_email(
         entity_id=str(stored.quote_id),
         payload={
             "source": "email",
-            "action": "created" if stored.created else "updated",
+            "action": (
+                "created" if stored.created else ("skipped_accepted" if not stored.updated else "updated")
+            ),
             "email_message_id": str(message.id),
             "supplier_id": str(message.matched_supplier_id) if message.matched_supplier_id else None,
             "tender_id": str(tender_id),

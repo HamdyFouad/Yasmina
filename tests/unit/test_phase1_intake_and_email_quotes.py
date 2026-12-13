@@ -350,9 +350,9 @@ async def test_upsert_supplier_quote_from_email_is_idempotent(monkeypatch: Any) 
             del email_message_id
             if existing_quote_id is not None and existing_quote_id in saved_quotes:
                 saved_quotes[existing_quote_id] = quote.model_copy(update={"id": existing_quote_id})
-                return SimpleNamespace(quote_id=existing_quote_id, created=False)
+                return SimpleNamespace(quote_id=existing_quote_id, created=False, updated=True)
             saved_quotes[quote.id] = quote
-            return SimpleNamespace(quote_id=quote.id, created=True)
+            return SimpleNamespace(quote_id=quote.id, created=True, updated=True)
 
     class _StubSession:
         def __init__(self) -> None:

@@ -37,6 +37,7 @@ class SupplierQuoteRepositoryError(ValueError):
 class StoredSupplierQuote:
     quote_id: UUID
     created: bool
+    updated: bool = True
 
 
 def quote_to_schema(orm: SupplierQuoteORM) -> SupplierQuote:
@@ -352,6 +353,10 @@ class SupplierQuoteRepository:
                     quote = quote.model_copy(update={"quote_reference": disambiguated})
 
         if existing is not None:
+            if existing.status is SupplierQuoteStatus.ACCEPTED:
+                # Accepted quotes and their lines are immutable; a later e-mail
+                # re-parse must never rewrite an approved commercial baseline.
+                return StoredSupplierQuote(quote_id=existing.id, created=False, updated=False)
             now = datetime.now(UTC)
             existing.supplier_id = supplier.id
             existing.supplier_name = quote.supplier_name
@@ -368,40 +373,39 @@ class SupplierQuoteRepository:
             existing.source_document = quote.source_document
             existing.raw_extraction = dict(quote.raw_extraction)
             existing.updated_at = now
-            if existing.status is not SupplierQuoteStatus.ACCEPTED:
-                existing.lines.clear()
-                await self.session.flush()
-                for line in quote.lines:
-                    existing.lines.append(
-                        SupplierQuoteLineORM(
-                            id=line.id,
-                            supplier_quote_id=existing.id,
-                            line_number=line.line_number,
-                            description=line.description,
-                            tender_item_id=line.tender_item_id,
-                            material=line.material,
-                            color=line.color,
-                            glove_size=line.glove_size,
-                            quantity=line.quantity,
-                            unit=line.unit,
-                            unit_price_net=line.unit_price_net,
-                            moq=line.moq,
-                            pack_size=line.pack_size,
-                            gtin=line.gtin,
-                            delivery_days=line.delivery_days,
-                            notes=line.notes,
-                            attributes=dict(line.attributes),
-                            is_accepted=False,
-                            accepted_at=None,
-                            tiers=[
-                                SupplierQuoteTierORM(
-                                    min_quantity=tier.min_quantity,
-                                    unit_price_net=tier.unit_price_net,
-                                )
-                                for tier in line.tiers
-                            ],
-                        )
+            existing.lines.clear()
+            await self.session.flush()
+            for line in quote.lines:
+                existing.lines.append(
+                    SupplierQuoteLineORM(
+                        id=line.id,
+                        supplier_quote_id=existing.id,
+                        line_number=line.line_number,
+                        description=line.description,
+                        tender_item_id=line.tender_item_id,
+                        material=line.material,
+                        color=line.color,
+                        glove_size=line.glove_size,
+                        quantity=line.quantity,
+                        unit=line.unit,
+                        unit_price_net=line.unit_price_net,
+                        moq=line.moq,
+                        pack_size=line.pack_size,
+                        gtin=line.gtin,
+                        delivery_days=line.delivery_days,
+                        notes=line.notes,
+                        attributes=dict(line.attributes),
+                        is_accepted=False,
+                        accepted_at=None,
+                        tiers=[
+                            SupplierQuoteTierORM(
+                                min_quantity=tier.min_quantity,
+                                unit_price_net=tier.unit_price_net,
+                            )
+                            for tier in line.tiers
+                        ],
                     )
+                )
             try:
                 await self.session.flush()
             except IntegrityError as exc:
