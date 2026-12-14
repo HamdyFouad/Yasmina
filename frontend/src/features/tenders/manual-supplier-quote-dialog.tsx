@@ -21,6 +21,14 @@ import { createSupplierQuote } from '@/lib/sourcing-api'
 import { formatQuantity } from '@/lib/utils'
 import type { ManualSupplierQuoteRequest, Tender } from '@/types/domain'
 
+export interface ManualSupplierQuotePrefill {
+  tenderItemId: string
+  supplierName: string | null
+  description: string
+  unitPriceNet: string | null
+  packSize: number | null
+}
+
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 interface QuoteForm {
@@ -114,9 +122,11 @@ function FieldShell({
 export function ManualSupplierQuoteDialog({
   tender,
   onClose,
+  prefill = null,
 }: {
   tender: Tender
   onClose: () => void
+  prefill?: ManualSupplierQuotePrefill | null
 }) {
   const queryClient = useQueryClient()
   const formRef = React.useRef<HTMLFormElement>(null)
@@ -124,7 +134,7 @@ export function ManualSupplierQuoteDialog({
   const [attempted, setAttempted] = React.useState(false)
   const [touched, setTouched] = React.useState<ReadonlySet<string>>(new Set())
   const [form, setForm] = React.useState<QuoteForm>(() => ({
-    supplierName: '',
+    supplierName: prefill?.supplierName ?? '',
     supplierEmail: '',
     quoteReference: `SQ-${tender.tender_number}-${Date.now().toString(36).toUpperCase()}`,
     validUntil: isoDateAfterDays(30),
@@ -133,13 +143,34 @@ export function ManualSupplierQuoteDialog({
     paymentTerms: '',
   }))
   const [costs, setCosts] = React.useState<Record<string, string>>(() =>
-    Object.fromEntries(tender.items.map((item) => [item.id, ''])),
+    Object.fromEntries(
+      tender.items.map((item) => [
+        item.id,
+        prefill != null &&
+        item.id === prefill.tenderItemId &&
+        prefill.unitPriceNet !== null
+          ? prefill.unitPriceNet
+          : '',
+      ]),
+    ),
   )
   const [extras, setExtras] = React.useState<
     Record<string, { moq: string; pack: string; tiers: string }>
   >(() =>
     Object.fromEntries(
-      tender.items.map((item) => [item.id, { moq: '', pack: '', tiers: '' }]),
+      tender.items.map((item) => [
+        item.id,
+        {
+          moq: '',
+          pack:
+            prefill != null &&
+            item.id === prefill.tenderItemId &&
+            prefill.packSize != null
+              ? prefill.packSize.toString()
+              : '',
+          tiers: '',
+        },
+      ]),
     ),
   )
 
@@ -259,7 +290,10 @@ export function ManualSupplierQuoteDialog({
         })
       return {
         line_number: index + 1,
-        description: item.short_text,
+        description:
+          item.id === prefill?.tenderItemId && prefill.description
+            ? prefill.description
+            : item.short_text,
         tender_item_id: item.id,
         quantity: item.quantity,
         unit: item.unit,

@@ -19,6 +19,7 @@ from typing import Any
 
 from src.models.enums import GloveSize, MaterialType, StandardizedColor, UnitOfMeasure
 from src.models.schemas import TenderItem
+from src.services.embedding_service import embedding_text
 
 __all__ = [
     "CatalogCandidate",
@@ -30,6 +31,7 @@ __all__ = [
     "candidate_from_orm",
     "cosine_similarity",
     "lexical_similarity",
+    "tender_item_embedding_text",
 ]
 
 _FOLD = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
@@ -80,6 +82,8 @@ class CatalogCandidate:
     id: str
     article_number: str
     description: str
+    supplier_id: str | None = None
+    supplier_name: str | None = None
     material: MaterialType | None = None
     color: StandardizedColor | None = None
     glove_size: GloveSize = GloveSize.NOT_APPLICABLE
@@ -97,6 +101,23 @@ class MatchResult:
     semantic_score: float | None
     matched_attributes: tuple[str, ...]
     reasons: tuple[str, ...]
+
+
+def tender_item_embedding_text(item: TenderItem) -> str:
+    """Build the query text embedded for one tender position."""
+
+    description = item.short_text
+    if item.long_text and item.long_text.strip():
+        description = f"{item.short_text} {item.long_text}".strip()
+    return embedding_text(
+        description=description,
+        material=item.material.value if item.material else None,
+        color=item.color.value if item.color else None,
+        glove_size=(item.glove_size.value if item.glove_size is not GloveSize.NOT_APPLICABLE else None),
+        unit=(item.unit.value if item.unit is not UnitOfMeasure.NOT_APPLICABLE else None),
+        pack_size=item.pack_size,
+        attributes=dict(item.attributes),
+    )
 
 
 def _normalize_text(value: str) -> str:
@@ -182,10 +203,15 @@ def candidate_from_orm(article: Any) -> CatalogCandidate:
     """Adapt a ``CatalogArticle`` ORM row (or any attribute-compatible object)."""
 
     embedding = getattr(article, "embedding", None)
+    supplier = getattr(article, "supplier", None)
+    supplier_id = getattr(article, "supplier_id", None) or getattr(supplier, "id", None)
+    supplier_name = getattr(article, "supplier_name", None) or getattr(supplier, "name", None)
     return CatalogCandidate(
         id=str(getattr(article, "id", "")),
         article_number=str(getattr(article, "article_number", "")),
         description=str(getattr(article, "description", "")),
+        supplier_id=str(supplier_id) if supplier_id is not None else None,
+        supplier_name=str(supplier_name) if supplier_name is not None else None,
         material=getattr(article, "material", None),
         color=getattr(article, "color", None),
         glove_size=getattr(article, "glove_size", GloveSize.NOT_APPLICABLE),
@@ -218,10 +244,11 @@ class PgVectorCatalogRepository:
             raise MatchingError("candidate limit must be at least 1")
 
         from sqlalchemy import or_, select
+        from sqlalchemy.orm import selectinload
 
         from src.models.orm import CatalogArticle
 
-        statement = select(CatalogArticle)
+        statement = select(CatalogArticle).options(selectinload(CatalogArticle.supplier))
         if item.material is not None:
             statement = statement.where(
                 or_(CatalogArticle.material == item.material, CatalogArticle.material.is_(None))

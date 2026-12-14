@@ -1179,8 +1179,14 @@ export interface OfferListResponse {
 }
 
 export interface MatchCandidate {
+  catalog_article_id: string | null
+  supplier_id: string | null
+  supplier_name: string | null
   article_number: string
   description: string
+  unit: UnitOfMeasure | null
+  unit_price_net: string | null
+  pack_size: number | null
   score: number
   lexical_score: number
   semantic_score: number | null
@@ -1243,6 +1249,59 @@ export interface CatalogOverrideListResponse {
   count: number
   limit: number
   offset: number
+}
+
+export interface CatalogArticle {
+  id: string
+  supplier_id: string | null
+  supplier_name: string | null
+  article_number: string
+  description: string
+  material: MaterialType | null
+  color: StandardizedColor | null
+  glove_size: GloveSize
+  unit: UnitOfMeasure | null
+  unit_price_net: string | null
+  pack_size: number | null
+  attributes: Record<string, unknown>
+  manual_overrides: string[]
+  embedding_model: string | null
+  has_embedding: boolean
+  last_imported_at: string | null
+  updated_at: string
+}
+
+export interface CatalogArticleListResponse {
+  articles: CatalogArticle[]
+  count: number
+  limit: number
+  offset: number
+}
+
+export interface CatalogArticleCreateRequest {
+  supplier_name: string
+  article_number: string
+  description: string
+  material?: MaterialType | null
+  color?: StandardizedColor | null
+  glove_size?: GloveSize
+  unit?: UnitOfMeasure | null
+  unit_price_net?: string | null
+  pack_size?: number | null
+  attributes?: Record<string, unknown>
+}
+
+export interface CatalogImportResponse {
+  imported: {
+    articles: number
+    filename: string
+    embedding_model: string
+    suppliers: number
+    created: number
+    updated: number
+    upserted: number
+    duplicates: number
+  }
 }
 
 export type CatalogOverrideMode = 'add' | 'replace' | 'clear'

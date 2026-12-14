@@ -112,6 +112,66 @@ async def test_catalog_seed_upserts_articles_and_embeddings() -> None:
         await dispose_engine()
 
 
+async def test_catalog_admin_lists_and_creates_articles() -> None:
+    factory = get_session_factory(settings())
+    supplier_name = f"p46-{uuid4().hex[:10]}"
+    provider = HashingEmbeddingProvider(1024)
+    vectors = await provider.embed(["Nitrilhandschuhe blau Gr. M"])
+    try:
+        async with factory() as session:
+            await _cleanup(session)
+            repository = CatalogRepository(session)
+            created = await repository.create_article(
+                CatalogSeedItem(
+                    supplier_name=supplier_name,
+                    article_number="ADMIN-1",
+                    description="Nitrilhandschuhe blau Gr. M",
+                    material=MaterialType.NITRILE,
+                    color=StandardizedColor.BLUE,
+                    unit_price_net=Decimal("12.5000"),
+                    pack_size=100,
+                    embedding=vectors[0],
+                    embedding_model="hashing-1024",
+                )
+            )
+            assert created.supplier_name == supplier_name
+            assert created.article_number == "ADMIN-1"
+            assert created.has_embedding is True
+            assert created.embedding_model == "hashing-1024"
+            assert created.unit_price_net == Decimal("12.5000")
+
+            articles, total = await repository.list_articles(
+                supplier=supplier_name,
+                q="Nitril",
+                limit=10,
+                offset=0,
+            )
+            assert total == 1
+            assert articles[0].article_number == "ADMIN-1"
+            assert articles[0].attributes == {}
+            assert articles[0].manual_overrides == ()
+
+            no_match, empty_total = await repository.list_articles(
+                supplier=supplier_name,
+                q="does-not-exist",
+            )
+            assert no_match == []
+            assert empty_total == 0
+
+            with pytest.raises(ValueError, match="already exists"):
+                await repository.create_article(
+                    CatalogSeedItem(
+                        supplier_name=supplier_name,
+                        article_number="ADMIN-1",
+                        description="Duplicate",
+                    )
+                )
+    finally:
+        async with factory() as session:
+            await _cleanup(session)
+        await dispose_engine()
+
+
 async def test_reimport_updates_prices_without_clobbering_manual_overrides() -> None:
     factory = get_session_factory(settings())
     supplier_name = f"p46-{uuid4().hex[:10]}"

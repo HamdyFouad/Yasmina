@@ -19,12 +19,21 @@ from pydantic import (
 
 from src.agents.state import LinePricingOverride, OfferRequest
 from src.api.security import Role
-from src.models.enums import CompanyStage, Currency, PurchaseOrderStatus, UnitOfMeasure
+from src.models.enums import (
+    CompanyStage,
+    Currency,
+    GloveSize,
+    MaterialType,
+    PurchaseOrderStatus,
+    StandardizedColor,
+    UnitOfMeasure,
+)
 from src.models.schemas import CustomerOffer, SupplierQuote
 from src.services.supplier_categories import normalize_categories
 
 __all__ = [
     "ApprovalPayload",
+    "CatalogArticleCreatePayload",
     "CatalogOverridePayload",
     "CompanyProfilePayload",
     "ConvertPrivateToTenderPayload",
@@ -130,6 +139,21 @@ class UserCreatePayload(BaseModel):
 
 class UserRolesPayload(BaseModel):
     roles: list[Role] = Field(min_length=1, max_length=4)
+
+
+class CatalogArticleCreatePayload(BaseModel):
+    """Create one supplier catalogue article from the dashboard."""
+
+    supplier_name: str = Field(min_length=1, max_length=256)
+    article_number: str = Field(min_length=1, max_length=64)
+    description: str = Field(min_length=1, max_length=512)
+    material: MaterialType | None = None
+    color: StandardizedColor | None = None
+    glove_size: GloveSize = GloveSize.NOT_APPLICABLE
+    unit: UnitOfMeasure | None = None
+    unit_price_net: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4)
+    pack_size: int | None = Field(default=None, gt=0, le=1_000_000)
+    attributes: dict[str, Any] = Field(default_factory=dict)
 
 
 class CatalogOverridePayload(BaseModel):

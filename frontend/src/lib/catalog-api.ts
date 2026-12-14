@@ -1,5 +1,9 @@
 import { api } from '@/lib/api-client'
 import type {
+  CatalogArticle,
+  CatalogArticleCreateRequest,
+  CatalogArticleListResponse,
+  CatalogImportResponse,
   CatalogOverride,
   CatalogOverrideListResponse,
   CatalogOverrideRequest,
@@ -46,4 +50,44 @@ export async function updateCatalogOverrides(
     payload,
   )
   return response.data.override
+}
+
+export async function fetchCatalogArticles(params: {
+  supplier?: string
+  q?: string
+  limit?: number
+  offset?: number
+} = {}): Promise<CatalogArticleListResponse> {
+  const response = await api.get<CatalogArticleListResponse>('/admin/catalog/articles', {
+    params: {
+      ...(params.supplier ? { supplier: params.supplier } : {}),
+      ...(params.q ? { q: params.q } : {}),
+      ...(params.limit !== undefined ? { limit: params.limit } : {}),
+      ...(params.offset !== undefined ? { offset: params.offset } : {}),
+    },
+  })
+  return response.data
+}
+
+export async function createCatalogArticle(
+  payload: CatalogArticleCreateRequest,
+): Promise<CatalogArticle> {
+  const response = await api.post<{ article: CatalogArticle }>(
+    '/admin/catalog/articles',
+    payload,
+  )
+  return response.data.article
+}
+
+export async function importCatalog(
+  file: File,
+  ignoreManualOverrides = false,
+): Promise<CatalogImportResponse> {
+  const form = new FormData()
+  form.append('file', file)
+  const response = await api.post<CatalogImportResponse>('/admin/catalog/import', form, {
+    params: ignoreManualOverrides ? { ignore_manual_overrides: true } : {},
+    headers: { 'Content-Type': 'multipart/form-data' },
+  })
+  return response.data
 }

@@ -41,6 +41,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { useAuth } from '@/features/auth/auth-context'
+import type { ManualSupplierQuotePrefill } from '@/features/tenders/manual-supplier-quote-dialog'
 import { SupplierQuotePanel } from '@/features/tenders/supplier-quote-panel'
 import { TenderImportantLinksAndDocuments } from '@/features/tenders/tender-documents-section'
 import { TenderEmailThreads } from '@/features/tenders/tender-email-threads'
@@ -246,11 +247,13 @@ function TenderDetailBody({
   onCreateOffer,
   onAddQuote,
   onDispatchRfq,
+  onUseMatch,
 }: {
   tenderId: string
   onCreateOffer: (tender: Tender) => void
   onAddQuote: (tender: Tender) => void
   onDispatchRfq: (tender: Tender) => void
+  onUseMatch: (tender: Tender, prefill: ManualSupplierQuotePrefill) => void
 }) {
   const { hasRole } = useAuth()
   const queryClient = useQueryClient()
@@ -329,6 +332,9 @@ function TenderDetailBody({
 
   const { tender, document } = detail.data
   const matchResults = match.data?.tender_id === tenderId ? match.data.matches : null
+  const tenderItemsByPosition = new Map(
+    tender.items.map((item) => [item.position_number, item] as const),
+  )
   const offerList = offers.data?.offers ?? []
   const canCreateOffer = hasRole('sales', 'admin') && tender.items.length > 0
   const canEditSourcing = hasRole('sales', 'admin')
@@ -612,52 +618,93 @@ function TenderDetailBody({
           </p>
         ) : (
           <div className="space-y-4">
-            {Object.entries(matchResults).map(([position, candidates]) => (
-              <div key={position} className="space-y-2">
-                <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  Position {position}
-                </div>
-                <div className="space-y-2">
-                  {candidates.map((candidate) => (
-                    <div
-                      key={candidate.article_number}
-                      className="rounded-md border border-border bg-background p-3"
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="font-mono text-xs text-muted-foreground">
-                            {candidate.article_number}
+            {Object.entries(matchResults).map(([position, candidates]) => {
+              const tenderItem = tenderItemsByPosition.get(position)
+              return (
+                <div key={position} className="space-y-2">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    Position {position}
+                  </div>
+                  <div className="space-y-2">
+                    {candidates.map((candidate) => (
+                      <div
+                        key={candidate.article_number}
+                        className="rounded-md border border-border bg-background p-3"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-mono text-xs text-muted-foreground">
+                              {candidate.article_number}
+                            </div>
+                            <div className="text-sm font-medium">{candidate.description}</div>
+                            {candidate.supplier_name ? (
+                              <div className="text-xs text-muted-foreground">
+                                {candidate.supplier_name}
+                              </div>
+                            ) : null}
+                            {candidate.unit_price_net !== null || candidate.pack_size !== null ? (
+                              <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                                {candidate.unit_price_net !== null ? (
+                                  <span>
+                                    Article price {formatCurrency(candidate.unit_price_net)}
+                                  </span>
+                                ) : null}
+                                {candidate.pack_size !== null ? (
+                                  <span>Pack {candidate.pack_size}</span>
+                                ) : null}
+                              </div>
+                            ) : null}
                           </div>
-                          <div className="text-sm font-medium">{candidate.description}</div>
+                          <div className="flex flex-col items-end gap-1">
+                            <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-semibold text-primary">
+                              {formatPercent(candidate.score)}
+                            </span>
+                            {canEditSourcing && tenderItem ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                aria-label={`Use match for position ${position}`}
+                                onClick={() =>
+                                  onUseMatch(tender, {
+                                    tenderItemId: tenderItem.id,
+                                    supplierName: candidate.supplier_name,
+                                    description: candidate.description,
+                                    unitPriceNet: candidate.unit_price_net,
+                                    packSize: candidate.pack_size,
+                                  })
+                                }
+                              >
+                                Use match
+                              </Button>
+                            ) : null}
+                          </div>
                         </div>
-                        <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-semibold text-primary">
-                          {formatPercent(candidate.score)}
-                        </span>
-                      </div>
-                      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                        <span>Lexical {formatPercent(candidate.lexical_score)}</span>
-                        <span>
-                          Semantic{' '}
-                          {candidate.semantic_score !== null
-                            ? formatPercent(candidate.semantic_score)
-                            : '—'}
-                        </span>
-                        {candidate.matched_attributes.length > 0 ? (
-                          <span>Matched: {candidate.matched_attributes.join(', ')}</span>
+                        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                          <span>Lexical {formatPercent(candidate.lexical_score)}</span>
+                          <span>
+                            Semantic{' '}
+                            {candidate.semantic_score !== null
+                              ? formatPercent(candidate.semantic_score)
+                              : '—'}
+                          </span>
+                          {candidate.matched_attributes.length > 0 ? (
+                            <span>Matched: {candidate.matched_attributes.join(', ')}</span>
+                          ) : null}
+                        </div>
+                        {candidate.reasons.length > 0 ? (
+                          <ul className="mt-2 list-inside list-disc text-xs text-muted-foreground">
+                            {candidate.reasons.map((reason) => (
+                              <li key={reason}>{reason}</li>
+                            ))}
+                          </ul>
                         ) : null}
                       </div>
-                      {candidate.reasons.length > 0 ? (
-                        <ul className="mt-2 list-inside list-disc text-xs text-muted-foreground">
-                          {candidate.reasons.map((reason) => (
-                            <li key={reason}>{reason}</li>
-                          ))}
-                        </ul>
-                      ) : null}
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         )}
       </Section>
@@ -724,12 +771,14 @@ export function TenderDetailSheet({
   onCreateOffer,
   onAddQuote,
   onDispatchRfq,
+  onUseMatch,
 }: {
   tenderId: string | null
   onOpenChange: (open: boolean) => void
   onCreateOffer: (tender: Tender) => void
   onAddQuote: (tender: Tender) => void
   onDispatchRfq: (tender: Tender) => void
+  onUseMatch: (tender: Tender, prefill: ManualSupplierQuotePrefill) => void
 }) {
   return (
     <Sheet open={tenderId !== null} onOpenChange={onOpenChange}>
@@ -750,6 +799,7 @@ export function TenderDetailSheet({
             onCreateOffer={onCreateOffer}
             onAddQuote={onAddQuote}
             onDispatchRfq={onDispatchRfq}
+            onUseMatch={onUseMatch}
           />
         ) : null}
       </SheetContent>

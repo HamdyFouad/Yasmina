@@ -265,6 +265,8 @@ def make_candidate_rows() -> list[SimpleNamespace]:
     return [
         SimpleNamespace(
             id="article-1",
+            supplier_id="supplier-1",
+            supplier_name="Hygiene Gross GmbH",
             article_number="ART-1",
             description="Nitril Einweghandschuhe blau Größe M",
             material=MaterialType.NITRILE,
@@ -822,6 +824,32 @@ def test_match_uses_pgvector_route(api, workspace_tmp) -> None:  # type: ignore[
 
     assert response.status_code == 200, response.text
     assert response.json()["matches"]
+    assert fake_session.statement is not None
+    assert "<=>" in str(fake_session.statement)
+
+
+def test_match_computes_position_embeddings_and_returns_commercial_fields(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]
+    client, _, fake_session = api
+    uploaded = upload_gaeb(client, workspace_tmp)
+    tender_id = uploaded["tender_id"]
+
+    response = client.post(
+        f"/api/v1/tenders/{tender_id}/match",
+        json={"limit": 3},
+        headers=auth(SALES_TOKEN),
+    )
+
+    assert response.status_code == 200, response.text
+    matches = response.json()["matches"]
+    assert matches
+    candidate = next(iter(matches.values()))[0]
+    assert candidate["catalog_article_id"] == "article-1"
+    assert candidate["supplier_id"] == "supplier-1"
+    assert candidate["supplier_name"] == "Hygiene Gross GmbH"
+    assert candidate["unit_price_net"] == "10.00"
+    assert candidate["pack_size"] == 1000
+    assert candidate["unit"] == "STUECK"
+    assert candidate["semantic_score"] is not None
     assert fake_session.statement is not None
     assert "<=>" in str(fake_session.statement)
 

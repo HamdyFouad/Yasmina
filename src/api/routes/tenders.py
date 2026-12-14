@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import logging
 import tempfile
 import zipfile
 from collections.abc import Iterator
@@ -104,9 +105,15 @@ from src.services.cpv_registry import (
     resolve_cpv_selection,
     split_cpv_values,
 )
+from src.services.embedding_service import EmbeddingError, build_embedding_provider
 from src.services.entity_exports import build_tender_dataset
 from src.services.hamburg_evergabe import canonical_hamburg_details_url
-from src.services.matching_service import HybridMatchingService, MatchingError, MatchResult
+from src.services.matching_service import (
+    HybridMatchingService,
+    MatchingError,
+    MatchResult,
+    tender_item_embedding_text,
+)
 from src.services.portal_fetcher import PortalDocumentFetcher
 from src.services.tender_documents import (
     DocumentIngestionError,
@@ -128,18 +135,60 @@ __all__ = ["router"]
 
 router = APIRouter(prefix="/tenders", tags=["tenders"])
 _EXPORT_LIMIT = 1_000_000
+logger = logging.getLogger("yasmina.api.tenders")
 
 
 def _match_payload(result: MatchResult) -> dict[str, Any]:
+    candidate = result.candidate
     return {
-        "article_number": result.candidate.article_number,
-        "description": result.candidate.description,
+        "catalog_article_id": candidate.id or None,
+        "supplier_id": candidate.supplier_id,
+        "supplier_name": candidate.supplier_name,
+        "article_number": candidate.article_number,
+        "description": candidate.description,
+        "unit": candidate.unit.value if candidate.unit is not None else None,
+        "unit_price_net": (
+            format(candidate.unit_price_net, "f") if candidate.unit_price_net is not None else None
+        ),
+        "pack_size": candidate.pack_size,
         "score": result.score,
         "lexical_score": result.lexical_score,
         "semantic_score": result.semantic_score,
         "matched_attributes": list(result.matched_attributes),
         "reasons": list(result.reasons),
     }
+
+
+async def _tender_query_embeddings(
+    items: list[Any],
+    payload: MatchPayload,
+    settings: Settings,
+) -> list[list[float] | None]:
+    """Resolve one query vector per position, degrading to lexical matching."""
+
+    if payload.query_embedding is not None:
+        if len(payload.query_embedding) != settings.embedding_dimensions:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"query_embedding must have {settings.embedding_dimensions} dimensions",
+            )
+        return [payload.query_embedding for _ in items]
+    if not items:
+        return []
+    try:
+        provider = build_embedding_provider(settings)
+        texts = [tender_item_embedding_text(item) for item in items]
+        vectors = await provider.embed(texts)
+    except EmbeddingError as exc:
+        logger.warning("tender matching embeddings unavailable, falling back to lexical: %s", exc)
+        return [None for _ in items]
+    except Exception as exc:  # pragma: no cover - provider-specific transport failure
+        logger.warning("tender matching embeddings failed, falling back to lexical: %s", exc)
+        return [None for _ in items]
+    if len(vectors) != len(items) or any(len(vector) != settings.embedding_dimensions for vector in vectors):
+        logger.warning("tender matching embeddings returned an unexpected shape; using lexical fallback")
+        return [None for _ in items]
+    return [list(vector) for vector in vectors]
 
 
 def _stored_payload(stored: StoredTender, *, include_documents: bool = False) -> dict[str, Any]:
@@ -1288,20 +1337,16 @@ async def match_tender(
 
     stored = _tender_or_404(tender_id, await repository.get(tender_id))
     _ensure_tender_access(stored.tender, principal)
-    if payload.query_embedding is not None and len(payload.query_embedding) != settings.embedding_dimensions:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"query_embedding must have {settings.embedding_dimensions} dimensions",
-        )
+    embeddings = await _tender_query_embeddings(stored.tender.items, payload, settings)
 
     matcher = HybridMatchingService()
     matches: dict[str, list[dict[str, Any]]] = {}
     try:
-        for item in stored.tender.items:
+        for item, query_embedding in zip(stored.tender.items, embeddings, strict=True):
             results = await matcher.match_database(
                 session,
                 item,
-                query_embedding=payload.query_embedding,
+                query_embedding=query_embedding,
                 limit=payload.limit,
             )
             if results:

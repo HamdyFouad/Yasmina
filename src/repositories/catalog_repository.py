@@ -8,14 +8,16 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.enums import GloveSize, MaterialType, StandardizedColor, UnitOfMeasure
 from src.models.orm import CatalogArticle, Supplier
 
 __all__ = [
+    "CatalogArticleView",
     "CatalogOverrideView",
     "CatalogRepository",
     "CatalogReindexItem",
@@ -110,6 +112,50 @@ class CatalogOverrideView:
             "unit_price_net": format(self.unit_price_net, "f") if self.unit_price_net is not None else None,
             "pack_size": self.pack_size,
             "manual_overrides": list(self.manual_overrides),
+            "updated_at": self.updated_at.isoformat(),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogArticleView:
+    """One catalogue article as shown in the admin browse view."""
+
+    id: UUID
+    supplier_id: UUID | None
+    supplier_name: str | None
+    article_number: str
+    description: str
+    material: MaterialType | None
+    color: StandardizedColor | None
+    glove_size: GloveSize
+    unit: UnitOfMeasure | None
+    unit_price_net: Decimal | None
+    pack_size: int | None
+    attributes: dict[str, Any]
+    manual_overrides: tuple[str, ...]
+    embedding_model: str | None
+    has_embedding: bool
+    last_imported_at: datetime | None
+    updated_at: datetime
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "id": str(self.id),
+            "supplier_id": str(self.supplier_id) if self.supplier_id else None,
+            "supplier_name": self.supplier_name,
+            "article_number": self.article_number,
+            "description": self.description,
+            "material": self.material.value if self.material else None,
+            "color": self.color.value if self.color else None,
+            "glove_size": self.glove_size.value,
+            "unit": self.unit.value if self.unit else None,
+            "unit_price_net": format(self.unit_price_net, "f") if self.unit_price_net is not None else None,
+            "pack_size": self.pack_size,
+            "attributes": dict(self.attributes),
+            "manual_overrides": list(self.manual_overrides),
+            "embedding_model": self.embedding_model,
+            "has_embedding": self.has_embedding,
+            "last_imported_at": self.last_imported_at.isoformat() if self.last_imported_at else None,
             "updated_at": self.updated_at.isoformat(),
         }
 
@@ -230,6 +276,28 @@ def _existing_article(row: CatalogArticle) -> ExistingArticle:
         pack_size=row.pack_size,
         attributes=dict(row.attributes or {}),
         manual_overrides=tuple(row.manual_overrides or ()),
+    )
+
+
+def _article_view(row: CatalogArticle, supplier_name: str | None) -> CatalogArticleView:
+    return CatalogArticleView(
+        id=row.id,
+        supplier_id=row.supplier_id,
+        supplier_name=supplier_name,
+        article_number=row.article_number,
+        description=row.description,
+        material=row.material,
+        color=row.color,
+        glove_size=row.glove_size,
+        unit=row.unit,
+        unit_price_net=row.unit_price_net,
+        pack_size=row.pack_size,
+        attributes=dict(row.attributes or {}),
+        manual_overrides=tuple(row.manual_overrides or ()),
+        embedding_model=row.embedding_model,
+        has_embedding=row.embedding is not None,
+        last_imported_at=row.last_imported_at,
+        updated_at=row.updated_at,
     )
 
 
@@ -507,6 +575,91 @@ class CatalogRepository:
 
     async def count(self) -> int:
         return await self.count_articles()
+
+    @staticmethod
+    def _article_filters(
+        statement: Any,
+        *,
+        supplier: str | None,
+        q: str | None,
+    ) -> Any:
+        if supplier and supplier.strip():
+            statement = statement.where(Supplier.name.ilike(f"%{supplier.strip()}%"))
+        if q and q.strip():
+            pattern = f"%{q.strip()}%"
+            statement = statement.where(
+                or_(
+                    CatalogArticle.article_number.ilike(pattern),
+                    CatalogArticle.description.ilike(pattern),
+                )
+            )
+        return statement
+
+    async def list_articles(
+        self,
+        *,
+        supplier: str | None = None,
+        q: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[CatalogArticleView], int]:
+        base = select(CatalogArticle, Supplier.name).outerjoin(
+            Supplier, CatalogArticle.supplier_id == Supplier.id
+        )
+        statement = self._article_filters(base, supplier=supplier, q=q)
+        rows = (
+            await self.session.execute(
+                statement.order_by(Supplier.name.nullslast(), CatalogArticle.article_number)
+                .offset(offset)
+                .limit(max(1, limit))
+            )
+        ).all()
+        count_base = (
+            select(func.count())
+            .select_from(CatalogArticle)
+            .outerjoin(Supplier, CatalogArticle.supplier_id == Supplier.id)
+        )
+        count_statement = self._article_filters(count_base, supplier=supplier, q=q)
+        total = int((await self.session.execute(count_statement)).scalar_one())
+        return [_article_view(article, name) for article, name in rows], total
+
+    async def create_article(self, item: CatalogSeedItem) -> CatalogArticleView:
+        supplier = await self.get_or_create_supplier(item.supplier_name)
+        existing = (
+            await self.session.execute(
+                select(CatalogArticle.id).where(
+                    CatalogArticle.supplier_id == supplier.id,
+                    CatalogArticle.article_number == item.article_number,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            raise ValueError(f"catalogue article {item.article_number!r} already exists for {supplier.name}")
+        now = datetime.now(UTC)
+        row = CatalogArticle(
+            supplier_id=supplier.id,
+            article_number=item.article_number,
+            description=item.description,
+            material=item.material,
+            color=item.color,
+            glove_size=item.glove_size,
+            unit=item.unit,
+            unit_price_net=item.unit_price_net,
+            pack_size=item.pack_size,
+            attributes=dict(item.attributes),
+            manual_overrides=[],
+            last_imported_at=now,
+            embedding=item.embedding,
+            embedding_model=item.embedding_model,
+        )
+        self.session.add(row)
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ValueError("catalogue article already exists") from exc
+        await self.session.refresh(row)
+        return _article_view(row, supplier.name)
 
     @staticmethod
     def _override_statement(

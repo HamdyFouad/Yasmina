@@ -14,6 +14,7 @@ import { toast } from 'sonner'
 
 import { EmptyState } from '@/components/empty-state'
 import { PageHeader } from '@/components/page-header'
+import { CatalogArticlesPanel } from '@/features/admin/catalog-articles-panel'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -51,6 +52,7 @@ import {
 } from '@/lib/catalog-api'
 import { formatCurrency, formatDateTime } from '@/lib/utils'
 import type {
+  CatalogArticle,
   CatalogOverride,
   CatalogOverrideMode,
   CatalogOverrideRequest,
@@ -268,11 +270,29 @@ export function CatalogAdminPage() {
     setDialogOpen(true)
   }
 
+  const openArticleOverride = (article: CatalogArticle): void => {
+    openEdit({
+      id: article.id,
+      supplier_id: article.supplier_id ?? '',
+      supplier_name: article.supplier_name ?? '',
+      article_number: article.article_number,
+      description: article.description,
+      material: article.material,
+      color: article.color,
+      glove_size: article.glove_size,
+      unit: article.unit,
+      unit_price_net: article.unit_price_net,
+      pack_size: article.pack_size,
+      manual_overrides: article.manual_overrides,
+      updated_at: article.updated_at,
+    })
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Catalogue admin"
-        description="Review, pin and clear manual merge overrides for supplier catalogue articles."
+        description="Browse, create and import supplier catalogue articles, and pin manual merge overrides."
         actions={
           <div className="flex items-center gap-2">
             <Button
@@ -283,7 +303,7 @@ export function CatalogAdminPage() {
               onClick={() => void overrides.refetch()}
             >
               {overrides.isFetching ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-              Refresh
+              Refresh pins
             </Button>
             <Button type="button" size="sm" onClick={openCreate}>
               <Pin />
@@ -292,6 +312,17 @@ export function CatalogAdminPage() {
           </div>
         }
       />
+
+      <CatalogArticlesPanel onManageOverride={openArticleOverride} />
+
+      <div className="space-y-4">
+        <div>
+          <h2 className="text-base font-semibold">Pinned overrides</h2>
+          <p className="text-sm text-muted-foreground">
+            Articles with fields pinned against future catalogue imports.
+          </p>
+        </div>
+      </div>
 
       <Card>
         <CardContent className="flex flex-wrap items-end gap-3 p-4">

@@ -48,6 +48,7 @@ import { cpvApiParams, useCpvFilterState } from '@/features/tenders/use-cpv-filt
 import { CreateManualTenderDialog } from '@/features/tenders/create-manual-tender-dialog'
 import { DispatchRfqDialog } from '@/features/tenders/dispatch-rfq-dialog'
 import { ManualSupplierQuoteDialog } from '@/features/tenders/manual-supplier-quote-dialog'
+import type { ManualSupplierQuotePrefill } from '@/features/tenders/manual-supplier-quote-dialog'
 import { OfferCreationDialog } from '@/features/tenders/offer-creation-dialog'
 import { TenderDetailSheet } from '@/features/tenders/tender-detail-sheet'
 import { UploadTenderDialog } from '@/features/tenders/upload-tender-dialog'
@@ -121,6 +122,7 @@ export function TendersPage() {
   const [manualOpen, setManualOpen] = React.useState(false)
   const [offerTender, setOfferTender] = React.useState<Tender | null>(null)
   const [quoteTender, setQuoteTender] = React.useState<Tender | null>(null)
+  const [quotePrefill, setQuotePrefill] = React.useState<ManualSupplierQuotePrefill | null>(null)
   const [rfqTender, setRfqTender] = React.useState<Tender | null>(null)
   const canIntake = hasRole('sales', 'admin')
 
@@ -629,6 +631,12 @@ export function TendersPage() {
         }}
         onAddQuote={(tender) => {
           setSelectedId(null)
+          setQuotePrefill(null)
+          setQuoteTender(tender)
+        }}
+        onUseMatch={(tender, prefill) => {
+          setSelectedId(null)
+          setQuotePrefill(prefill)
           setQuoteTender(tender)
         }}
         onDispatchRfq={(tender) => {
@@ -644,9 +652,11 @@ export function TendersPage() {
       {quoteTender !== null ? (
         <ManualSupplierQuoteDialog
           tender={quoteTender}
+          prefill={quotePrefill}
           onClose={() => {
             const tenderId = quoteTender.id
             setQuoteTender(null)
+            setQuotePrefill(null)
             setSelectedId(tenderId)
           }}
         />

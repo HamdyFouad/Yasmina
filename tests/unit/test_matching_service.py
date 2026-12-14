@@ -12,8 +12,10 @@ from src.services.matching_service import (
     CatalogCandidate,
     HybridMatchingService,
     MatchingError,
+    candidate_from_orm,
     cosine_similarity,
     lexical_similarity,
+    tender_item_embedding_text,
 )
 
 
@@ -142,3 +144,44 @@ def test_limit_and_threshold() -> None:
     assert results == []
     with pytest.raises(MatchingError, match="limit"):
         service.rank(item, [], limit=0)
+
+
+def test_tender_item_embedding_text_includes_long_text_and_attributes() -> None:
+    item = make_item(
+        long_text="1000 Stück im Karton",
+        pack_size=100,
+        attributes={"brand": "CleanPro"},
+    )
+
+    text = tender_item_embedding_text(item)
+
+    assert "Nitrilhandschuhe blau Größe M" in text
+    assert "1000 Stück im Karton" in text
+    assert "NITRILE" in text
+    assert "BLUE" in text
+    assert "KARTON" in text
+    assert "pack 100" in text
+    assert "brand CleanPro" in text
+
+
+def test_candidate_from_orm_reads_supplier_metadata() -> None:
+    class Article:
+        id = "a-1"
+        supplier_id = "s-1"
+        supplier = type("Supplier", (), {"name": "Hygiene Gross GmbH"})()
+        article_number = "ART-1"
+        description = "Nitrilhandschuhe"
+        material = MaterialType.NITRILE
+        color = StandardizedColor.BLUE
+        glove_size = GloveSize.M
+        unit = UnitOfMeasure.KARTON
+        pack_size = 100
+        unit_price_net = Decimal("10.5000")
+        embedding = None
+
+    result = candidate_from_orm(Article())
+
+    assert result.supplier_id == "s-1"
+    assert result.supplier_name == "Hygiene Gross GmbH"
+    assert result.unit_price_net == Decimal("10.5000")
+    assert result.pack_size == 100
