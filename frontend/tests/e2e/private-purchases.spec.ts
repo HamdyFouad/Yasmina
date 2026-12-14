@@ -294,6 +294,99 @@ test('private purchases: CPV discovery, filters, promotion and draft-only outrea
   expect(download.suggestedFilename()).toBe('private-purchases-2026-03-01.xlsx')
 })
 
+test('private sector: status updates and pagination work beyond the first page', async ({
+  page,
+}) => {
+  const statusBodies: Record<string, unknown>[] = []
+  const listUrls: URL[] = []
+
+  await page.route('**/api/v1/private-purchases**', async (route: Route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    const path = url.pathname
+    const method = request.method()
+
+    if (path.endsWith('/sources') && method === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ sources: [], count: 0, enabled: 0 }),
+      })
+      return
+    }
+    if (path === '/api/v1/private-purchases' && method === 'GET') {
+      listUrls.push(url)
+      const offset = Number(url.searchParams.get('offset') ?? '0')
+      const pageNumber = Math.floor(offset / 100) + 1
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          opportunities: [
+            privateOpportunity({
+              id: `33333333-3333-4333-8333-${String(pageNumber).padStart(12, '0')}`,
+              company_name: `Paged Lead ${pageNumber}`,
+            }),
+          ],
+          count: 150,
+          limit: 100,
+          offset,
+          stats: {
+            total: 150,
+            private_rfp: 1,
+            corporate_buyer_portal: 0,
+            private_supplier: 0,
+            buyer_portals: 0,
+            pursue: 0,
+            review: 0,
+            skip: 0,
+            unqualified: 1,
+            average_score: null,
+            top_bundeslaender: [],
+          },
+          filters: {},
+        }),
+      })
+      return
+    }
+    if (method === 'PATCH' && path.startsWith('/api/v1/private-purchases/')) {
+      const body = (request.postDataJSON() ?? {}) as Record<string, unknown>
+      statusBodies.push(body)
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(
+          privateOpportunity({
+            company_name: 'Paged Lead 1',
+            status: body.status ?? 'new',
+          }),
+        ),
+      })
+      return
+    }
+    await route.fulfill({ status: 404, json: { detail: 'unmocked private-sector request' } })
+  })
+
+  await login(page, fixtures.admin)
+  await page.goto('/private-sector')
+  await expect(page.getByRole('heading', { name: 'Private Sector', level: 1 })).toBeVisible()
+  await expect(page.getByText('Paged Lead 1', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('Page 1 of 2', { exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Next page for private leads' }).click()
+  await expect(page.getByText('Paged Lead 2', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('Page 2 of 2', { exact: true })).toBeVisible()
+  expect(listUrls.some((url) => url.searchParams.get('offset') === '100')).toBeTruthy()
+
+  await page.getByRole('button', { name: 'View details for Paged Lead 2' }).click()
+  const sheet = page.getByRole('dialog')
+  await expect(sheet.getByText('Paged Lead 2', { exact: true }).first()).toBeVisible()
+  await sheet.getByRole('combobox', { name: 'Private lead status' }).click()
+  await page.getByRole('option', { name: 'Contacted' }).click()
+  await expect(page.getByText(/Lead marked Contacted/)).toBeVisible()
+  expect(statusBodies).toContainEqual({ status: 'contacted' })
+})
+
 test('private purchases: Import CSV upserts leads and reports the summary', async ({ page }) => {
   await login(page, fixtures.admin)
 

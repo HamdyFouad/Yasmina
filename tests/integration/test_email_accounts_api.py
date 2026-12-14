@@ -286,6 +286,20 @@ def test_list_accounts_never_exposes_tokens() -> None:
     assert "refresh_token" not in payload["accounts"][0]
 
 
+def test_list_accounts_is_available_to_sales_without_exposing_tokens() -> None:
+    client, _, _, settings, _ = make_client()
+    with client:
+        response = client.get(
+            "/api/v1/email-accounts",
+            headers=auth(settings, Role.SALES),
+        )
+    assert response.status_code == 200
+    account = response.json()["accounts"][0]
+    assert account["email_address"] == "sales@oneeuro.net"
+    assert "encrypted_access_token" not in account
+    assert "access_token" not in account
+
+
 def test_authorize_builds_zoho_eu_consent_url_and_requires_admin() -> None:
     client, _, _, settings, store = make_client()
     with client:

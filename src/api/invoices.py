@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from src.api.schemas import InvoiceRequestPayload
@@ -107,11 +107,15 @@ def build_invoice(
     offer: CustomerOffer,
     settings: Settings,
     request: InvoiceRequestPayload,
+    *,
+    issue_date: date | None = None,
 ) -> Invoice:
-    if offer.approved_at is None:
-        issue_date = datetime.now(UTC).date()
+    if issue_date is not None:
+        resolved_issue_date = issue_date
+    elif offer.approved_at is None:
+        resolved_issue_date = datetime.now(UTC).date()
     else:
-        issue_date = offer.approved_at.astimezone(UTC).date()
+        resolved_issue_date = offer.approved_at.astimezone(UTC).date()
 
     lines = [
         InvoiceLine(
@@ -140,7 +144,7 @@ def build_invoice(
     )
     return Invoice(
         invoice_number=offer.offer_number,
-        issue_date=issue_date,
+        issue_date=resolved_issue_date,
         due_date=request.due_date,
         delivery_date=request.delivery_date,
         currency=offer.currency,
@@ -267,7 +271,12 @@ async def create_invoice_from_offer(
         raise InvoiceWiringError(
             f"offer {offer.offer_number} already has active invoice {existing.invoice.invoice_number}"
         )
-    invoice = build_invoice(offer, settings, request)
+    invoice = build_invoice(
+        offer,
+        settings,
+        request,
+        issue_date=datetime.now(UTC).date(),
+    )
     try:
         stored = await invoice_repository.create(
             invoice,

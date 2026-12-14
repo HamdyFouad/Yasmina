@@ -26,7 +26,7 @@ function AlertIcon({ severity }: { severity: NotificationAlert['severity'] }) {
 
 export function NotificationCenter() {
   const { hasRole } = useAuth()
-  const visible = hasRole('admin', 'approver', 'viewer')
+  const visible = hasRole('admin', 'approver', 'viewer', 'sales')
   const [open, setOpen] = React.useState(false)
   const notifications = useQuery({
     queryKey: ['ops', 'notifications'],

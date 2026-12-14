@@ -56,7 +56,7 @@ def _callback_redirect(settings: Settings, query: str) -> RedirectResponse:
 
 @router.get("")
 async def list_email_accounts(
-    principal: Principal = Depends(require_roles(Role.ADMIN)),
+    principal: Principal = Depends(require_roles(Role.ADMIN, Role.SALES, Role.APPROVER, Role.VIEWER)),
     settings: Settings = Depends(get_app_settings),
     accounts: EmailAccountRepository = Depends(get_email_account_repository),
 ) -> dict[str, Any]:
@@ -194,7 +194,7 @@ async def mark_email_message_read(
 
 @router.get("/sync-status")
 async def email_sync_status(
-    principal: Principal = Depends(require_roles(Role.ADMIN, Role.SALES)),
+    principal: Principal = Depends(require_roles(Role.ADMIN, Role.SALES, Role.APPROVER, Role.VIEWER)),
     accounts: EmailAccountRepository = Depends(get_email_account_repository),
 ) -> dict[str, Any]:
     del principal

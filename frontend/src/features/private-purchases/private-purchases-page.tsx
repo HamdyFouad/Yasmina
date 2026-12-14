@@ -22,6 +22,7 @@ import { toast } from 'sonner'
 
 import { ExportMenu } from '@/components/export-menu'
 import { PageHeader } from '@/components/page-header'
+import { TablePagination } from '@/components/table-pagination'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -60,6 +61,7 @@ import {
   fitVerdictTone,
   statusTone,
 } from '@/features/private-purchases/labels'
+import { useAuth } from '@/features/auth/auth-context'
 import { PrivatePurchasesImportDialog } from '@/features/private-purchases/private-purchases-import-dialog'
 import { PrivateSourceDialog } from '@/features/private-purchases/private-source-dialog'
 import { CreateManualTenderDialog } from '@/features/tenders/create-manual-tender-dialog'
@@ -79,6 +81,7 @@ import {
   qualifyPrivateOpportunity,
   qualifyPrivatePurchases,
   savePrivateDraft,
+  updatePrivateStatus,
 } from '@/lib/private-purchases-api'
 import { fetchCpvCategories } from '@/lib/tenders-api'
 import { formatDate, titleCase } from '@/lib/utils'
@@ -88,6 +91,7 @@ import type {
   PrivateFitFinding,
   PrivateFitVerdict,
   PrivateOpportunity,
+  PrivateOpportunityStatus,
   PrivateOutreachDraft,
   PrivateTypeFilter,
 } from '@/types/private-purchases'
@@ -220,8 +224,11 @@ function OpportunityDetailSheet({
   onPromoteCustomer,
   onPromoteSupplier,
   onQualify,
+  onStatusChange,
   pending,
   qualifying,
+  statusPending,
+  canWrite,
 }: {
   opportunity: PrivateOpportunity
   onClose: () => void
@@ -230,8 +237,11 @@ function OpportunityDetailSheet({
   onPromoteCustomer: () => void
   onPromoteSupplier: () => void
   onQualify: () => void
+  onStatusChange: (status: PrivateOpportunityStatus) => void
   pending: boolean
   qualifying: boolean
+  statusPending: boolean
+  canWrite: boolean
 }) {
   return (
     <Sheet open onOpenChange={(open) => (!open ? onClose() : undefined)}>
@@ -249,9 +259,28 @@ function OpportunityDetailSheet({
             <DetailField
               label="Status"
               value={
-                <Badge variant={statusTone(opportunity.status)}>
-                  {STATUS_LABELS[opportunity.status] ?? opportunity.status}
-                </Badge>
+                canWrite ? (
+                  <Select
+                    value={opportunity.status}
+                    onValueChange={(value) => onStatusChange(value as PrivateOpportunityStatus)}
+                    disabled={statusPending}
+                  >
+                    <SelectTrigger id="private-detail-status" aria-label="Private lead status">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {Object.entries(STATUS_LABELS).map(([value, label]) => (
+                        <SelectItem key={value} value={value}>
+                          {label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <Badge variant={statusTone(opportunity.status)}>
+                    {STATUS_LABELS[opportunity.status] ?? opportunity.status}
+                  </Badge>
+                )
               }
             />
             <DetailField
@@ -365,32 +394,6 @@ function OpportunityDetailSheet({
           <Button type="button" variant="outline" onClick={onClose}>
             Close
           </Button>
-          <Button type="button" variant="outline" onClick={onQualify} disabled={qualifying}>
-            {qualifying ? (
-              <Loader2 className="animate-spin" aria-hidden="true" />
-            ) : (
-              <Target aria-hidden="true" />
-            )}
-            Re-evaluate fit
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={onPromoteSupplier}
-            disabled={pending || opportunity.linked_supplier_id !== null}
-          >
-            <Truck aria-hidden="true" />
-            {opportunity.linked_supplier_id ? 'Added to Suppliers' : 'Add to Suppliers'}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={onPromoteCustomer}
-            disabled={pending || opportunity.linked_customer_id !== null}
-          >
-            <Users aria-hidden="true" />
-            {opportunity.linked_customer_id ? 'Added to Customers' : 'Add to Customers'}
-          </Button>
           {opportunity.linked_tender_id ? (
             <Button asChild variant="outline">
               <Link to={`/tenders?tender=${opportunity.linked_tender_id}`}>
@@ -398,21 +401,52 @@ function OpportunityDetailSheet({
                 Open Tender
               </Link>
             </Button>
-          ) : (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={onConvertToTender}
-              disabled={pending}
-            >
-              <FilePlus2 aria-hidden="true" />
-              Convert to Tender / RFQ
-            </Button>
-          )}
-          <Button type="button" onClick={onDraft}>
-            <Mail aria-hidden="true" />
-            Draft B2B Email
-          </Button>
+          ) : null}
+          {canWrite ? (
+            <>
+              <Button type="button" variant="outline" onClick={onQualify} disabled={qualifying}>
+                {qualifying ? (
+                  <Loader2 className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <Target aria-hidden="true" />
+                )}
+                Re-evaluate fit
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={onPromoteSupplier}
+                disabled={pending || opportunity.linked_supplier_id !== null}
+              >
+                <Truck aria-hidden="true" />
+                {opportunity.linked_supplier_id ? 'Added to Suppliers' : 'Add to Suppliers'}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={onPromoteCustomer}
+                disabled={pending || opportunity.linked_customer_id !== null}
+              >
+                <Users aria-hidden="true" />
+                {opportunity.linked_customer_id ? 'Added to Customers' : 'Add to Customers'}
+              </Button>
+              {opportunity.linked_tender_id ? null : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={onConvertToTender}
+                  disabled={pending}
+                >
+                  <FilePlus2 aria-hidden="true" />
+                  Convert to Tender / RFQ
+                </Button>
+              )}
+              <Button type="button" onClick={onDraft}>
+                <Mail aria-hidden="true" />
+                Draft B2B Email
+              </Button>
+            </>
+          ) : null}
         </SheetFooter>
       </SheetContent>
     </Sheet>
@@ -569,6 +603,8 @@ function DraftSheet({
 }
 
 export function PrivatePurchasesPage() {
+  const { hasRole } = useAuth()
+  const canWrite = hasRole('admin', 'sales')
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -579,6 +615,7 @@ export function PrivatePurchasesPage() {
   const verdictParam = searchParams.get('verdict') ?? 'all'
   const sortParam = searchParams.get('sort') ?? 'fit'
   const [searchInput, setSearchInput] = React.useState(search)
+  const [page, setPage] = React.useState(0)
   const [selected, setSelected] = React.useState<PrivateOpportunity | null>(null)
   const [convertOpportunity, setConvertOpportunity] = React.useState<PrivateOpportunity | null>(null)
   const [draftOpportunity, setDraftOpportunity] = React.useState<PrivateOpportunity | null>(null)
@@ -591,7 +628,7 @@ export function PrivatePurchasesPage() {
     queryFn: fetchCpvCategories,
     staleTime: 300_000,
   })
-  const cpv = useCpvFilterState(categoriesQuery.data?.categories ?? [])
+  const cpv = useCpvFilterState(categoriesQuery.data?.categories ?? [], () => setPage(0))
   const sourcesQuery = useQuery({
     queryKey: ['private-purchases', 'sources'],
     queryFn: fetchPrivateSources,
@@ -604,13 +641,23 @@ export function PrivatePurchasesPage() {
     } else {
       next.set(key, value)
     }
+    setPage(0)
     setSearchParams(next, { replace: true })
   }
 
   const list = useQuery({
     queryKey: [
       'private-purchases',
-      { recordType, bundesland, status, search, verdict: verdictParam, sort: sortParam, cpv: cpv.filterKey },
+      {
+        recordType,
+        bundesland,
+        status,
+        search,
+        verdict: verdictParam,
+        sort: sortParam,
+        page,
+        cpv: cpv.filterKey,
+      },
     ],
     queryFn: () =>
       fetchPrivatePurchases({
@@ -630,6 +677,7 @@ export function PrivatePurchasesPage() {
         sortDir: sortParam === 'deadline' ? 'asc' : 'desc',
         cpv: cpv.filter,
         limit: PAGE_LIMIT,
+        offset: page * PAGE_LIMIT,
       }),
   })
 
@@ -756,6 +804,21 @@ export function PrivatePurchasesPage() {
     },
   })
 
+  const statusUpdate = useMutation({
+    mutationFn: ({ id, nextStatus }: { id: string; nextStatus: PrivateOpportunityStatus }) =>
+      updatePrivateStatus(id, nextStatus),
+    onSuccess: async (updated) => {
+      setSelected(updated)
+      toast.success(`Lead marked ${STATUS_LABELS[updated.status] ?? updated.status}`, {
+        description: updated.company_name,
+      })
+      await queryClient.invalidateQueries({ queryKey: ['private-purchases'] })
+    },
+    onError: (error) => {
+      toast.error('Could not update the lead status', { description: apiErrorMessage(error) })
+    },
+  })
+
   const draftGeneration = useMutation({
     mutationFn: ({ id, language }: { id: string; language: 'de' | 'de_en' }) =>
       generatePrivateDraft(id, language),
@@ -801,53 +864,57 @@ export function PrivatePurchasesPage() {
         description="Private-sector RFPs, corporate buyer portals and B2B suppliers from custom source URLs and CPV-driven discovery — separate from public tenders."
         actions={
           <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => setSourceOpen(true)}
-            >
-              <Link2 aria-hidden="true" />
-              Add Source URL
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => setImportOpen(true)}
-            >
-              <Upload aria-hidden="true" />
-              Import CSV
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => discover.mutate()}
-              disabled={discover.isPending || cpv.mode === 'none'}
-              aria-busy={discover.isPending}
-            >
-              {discover.isPending ? (
-                <Loader2 className="animate-spin" aria-hidden="true" />
-              ) : (
-                <Play aria-hidden="true" />
-              )}
-              Run Private Discovery & Fetch
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => batchQualification.mutate()}
-              disabled={batchQualification.isPending || (list.data?.stats?.total ?? 0) === 0}
-              aria-busy={batchQualification.isPending}
-            >
-              {batchQualification.isPending ? (
-                <Loader2 className="animate-spin" aria-hidden="true" />
-              ) : (
-                <Sparkles aria-hidden="true" />
-              )}
-              Qualify Leads
-            </Button>
+            {canWrite ? (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setSourceOpen(true)}
+                >
+                  <Link2 aria-hidden="true" />
+                  Add Source URL
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setImportOpen(true)}
+                >
+                  <Upload aria-hidden="true" />
+                  Import CSV
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => discover.mutate()}
+                  disabled={discover.isPending || cpv.mode === 'none'}
+                  aria-busy={discover.isPending}
+                >
+                  {discover.isPending ? (
+                    <Loader2 className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Play aria-hidden="true" />
+                  )}
+                  Run Private Discovery & Fetch
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => batchQualification.mutate()}
+                  disabled={batchQualification.isPending || (list.data?.stats?.total ?? 0) === 0}
+                  aria-busy={batchQualification.isPending}
+                >
+                  {batchQualification.isPending ? (
+                    <Loader2 className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Sparkles aria-hidden="true" />
+                  )}
+                  Qualify Leads
+                </Button>
+              </>
+            ) : null}
             <ExportMenu onExport={handleExport} />
           </div>
         }
@@ -1036,6 +1103,7 @@ export function PrivatePurchasesPage() {
             size="sm"
             onClick={() => {
               setSearchInput('')
+              setPage(0)
               setSearchParams(new URLSearchParams(), { replace: true })
             }}
           >
@@ -1131,35 +1199,39 @@ export function PrivatePurchasesPage() {
                       >
                         View
                       </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={opportunity.linked_customer_id !== null || promotionPending}
-                        onClick={() => customerPromotion.mutate(opportunity.id)}
-                      >
-                        <Users aria-hidden="true" />
-                        {opportunity.linked_customer_id ? 'Customer' : 'Add to Customers'}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={opportunity.linked_supplier_id !== null || promotionPending}
-                        onClick={() => supplierPromotion.mutate(opportunity.id)}
-                      >
-                        <Truck aria-hidden="true" />
-                        {opportunity.linked_supplier_id ? 'Supplier' : 'Add to Suppliers'}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => openDraft(opportunity)}
-                      >
-                        <Mail aria-hidden="true" />
-                        Draft B2B Email
-                      </Button>
+                      {canWrite ? (
+                        <>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={opportunity.linked_customer_id !== null || promotionPending}
+                            onClick={() => customerPromotion.mutate(opportunity.id)}
+                          >
+                            <Users aria-hidden="true" />
+                            {opportunity.linked_customer_id ? 'Customer' : 'Add to Customers'}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={opportunity.linked_supplier_id !== null || promotionPending}
+                            onClick={() => supplierPromotion.mutate(opportunity.id)}
+                          >
+                            <Truck aria-hidden="true" />
+                            {opportunity.linked_supplier_id ? 'Supplier' : 'Add to Suppliers'}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => openDraft(opportunity)}
+                          >
+                            <Mail aria-hidden="true" />
+                            Draft B2B Email
+                          </Button>
+                        </>
+                      ) : null}
                     </div>
                   </TableCell>
                 </TableRow>
@@ -1184,6 +1256,16 @@ export function PrivatePurchasesPage() {
         </CardContent>
       </Card>
 
+      <TablePagination
+        label="private leads"
+        total={list.data?.count ?? 0}
+        page={page}
+        pageSize={PAGE_LIMIT}
+        shown={list.data?.opportunities.length ?? 0}
+        isFetching={list.isFetching}
+        onPageChange={setPage}
+      />
+
       {selected !== null ? (
         <OpportunityDetailSheet
           opportunity={selected}
@@ -1193,8 +1275,13 @@ export function PrivatePurchasesPage() {
           onPromoteCustomer={() => customerPromotion.mutate(selected.id)}
           onPromoteSupplier={() => supplierPromotion.mutate(selected.id)}
           onQualify={() => singleQualification.mutate(selected.id)}
+          onStatusChange={(nextStatus) =>
+            statusUpdate.mutate({ id: selected.id, nextStatus })
+          }
           pending={promotionPending}
           qualifying={singleQualification.isPending}
+          statusPending={statusUpdate.isPending}
+          canWrite={canWrite}
         />
       ) : null}
 

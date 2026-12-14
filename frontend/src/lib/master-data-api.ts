@@ -17,6 +17,8 @@ export interface SupplierContactPayload {
   is_primary: boolean
 }
 
+export type SupplierRelationshipType = 'subcontracting_partner' | 'supplier' | 'competitor'
+
 export interface SupplierPayload {
   name: string
   legal_name?: string | null
@@ -31,6 +33,7 @@ export interface SupplierPayload {
   payment_terms?: string | null
   delivery_days?: number | null
   notes?: string | null
+  relationship_type?: SupplierRelationshipType | null
   is_active: boolean
   contacts: SupplierContactPayload[]
 }

@@ -37,6 +37,7 @@ import { EmailMessageReader } from '@/features/email-accounts/email-message-read
 import { EmailQuoteCard } from '@/features/email-accounts/email-quote-card'
 import { NativeEmailDialog } from '@/features/email-accounts/native-email-dialog'
 import { useAutoEmailSync } from '@/features/email-accounts/use-auto-email-sync'
+import { useAuth } from '@/features/auth/auth-context'
 import { apiErrorMessage } from '@/lib/api-error'
 import {
   authorizeZohoMail,
@@ -382,12 +383,16 @@ function AccountCard({
   onSendTest,
   onDisconnect,
   syncing,
+  canManage,
+  canSend,
 }: {
   account: ConnectedEmailAccount
   onSync: () => void
   onSendTest: () => void
   onDisconnect: () => void
   syncing: boolean
+  canManage: boolean
+  canSend: boolean
 }) {
   return (
     <Card>
@@ -419,18 +424,28 @@ function AccountCard({
         ) : null}
 
         <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={onSync} disabled={syncing}>
-            {syncing ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
-            Sync now
-          </Button>
-          <Button type="button" variant="outline" size="sm" onClick={onSendTest}>
-            <Send aria-hidden="true" />
-            Send test email
-          </Button>
-          <Button type="button" variant="ghost" size="sm" className="text-destructive" onClick={onDisconnect}>
-            <Unplug aria-hidden="true" />
-            Disconnect
-          </Button>
+          {canSend ? (
+            <>
+              <Button type="button" variant="outline" size="sm" onClick={onSync} disabled={syncing}>
+                {syncing ? (
+                  <Loader2 className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <RefreshCw aria-hidden="true" />
+                )}
+                Sync now
+              </Button>
+              <Button type="button" variant="outline" size="sm" onClick={onSendTest}>
+                <Send aria-hidden="true" />
+                Send test email
+              </Button>
+            </>
+          ) : null}
+          {canManage ? (
+            <Button type="button" variant="ghost" size="sm" className="text-destructive" onClick={onDisconnect}>
+              <Unplug aria-hidden="true" />
+              Disconnect
+            </Button>
+          ) : null}
         </div>
         <p className="text-[11px] text-muted-foreground">
           Permissions: {account.scopes.join(', ')}
@@ -444,6 +459,7 @@ function MessageList({
   messages,
   count,
   filter,
+  canReply,
   onFilter,
   onReply,
   onRead,
@@ -454,6 +470,7 @@ function MessageList({
   messages: EmailMessage[]
   count: number
   filter: MessageFilter
+  canReply: boolean
   onFilter: (filter: MessageFilter) => void
   onReply: (message: EmailMessage) => void
   onRead: (message: EmailMessage) => void
@@ -586,10 +603,12 @@ function MessageList({
                           Mark read
                         </Button>
                       ) : null}
-                      <Button type="button" variant="ghost" size="sm" onClick={() => onReply(message)}>
-                        <Reply aria-hidden="true" />
-                        Reply
-                      </Button>
+                      {canReply ? (
+                        <Button type="button" variant="ghost" size="sm" onClick={() => onReply(message)}>
+                          <Reply aria-hidden="true" />
+                          Reply
+                        </Button>
+                      ) : null}
                     </div>
                   </div>
                 </li>
@@ -603,9 +622,12 @@ function MessageList({
 }
 
 export function EmailAccountsPage() {
+  const { hasRole } = useAuth()
+  const canManage = hasRole('admin')
+  const canSend = hasRole('admin', 'sales')
   const [searchParams] = useSearchParams()
   const queryClient = useQueryClient()
-  useAutoEmailSync(true)
+  useAutoEmailSync(canSend)
   const deepLinkMessageId = searchParams.get('message')
   const initialFilter = searchParams.get('filter')
   const [selectedAccountId, setSelectedAccountId] = React.useState<string | null>(
@@ -732,7 +754,7 @@ export function EmailAccountsPage() {
         title="Connected Email Accounts"
         description="Connect Zoho Mail with OAuth, sync supplier replies and keep tender threads in one place. No mailbox password is stored in Yasmina."
         actions={
-          data?.oauth_configured === true ? (
+          canManage && data?.oauth_configured === true ? (
             <Button
               type="button"
               onClick={() => authorize.mutate()}
@@ -793,6 +815,8 @@ export function EmailAccountsPage() {
               <AccountCard
                 account={account}
                 syncing={sync.isPending}
+                canManage={canManage}
+                canSend={canSend}
                 onSync={() => {
                   setSelectedAccountId(account.id)
                   sync.mutate(account.id)
@@ -824,6 +848,7 @@ export function EmailAccountsPage() {
             messages={messageQuery.data?.messages ?? []}
             count={messageQuery.data?.count ?? 0}
             filter={filter}
+            canReply={canSend}
             onFilter={setFilter}
             highlightId={deepLinkMessageId}
             onMarkRead={(message) => markRead.mutate(message)}

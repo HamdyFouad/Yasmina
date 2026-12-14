@@ -334,7 +334,10 @@ def test_finalized_thickness_margin_and_source_format_shape() -> None:
     assert lines.c.margin_rate.type.precision == 6
     assert lines.c.margin_rate.type.scale == 4
     assert "ck_tenders_source_format_valid" in {constraint.name for constraint in tenders.constraints}
-    assert "ck_customer_offers_four_eyes" in {constraint.name for constraint in offers.constraints}
+    four_eyes = next(
+        constraint for constraint in offers.constraints if constraint.name == "ck_customer_offers_four_eyes"
+    )
+    assert "self_approved IS TRUE" in str(four_eyes.sqltext)
 
 
 def test_billing_event_and_credit_note_shape() -> None:

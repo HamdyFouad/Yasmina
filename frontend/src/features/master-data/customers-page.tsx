@@ -22,6 +22,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { CustomerDialog } from '@/features/master-data/customer-dialog'
 import { DeactivateDialog } from '@/features/master-data/deactivate-dialog'
+import { useAuth } from '@/features/auth/auth-context'
 import { apiErrorMessage } from '@/lib/api-error'
 import { downloadExport } from '@/lib/export-download'
 import type { ExportFormat } from '@/lib/export-download'
@@ -31,6 +32,8 @@ import type { Customer } from '@/types/domain'
 const PAGE_SIZE = 20
 
 export function CustomersPage() {
+  const { hasRole } = useAuth()
+  const canWrite = hasRole('admin')
   const queryClient = useQueryClient()
   const [search, setSearch] = React.useState('')
   const deferredSearch = React.useDeferredValue(search)
@@ -83,10 +86,12 @@ export function CustomersPage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <ExportMenu onExport={handleExport} />
-            <Button type="button" size="sm" onClick={() => setEditing(null)}>
-              <Plus />
-              Create customer
-            </Button>
+            {canWrite ? (
+              <Button type="button" size="sm" onClick={() => setEditing(null)}>
+                <Plus />
+                Create customer
+              </Button>
+            ) : null}
           </div>
         }
       />
@@ -169,7 +174,14 @@ export function CustomersPage() {
               </caption>
               <thead className="sticky top-0 z-10 bg-card shadow-sm">
                 <tr className="border-b border-border">
-                  {['Customer', 'Billing address', 'VAT / Leitweg', 'Terms', 'Status', 'Actions'].map(
+                  {[
+                    'Customer',
+                    'Billing address',
+                    'VAT / Leitweg',
+                    'Terms',
+                    'Status',
+                    ...(canWrite ? ['Actions'] : []),
+                  ].map(
                     (label) => (
                       <th
                         key={label}
@@ -216,31 +228,33 @@ export function CustomersPage() {
                     <td data-label="Status" className="px-3 py-3 align-top">
                       <StatusBadge status={customer.is_active ? 'ACTIVE' : 'INACTIVE'} />
                     </td>
-                    <td data-label="Actions" className="whitespace-nowrap px-3 py-3 text-right align-top">
-                      <div className="flex flex-wrap justify-end gap-1">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          aria-label={`Edit customer ${customer.name}`}
-                          onClick={() => setEditing(customer)}
-                        >
-                          <Pencil />
-                          Edit
-                        </Button>
-                        {customer.is_active ? (
+                    {canWrite ? (
+                      <td data-label="Actions" className="whitespace-nowrap px-3 py-3 text-right align-top">
+                        <div className="flex flex-wrap justify-end gap-1">
                           <Button
                             type="button"
-                            variant="ghost"
+                            variant="outline"
                             size="sm"
-                            aria-label={`Deactivate customer ${customer.name}`}
-                            onClick={() => setDeactivating(customer)}
+                            aria-label={`Edit customer ${customer.name}`}
+                            onClick={() => setEditing(customer)}
                           >
-                            Deactivate
+                            <Pencil />
+                            Edit
                           </Button>
-                        ) : null}
-                      </div>
-                    </td>
+                          {customer.is_active ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`Deactivate customer ${customer.name}`}
+                              onClick={() => setDeactivating(customer)}
+                            >
+                              Deactivate
+                            </Button>
+                          ) : null}
+                        </div>
+                      </td>
+                    ) : null}
                   </tr>
                 ))}
               </tbody>
@@ -259,10 +273,10 @@ export function CustomersPage() {
         onPageChange={setPage}
       />
 
-      {editing !== undefined ? (
+      {canWrite && editing !== undefined ? (
         <CustomerDialog customer={editing} onClose={() => setEditing(undefined)} />
       ) : null}
-      {deactivating !== null ? (
+      {canWrite && deactivating !== null ? (
         <DeactivateDialog
           title={`Deactivate ${deactivating.name}?`}
           description="The customer remains in historical invoices but is hidden from active billing selection."

@@ -648,7 +648,7 @@ async def recent_activity(
 @api_router.get("/notifications")
 async def notifications(
     repository: NotificationRepository = Depends(get_notification_repository),
-    _: Principal = Depends(require_roles(Role.ADMIN, Role.APPROVER, Role.VIEWER)),
+    _: Principal = Depends(require_roles(Role.ADMIN, Role.APPROVER, Role.VIEWER, Role.SALES)),
 ) -> dict[str, object]:
     """Live critical alerts for the in-app notification center."""
 

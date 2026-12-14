@@ -327,6 +327,20 @@ def test_create_invoice_from_an_approved_offer(api: Any) -> None:
     assert api.audit.events[-1]["event_type"].value == "INVOICE_ISSUED"
 
 
+def test_delayed_invoice_uses_the_issuance_date_not_the_approval_date(api: Any) -> None:
+    response = api.client.post(
+        "/api/v1/invoices",
+        json=invoice_body(offer_id=api.offer.id, due_date="2099-04-15"),
+        headers=SALES_A,
+    )
+
+    assert response.status_code == 201, response.text
+    assert len(api.invoices.created) == 1
+    issued = api.invoices.created[0].invoice.issue_date
+    assert issued == datetime.now(UTC).date()
+    assert issued != NOW.date()
+
+
 def test_create_invoice_rejects_drafts_and_duplicate_active_invoices(api: Any) -> None:
     draft = make_offer(status=CustomerOfferStatus.DRAFT)
     api.offers.offers.append(draft)

@@ -103,3 +103,41 @@ test('tender triage: missing links, readiness badges and bulk qualification', as
   await readinessFilter.getByRole('button', { name: 'All readiness', exact: true }).click()
   await expect(unscoredRow).toBeVisible()
 })
+
+test('tender toolbar forwards the hide-hard-blockers toggle', async ({ page }) => {
+  const listRequests: URL[] = []
+  await page.route(/\/api\/v1\/tenders\?/, async (route) => {
+    listRequests.push(new URL(route.request().url()))
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ tenders: [], count: 0, limit: 20, offset: 0 }),
+    })
+  })
+
+  await login(page, fixtures.admin)
+  await page.goto('/tenders')
+  await expect(page.getByRole('heading', { name: 'Tenders & pipeline', level: 1 })).toBeVisible()
+
+  const toggle = page.getByRole('button', { name: 'Hide hard blockers', exact: true })
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+  await expect
+    .poll(() => listRequests.at(-1)?.searchParams.get('hide_hard_blockers'))
+    .toBe('true')
+
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  // Switching back to a recently cached filter state can reuse the cached
+  // query, so trigger a fresh request through another filter to verify the
+  // parameter is omitted when the toggle is off again.
+  await page.getByLabel('Search tenders').fill('E2E')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await expect
+    .poll(() => listRequests.at(-1)?.searchParams.get('hide_hard_blockers'))
+    .toBeNull()
+  await expect
+    .poll(() => listRequests.at(-1)?.searchParams.get('q'))
+    .toBe('E2E')
+})

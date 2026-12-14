@@ -23,6 +23,8 @@ test('admin manages suppliers and customers and uses the RFQ address book', asyn
   await supplierDialog.getByLabel('E-mail').first().fill('ui-supplier@example.de')
   await supplierDialog.getByLabel('Delivery days').fill('4')
   await supplierDialog.getByLabel('Payment terms').fill('Payable within 21 days')
+  await supplierDialog.getByRole('combobox', { name: 'Relationship' }).click()
+  await page.getByRole('option', { name: 'Subcontracting partner' }).click()
   await supplierDialog.getByLabel(/^Name/).nth(1).fill('UI Contact')
   await supplierDialog.getByLabel('E-mail').nth(1).fill('ui-contact@example.de')
   await supplierDialog.getByRole('button', { name: 'Save supplier' }).click()
@@ -33,6 +35,7 @@ test('admin manages suppliers and customers and uses the RFQ address book', asyn
     name: new RegExp(escapeRegExp(createdSupplierName)),
   })
   await expect(supplierRow).toBeVisible()
+  await expect(supplierRow.getByText('Subcontracting partner', { exact: true })).toBeVisible()
   await page
     .getByRole('button', { name: `Deactivate supplier ${createdSupplierName}` })
     .click()

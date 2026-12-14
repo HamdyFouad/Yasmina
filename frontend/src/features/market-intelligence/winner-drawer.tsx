@@ -42,11 +42,15 @@ export function WinnerDrawer({
   onClose,
   onPromote,
   onDraft,
+  canWrite,
+  canPromote,
 }: {
   winner: MarketWinner | null
   onClose: () => void
   onPromote: (awardId: string) => void
   onDraft: (awardId: string) => void
+  canWrite: boolean
+  canPromote: boolean
 }) {
   const awards = useQuery({
     queryKey: ['market-winner-awards', winner?.winner_normalized_key ?? ''],
@@ -224,7 +228,7 @@ export function WinnerDrawer({
                       <TableHead>Date</TableHead>
                       <TableHead>Tender</TableHead>
                       <TableHead className="text-right">Value</TableHead>
-                      <TableHead className="text-right">Actions</TableHead>
+                      {canWrite ? <TableHead className="text-right">Actions</TableHead> : null}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -244,30 +248,34 @@ export function WinnerDrawer({
                             ? formatCurrency(award.awarded_value_net, award.currency)
                             : '—'}
                         </TableCell>
-                        <TableCell>
-                          <div className="flex items-center justify-end gap-1">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              aria-label={`Promote ${award.winner_name}`}
-                              onClick={() => onPromote(award.id)}
-                            >
-                              <Building2 aria-hidden="true" />
-                              Promote
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              aria-label={`Draft partnership email for ${award.winner_name}`}
-                              onClick={() => onDraft(award.id)}
-                            >
-                              <Mail aria-hidden="true" />
-                              Draft email
-                            </Button>
-                          </div>
-                        </TableCell>
+                        {canWrite ? (
+                          <TableCell>
+                            <div className="flex items-center justify-end gap-1">
+                              {canPromote ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  aria-label={`Promote ${award.winner_name}`}
+                                  onClick={() => onPromote(award.id)}
+                                >
+                                  <Building2 aria-hidden="true" />
+                                  Promote
+                                </Button>
+                              ) : null}
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                aria-label={`Draft partnership email for ${award.winner_name}`}
+                                onClick={() => onDraft(award.id)}
+                              >
+                                <Mail aria-hidden="true" />
+                                Draft email
+                              </Button>
+                            </div>
+                          </TableCell>
+                        ) : null}
                       </TableRow>
                     ))}
                   </TableBody>

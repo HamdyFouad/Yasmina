@@ -40,6 +40,7 @@ import {
 } from '@/components/ui/table'
 import { OutreachDraftDialog } from '@/features/market-intelligence/outreach-draft-dialog'
 import { WinnerDrawer } from '@/features/market-intelligence/winner-drawer'
+import { useAuth } from '@/features/auth/auth-context'
 import { CpvFilter } from '@/features/tenders/cpv-filter'
 import { cpvApiParams, useCpvFilterState } from '@/features/tenders/use-cpv-filter-state'
 import {
@@ -162,6 +163,9 @@ function KpiCard({
 }
 
 export function MarketIntelligencePage() {
+  const { hasRole } = useAuth()
+  const canWrite = hasRole('admin', 'sales')
+  const canPromote = hasRole('admin')
   const queryClient = useQueryClient()
   const [view, setView] = React.useState<MarketView>('winners')
   const [year, setYear] = React.useState<number | undefined>(undefined)
@@ -331,9 +335,9 @@ export function MarketIntelligencePage() {
   const handleExport = (format: 'xlsx' | 'pdf'): Promise<void> =>
     downloadExport(
       '/market-intelligence/export',
-      { ...filters, scope: 'winners' },
+      { ...filters, scope: view },
       format,
-      'yasmina-market-winners',
+      `yasmina-market-${view}`,
     )
 
   const totalWinners = winners.data?.count ?? 0
@@ -609,61 +613,63 @@ export function MarketIntelligencePage() {
               </Button>
             </div>
 
-            <div className="flex flex-wrap items-end gap-2">
-              <div className="space-y-1">
-                <Label htmlFor="sync-year" className="text-xs">
-                  Specific year (optional)
-                </Label>
-                <Input
-                  id="sync-year"
-                  inputMode="numeric"
-                  value={syncYear}
-                  onChange={(event) => setSyncYear(event.target.value.replace(/\D/g, '').slice(0, 4))}
-                  placeholder="e.g. 2021"
-                  className="w-28"
-                />
+            {canWrite ? (
+              <div className="flex flex-wrap items-end gap-2">
+                <div className="space-y-1">
+                  <Label htmlFor="sync-year" className="text-xs">
+                    Specific year (optional)
+                  </Label>
+                  <Input
+                    id="sync-year"
+                    inputMode="numeric"
+                    value={syncYear}
+                    onChange={(event) => setSyncYear(event.target.value.replace(/\D/g, '').slice(0, 4))}
+                    placeholder="e.g. 2021"
+                    className="w-28"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="sync-keyword" className="text-xs">
+                    Keyword (optional)
+                  </Label>
+                  <Input
+                    id="sync-keyword"
+                    value={syncKeyword}
+                    onChange={(event) => setSyncKeyword(event.target.value)}
+                    placeholder="e.g. Reinigung"
+                    className="w-40"
+                  />
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={sync.isPending || cpv.mode === 'none'}
+                  aria-busy={sync.isPending}
+                  aria-describedby="sync-cpv-hint"
+                  onClick={() =>
+                    sync.mutate({
+                      ...(syncYear === ''
+                        ? {}
+                        : {
+                            year: Number(syncYear),
+                            ...(syncKeyword !== '' ? { keyword: syncKeyword } : {}),
+                          }),
+                      ...syncCpvInput(),
+                    })
+                  }
+                >
+                  {sync.isPending ? <Loader2 className="animate-spin" /> : <DownloadCloud />}
+                  {sync.isPending
+                    ? 'Syncing…'
+                    : syncYear === ''
+                      ? 'Sync Last 5 Years'
+                      : `Backfill ${syncYear}`}
+                </Button>
+                <p id="sync-cpv-hint" className="max-w-48 text-[11px] text-muted-foreground">
+                  Sync uses the CPV selection above. Select at least one code before syncing.
+                </p>
               </div>
-              <div className="space-y-1">
-                <Label htmlFor="sync-keyword" className="text-xs">
-                  Keyword (optional)
-                </Label>
-                <Input
-                  id="sync-keyword"
-                  value={syncKeyword}
-                  onChange={(event) => setSyncKeyword(event.target.value)}
-                  placeholder="e.g. Reinigung"
-                  className="w-40"
-                />
-              </div>
-              <Button
-                type="button"
-                size="sm"
-                disabled={sync.isPending || cpv.mode === 'none'}
-                aria-busy={sync.isPending}
-                aria-describedby="sync-cpv-hint"
-                onClick={() =>
-                  sync.mutate({
-                    ...(syncYear === ''
-                      ? {}
-                      : {
-                          year: Number(syncYear),
-                          ...(syncKeyword !== '' ? { keyword: syncKeyword } : {}),
-                        }),
-                    ...syncCpvInput(),
-                  })
-                }
-              >
-                {sync.isPending ? <Loader2 className="animate-spin" /> : <DownloadCloud />}
-                {sync.isPending
-                  ? 'Syncing…'
-                  : syncYear === ''
-                    ? 'Sync Last 5 Years'
-                    : `Backfill ${syncYear}`}
-              </Button>
-              <p id="sync-cpv-hint" className="max-w-48 text-[11px] text-muted-foreground">
-                Sync uses the CPV selection above. Select at least one code before syncing.
-              </p>
-            </div>
+            ) : null}
           </div>
         </CardContent>
       </Card>
@@ -705,7 +711,7 @@ export function MarketIntelligencePage() {
                       <TableHead className="text-right">Volume (EUR)</TableHead>
                       <TableHead>Bundesländer</TableHead>
                       <TableHead>Years</TableHead>
-                      <TableHead className="text-right">Actions</TableHead>
+                      {canWrite ? <TableHead className="text-right">Actions</TableHead> : null}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -744,34 +750,38 @@ export function MarketIntelligencePage() {
                         <TableCell className="text-xs text-muted-foreground">
                           {activeYears(winner)}
                         </TableCell>
-                        <TableCell>
-                          <div className="flex flex-wrap items-center justify-end gap-1">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              disabled={!winner.latest_award_id || promote.isPending}
-                              onClick={() => {
-                                if (winner.latest_award_id) promote.mutate(winner.latest_award_id)
-                              }}
-                            >
-                              <Building2 aria-hidden="true" />
-                              Promote
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={!winner.latest_award_id}
-                              onClick={() => {
-                                if (winner.latest_award_id) void openDraft(winner.latest_award_id)
-                              }}
-                            >
-                              <Mail aria-hidden="true" />
-                              Draft email
-                            </Button>
-                          </div>
-                        </TableCell>
+                        {canWrite ? (
+                          <TableCell>
+                            <div className="flex flex-wrap items-center justify-end gap-1">
+                              {canPromote ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={!winner.latest_award_id || promote.isPending}
+                                  onClick={() => {
+                                    if (winner.latest_award_id) promote.mutate(winner.latest_award_id)
+                                  }}
+                                >
+                                  <Building2 aria-hidden="true" />
+                                  Promote
+                                </Button>
+                              ) : null}
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={!winner.latest_award_id}
+                                onClick={() => {
+                                  if (winner.latest_award_id) void openDraft(winner.latest_award_id)
+                                }}
+                              >
+                                <Mail aria-hidden="true" />
+                                Draft email
+                              </Button>
+                            </div>
+                          </TableCell>
+                        ) : null}
                       </TableRow>
                     ))}
                   </TableBody>
@@ -816,7 +826,7 @@ export function MarketIntelligencePage() {
                       <TableHead>Authority</TableHead>
                       <TableHead className="text-right">Value (EUR)</TableHead>
                       <TableHead>Notice</TableHead>
-                      <TableHead className="text-right">Actions</TableHead>
+                      {canWrite ? <TableHead className="text-right">Actions</TableHead> : null}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -886,29 +896,33 @@ export function MarketIntelligencePage() {
                             '—'
                           )}
                         </TableCell>
-                        <TableCell>
-                          <div className="flex flex-wrap items-center justify-end gap-1">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              disabled={promote.isPending}
-                              onClick={() => promote.mutate(award.id)}
-                            >
-                              <Building2 aria-hidden="true" />
-                              Promote
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={() => void openDraft(award.id)}
-                            >
-                              <Mail aria-hidden="true" />
-                              Draft email
-                            </Button>
-                          </div>
-                        </TableCell>
+                        {canWrite ? (
+                          <TableCell>
+                            <div className="flex flex-wrap items-center justify-end gap-1">
+                              {canPromote ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={promote.isPending}
+                                  onClick={() => promote.mutate(award.id)}
+                                >
+                                  <Building2 aria-hidden="true" />
+                                  Promote
+                                </Button>
+                              ) : null}
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => void openDraft(award.id)}
+                              >
+                                <Mail aria-hidden="true" />
+                                Draft email
+                              </Button>
+                            </div>
+                          </TableCell>
+                        ) : null}
                       </TableRow>
                     ))}
                   </TableBody>
@@ -950,6 +964,8 @@ export function MarketIntelligencePage() {
         onClose={() => setSelectedWinner(null)}
         onPromote={(awardId) => promote.mutate(awardId)}
         onDraft={(awardId) => void openDraft(awardId)}
+        canWrite={canWrite}
+        canPromote={canPromote}
       />
 
       {draft !== null ? (

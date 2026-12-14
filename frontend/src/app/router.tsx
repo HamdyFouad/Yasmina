@@ -154,11 +154,11 @@ export const router = createBrowserRouter([
           {
             path: 'email-accounts',
             element: (
-              <RequireAdmin>
+              <RequireRoles roles={['admin', 'sales', 'approver', 'viewer']}>
                 <LazyPage>
                   <EmailAccountsPage />
                 </LazyPage>
-              </RequireAdmin>
+              </RequireRoles>
             ),
           },
           { path: 'settings', element: <SettingsPage /> },
@@ -181,21 +181,21 @@ export const router = createBrowserRouter([
           {
             path: 'master-data/suppliers',
             element: (
-              <RequireAdmin>
+              <RequireRoles roles={['admin', 'sales', 'approver', 'viewer']}>
                 <LazyPage>
                   <SuppliersPage />
                 </LazyPage>
-              </RequireAdmin>
+              </RequireRoles>
             ),
           },
           {
             path: 'master-data/customers',
             element: (
-              <RequireAdmin>
+              <RequireRoles roles={['admin', 'sales', 'approver', 'viewer']}>
                 <LazyPage>
                   <CustomersPage />
                 </LazyPage>
-              </RequireAdmin>
+              </RequireRoles>
             ),
           },
           {

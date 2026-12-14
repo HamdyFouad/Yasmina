@@ -14,6 +14,13 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { apiErrorMessage } from '@/lib/api-error'
 import {
@@ -21,12 +28,18 @@ import {
   updateSupplier,
   type SupplierContactPayload,
   type SupplierPayload,
+  type SupplierRelationshipType,
 } from '@/lib/master-data-api'
 import { categoryLabel, normalizeCategory } from '@/lib/supplier-categories'
 import type { Supplier } from '@/types/domain'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const COUNTRY_RE = /^[A-Za-z]{2}$/
+const RELATIONSHIP_OPTIONS: { value: SupplierRelationshipType; label: string }[] = [
+  { value: 'supplier', label: 'Supplier' },
+  { value: 'subcontracting_partner', label: 'Subcontracting partner' },
+  { value: 'competitor', label: 'Competitor' },
+]
 
 interface ContactDraft {
   key: string
@@ -51,6 +64,7 @@ interface FormValues {
   paymentTerms: string
   deliveryDays: string
   notes: string
+  relationshipType: SupplierRelationshipType | ''
   isActive: boolean
 }
 
@@ -78,6 +92,7 @@ function initialValues(supplier: Supplier | null): FormValues {
     paymentTerms: supplier?.payment_terms ?? '',
     deliveryDays: supplier?.delivery_days?.toString() ?? '',
     notes: supplier?.notes ?? '',
+    relationshipType: supplier?.relationship_type ?? '',
     isActive: supplier?.is_active ?? true,
   }
 }
@@ -244,6 +259,7 @@ export function SupplierDialog({
       payment_terms: values.paymentTerms.trim() || null,
       delivery_days: deliveryDays.length > 0 ? Number.parseInt(deliveryDays, 10) : null,
       notes: values.notes.trim() || null,
+      relationship_type: values.relationshipType || null,
       is_active: values.isActive,
       contacts: contactPayload,
     })
@@ -295,6 +311,30 @@ export function SupplierDialog({
                 value={values.legalName}
                 onChange={(event) => update('legalName', event.target.value)}
               />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="supplier-relationship">Relationship</Label>
+              <Select
+                value={values.relationshipType || 'none'}
+                onValueChange={(value) =>
+                  update(
+                    'relationshipType',
+                    value === 'none' ? '' : (value as SupplierRelationshipType),
+                  )
+                }
+              >
+                <SelectTrigger id="supplier-relationship">
+                  <SelectValue placeholder="Not set" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">Not set</SelectItem>
+                  {RELATIONSHIP_OPTIONS.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
             <div className="space-y-1">
               <Label htmlFor="supplier-email">E-mail</Label>

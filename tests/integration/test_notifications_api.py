@@ -46,7 +46,7 @@ class FakeNotifications:
         }
 
 
-def test_notification_center_is_available_to_operators_only() -> None:
+def test_notification_center_is_available_to_sales_operators() -> None:
     app = create_app(SETTINGS, run_startup_checks=False)
     app.dependency_overrides[get_session] = lambda: FakeSession()
     app.dependency_overrides[get_notification_repository] = lambda: FakeNotifications()
@@ -61,4 +61,5 @@ def test_notification_center_is_available_to_operators_only() -> None:
     assert admin.json()["total_count"] == 2
     assert admin.json()["alerts"][0]["href"] == "/procurement"
     assert viewer.status_code == 200
-    assert sales.status_code == 403
+    assert sales.status_code == 200
+    assert sales.json()["alerts"][0]["title"] == "Procurement exceptions"

@@ -64,3 +64,34 @@ for (const target of TARGETS) {
     await expect(exportButton).toBeEnabled()
   })
 }
+
+test('Market Winners exports the active winners/awards scope', async ({ page }) => {
+  const scopes: string[] = []
+  await page.route(/\/api\/v1\/market-intelligence\/export/, async (route) => {
+    const format = new URL(route.request().url()).searchParams.get('format') === 'pdf' ? 'pdf' : 'xlsx'
+    scopes.push(new URL(route.request().url()).searchParams.get('scope') ?? '')
+    await route.fulfill({
+      status: 200,
+      headers: {
+        'Content-Type':
+          format === 'pdf'
+            ? 'application/pdf'
+            : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': `attachment; filename="yasmina-market-${scopes.at(-1)}.${format}"`,
+      },
+      body: format === 'pdf' ? Buffer.from('%PDF-1.4\n%%EOF\n') : Buffer.from('PK\u0003\u0004scope'),
+    })
+  })
+
+  await login(page, fixtures.admin)
+  await page.goto('/market-intelligence')
+  await expect(page.getByRole('heading', { name: 'Market Winners', level: 1 })).toBeVisible()
+
+  await page.getByRole('button', { name: 'By awarded tender' }).click()
+  await page.getByRole('button', { name: 'Export', exact: true }).click()
+  const downloadPromise = page.waitForEvent('download')
+  await page.getByRole('menuitem', { name: 'Export Excel (.xlsx)' }).click()
+  await downloadPromise
+
+  expect(scopes).toEqual(['awards'])
+})

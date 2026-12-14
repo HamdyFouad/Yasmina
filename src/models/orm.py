@@ -1131,7 +1131,9 @@ class CustomerOffer(Base, TimestampMixin):
             name="approval_hash_format",
         ),
         CheckConstraint(
-            "approved_by IS NULL OR owner IS NULL OR lower(approved_by) <> lower(owner)",
+            "approved_by IS NULL OR owner IS NULL "
+            "OR lower(approved_by) <> lower(owner) "
+            "OR (self_approved IS TRUE AND lower(approved_by) = lower(owner))",
             name="four_eyes",
         ),
         CheckConstraint(

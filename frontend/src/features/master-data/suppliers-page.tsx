@@ -23,6 +23,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { DeactivateDialog } from '@/features/master-data/deactivate-dialog'
 import { SupplierDialog } from '@/features/master-data/supplier-dialog'
 import { SupplierImportDialog } from '@/features/master-data/supplier-import-dialog'
+import { useAuth } from '@/features/auth/auth-context'
 import { apiErrorMessage } from '@/lib/api-error'
 import { downloadExport } from '@/lib/export-download'
 import type { ExportFormat } from '@/lib/export-download'
@@ -46,6 +47,8 @@ const RELATIONSHIP_LABELS: Record<
 }
 
 export function SuppliersPage() {
+  const { hasRole } = useAuth()
+  const canWrite = hasRole('admin')
   const queryClient = useQueryClient()
   const [search, setSearch] = React.useState('')
   const deferredSearch = React.useDeferredValue(search)
@@ -166,14 +169,18 @@ export function SuppliersPage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <ExportMenu onExport={handleExport} />
-            <Button type="button" variant="outline" size="sm" onClick={() => setImportOpen(true)}>
-              <FileSpreadsheet />
-              Import Excel
-            </Button>
-            <Button type="button" size="sm" onClick={() => setEditing(null)}>
-              <Plus />
-              Create supplier
-            </Button>
+            {canWrite ? (
+              <>
+                <Button type="button" variant="outline" size="sm" onClick={() => setImportOpen(true)}>
+                  <FileSpreadsheet />
+                  Import Excel
+                </Button>
+                <Button type="button" size="sm" onClick={() => setEditing(null)}>
+                  <Plus />
+                  Create supplier
+                </Button>
+              </>
+            ) : null}
           </div>
         }
       />
@@ -335,7 +342,7 @@ export function SuppliersPage() {
                     'Categories',
                     'Terms',
                     'Status',
-                    'Actions',
+                    ...(canWrite ? ['Actions'] : []),
                   ].map(
                     (label) => (
                       <th
@@ -418,31 +425,33 @@ export function SuppliersPage() {
                     <td data-label="Status" className="px-3 py-3 align-top">
                       <StatusBadge status={supplier.is_active ? 'ACTIVE' : 'INACTIVE'} />
                     </td>
-                    <td data-label="Actions" className="whitespace-nowrap px-3 py-3 text-right align-top">
-                      <div className="flex flex-wrap justify-end gap-1">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          aria-label={`Edit supplier ${supplier.name}`}
-                          onClick={() => setEditing(supplier)}
-                        >
-                          <Pencil />
-                          Edit
-                        </Button>
-                        {supplier.is_active ? (
+                    {canWrite ? (
+                      <td data-label="Actions" className="whitespace-nowrap px-3 py-3 text-right align-top">
+                        <div className="flex flex-wrap justify-end gap-1">
                           <Button
                             type="button"
-                            variant="ghost"
+                            variant="outline"
                             size="sm"
-                            aria-label={`Deactivate supplier ${supplier.name}`}
-                            onClick={() => setDeactivating(supplier)}
+                            aria-label={`Edit supplier ${supplier.name}`}
+                            onClick={() => setEditing(supplier)}
                           >
-                            Deactivate
+                            <Pencil />
+                            Edit
                           </Button>
-                        ) : null}
-                      </div>
-                    </td>
+                          {supplier.is_active ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`Deactivate supplier ${supplier.name}`}
+                              onClick={() => setDeactivating(supplier)}
+                            >
+                              Deactivate
+                            </Button>
+                          ) : null}
+                        </div>
+                      </td>
+                    ) : null}
                   </tr>
                 ))}
               </tbody>
@@ -461,17 +470,17 @@ export function SuppliersPage() {
         onPageChange={setPage}
       />
 
-      {editing !== undefined ? (
+      {canWrite && editing !== undefined ? (
         <SupplierDialog
           supplier={editing}
           categorySuggestions={(facets.data?.categories ?? []).map((item) => item.category)}
           onClose={() => setEditing(undefined)}
         />
       ) : null}
-      {importOpen ? (
+      {canWrite && importOpen ? (
         <SupplierImportDialog onClose={() => setImportOpen(false)} />
       ) : null}
-      {deactivating !== null ? (
+      {canWrite && deactivating !== null ? (
         <DeactivateDialog
           title={`Deactivate ${deactivating.name}?`}
           description="The supplier remains in historical quotes but is hidden from active RFQ selection."

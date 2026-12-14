@@ -10,6 +10,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldX,
   Sparkles,
   Upload,
 } from 'lucide-react'
@@ -111,6 +112,7 @@ export function TendersPage() {
   const [recommendation, setRecommendation] = React.useState<TenderRecommendation | null>(null)
   const [readiness, setReadiness] = React.useState<TenderReadiness | null>(null)
   const [sortBy, setSortBy] = React.useState<TenderSort>('newest')
+  const [hideHardBlockers, setHideHardBlockers] = React.useState(false)
   const [search, setSearch] = React.useState('')
   const [appliedSearch, setAppliedSearch] = React.useState('')
   const [page, setPage] = React.useState(0)
@@ -147,6 +149,7 @@ export function TendersPage() {
         recommendation,
         readiness,
         sortBy,
+        hideHardBlockers,
         search: appliedSearch,
         offset,
         cpv: cpv.filterKey,
@@ -160,6 +163,7 @@ export function TendersPage() {
         ...(appliedSearch !== '' ? { q: appliedSearch } : {}),
         ...(recommendation !== null ? { recommendation } : {}),
         ...(readiness !== null ? { readiness } : {}),
+        ...(hideHardBlockers ? { hideHardBlockers: true } : {}),
         ...(sortBy !== 'newest' ? { sortBy } : {}),
         ...(cpv.filter !== undefined ? { cpv: cpv.filter } : {}),
       }),
@@ -229,6 +233,7 @@ export function TendersPage() {
         q: appliedSearch !== '' ? appliedSearch : undefined,
         recommendation: recommendation ?? undefined,
         readiness: readiness ?? undefined,
+        hide_hard_blockers: hideHardBlockers ? true : undefined,
         sort_by: sortBy !== 'newest' ? sortBy : undefined,
         ...cpvApiParams(cpv.filter, false),
       },
@@ -407,6 +412,20 @@ export function TendersPage() {
                 ))}
               </SelectContent>
             </Select>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-pressed={hideHardBlockers}
+              title="Hide tenders with hard exclusion criteria"
+              onClick={() => {
+                setHideHardBlockers((current) => !current)
+                setPage(0)
+              }}
+            >
+              <ShieldX />
+              Hide hard blockers
+            </Button>
             <Button
               type="button"
               variant={sortBy === 'fit_score_desc' ? 'secondary' : 'outline'}
