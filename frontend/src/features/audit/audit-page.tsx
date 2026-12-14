@@ -1,6 +1,15 @@
 import * as React from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Eye, FileSpreadsheet, FileText, RefreshCw, ScrollText, Search } from 'lucide-react'
+import {
+  Eye,
+  FileSpreadsheet,
+  FileText,
+  Loader2,
+  RefreshCw,
+  ScrollText,
+  Search,
+  ShieldCheck,
+} from 'lucide-react'
 import { toast } from 'sonner'
 
 import { EmptyState } from '@/components/empty-state'
@@ -26,6 +35,7 @@ import {
   fetchAuditEventTypes,
   fetchAuditLogs,
   triggerDownload,
+  verifyAuditChain,
   type AuditFilters,
 } from '@/lib/audit-api'
 import { formatDateTime, titleCase } from '@/lib/utils'
@@ -37,13 +47,16 @@ export function AuditPage() {
   const [eventType, setEventType] = React.useState('ALL')
   const [actor, setActor] = React.useState('')
   const [entityType, setEntityType] = React.useState('')
+  const [entityId, setEntityId] = React.useState('')
   const [search, setSearch] = React.useState('')
   const [dateFrom, setDateFrom] = React.useState('')
   const [dateTo, setDateTo] = React.useState('')
   const [page, setPage] = React.useState(0)
   const [selected, setSelected] = React.useState<AuditLogEntry | null>(null)
+  const [verifyMessage, setVerifyMessage] = React.useState<string | null>(null)
   const deferredActor = React.useDeferredValue(actor)
   const deferredEntity = React.useDeferredValue(entityType)
+  const deferredEntityId = React.useDeferredValue(entityId)
   const deferredSearch = React.useDeferredValue(search)
   const captionId = React.useId()
 
@@ -51,6 +64,7 @@ export function AuditPage() {
     ...(eventType !== 'ALL' ? { eventType } : {}),
     actor: deferredActor,
     entityType: deferredEntity,
+    entityId: deferredEntityId,
     search: deferredSearch,
     ...(dateFrom ? { dateFrom } : {}),
     ...(dateTo ? { dateTo } : {}),
@@ -62,13 +76,47 @@ export function AuditPage() {
     staleTime: 300_000,
   })
   const logs = useQuery({
-    queryKey: ['audit', 'logs', { eventType, deferredActor, deferredEntity, deferredSearch, dateFrom, dateTo, page }],
+    queryKey: [
+      'audit',
+      'logs',
+      {
+        eventType,
+        deferredActor,
+        deferredEntity,
+        deferredEntityId,
+        deferredSearch,
+        dateFrom,
+        dateTo,
+        page,
+      },
+    ],
     queryFn: () =>
       fetchAuditLogs(filters, {
         limit: PAGE_SIZE,
         offset: page * PAGE_SIZE,
       }),
     placeholderData: (previous) => previous,
+  })
+
+  const verifyMutation = useMutation({
+    mutationFn: verifyAuditChain,
+    onSuccess: (result) => {
+      if (result.valid) {
+        const message = `Hash chain valid: ${result.checked} event(s) verified.`
+        setVerifyMessage(message)
+        toast.success('Audit chain verified', { description: message })
+      } else {
+        const message = `Chain verification failed at event #${result.broken_at ?? '?'}: ${
+          result.reason ?? 'hash mismatch'
+        }`
+        setVerifyMessage(message)
+        toast.error('Audit chain verification failed', { description: message })
+      }
+    },
+    onError: (error) => {
+      setVerifyMessage(apiErrorMessage(error))
+      toast.error(apiErrorMessage(error))
+    },
   })
 
   const exportMutation = useMutation({
@@ -118,6 +166,21 @@ export function AuditPage() {
               type="button"
               variant="outline"
               size="sm"
+              disabled={verifyMutation.isPending}
+              aria-label="Verify audit hash chain"
+              onClick={() => verifyMutation.mutate()}
+            >
+              {verifyMutation.isPending ? (
+                <Loader2 className="animate-spin" />
+              ) : (
+                <ShieldCheck />
+              )}
+              Verify chain
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
               disabled={logs.isFetching}
               onClick={() => void logs.refetch()}
             >
@@ -127,6 +190,15 @@ export function AuditPage() {
           </div>
         }
       />
+
+      {verifyMessage !== null ? (
+        <p
+          role="status"
+          className="rounded-md border border-border bg-muted/30 p-3 text-sm"
+        >
+          {verifyMessage}
+        </p>
+      ) : null}
 
       <Card>
         <CardContent className="grid gap-3 p-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -174,6 +246,19 @@ export function AuditPage() {
               placeholder="invoice, tender, user…"
               onChange={(event) => {
                 setEntityType(event.target.value)
+                setPage(0)
+              }}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="audit-entity-id">Entity ID</Label>
+            <Input
+              id="audit-entity-id"
+              value={entityId}
+              maxLength={64}
+              placeholder="UUID or entity identifier"
+              onChange={(event) => {
+                setEntityId(event.target.value)
                 setPage(0)
               }}
             />

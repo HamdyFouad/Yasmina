@@ -35,6 +35,7 @@ import type {
   RfqTransport,
   Tender,
 } from '@/types/domain'
+import type { PrivateOpportunity } from '@/types/private-purchases'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -179,14 +180,19 @@ function DispatchResult({ result }: { result: RfqDispatchResponse }) {
 
 export function DispatchRfqDialog({
   tender,
+  privateOpportunity,
   onClose,
 }: {
-  tender: Tender
+  tender?: Tender
+  privateOpportunity?: PrivateOpportunity
   onClose: () => void
 }) {
   const queryClient = useQueryClient()
   const { hasRole } = useAuth()
   const canManageMailbox = hasRole('admin')
+  const isPrivate = tender === undefined && privateOpportunity !== undefined
+  const targetId = tender?.id ?? privateOpportunity?.id ?? ''
+  const targetLabel = tender?.tender_number ?? privateOpportunity?.company_name ?? 'RFQ'
   const [suppliers, setSuppliers] = React.useState<SupplierDraft[]>(() => [newSupplier()])
   const [filterCountry, setFilterCountry] = React.useState('')
   const [filterCategory, setFilterCategory] = React.useState('')
@@ -221,7 +227,8 @@ export function DispatchRfqDialog({
   // reuse the idempotency key so a pending dispatch can be retried after TTL.
   const idempotencyKey = React.useMemo(() => {
     const canonical = JSON.stringify({
-      tender_id: tender.id,
+      tender_id: tender?.id ?? null,
+      private_purchase_id: privateOpportunity?.id ?? null,
       suppliers: suppliers.map((supplier) => ({
         name: supplier.name.trim(),
         email: supplier.email.trim(),
@@ -231,8 +238,8 @@ export function DispatchRfqDialog({
       notes: notes.trim(),
       transport,
     })
-    return `rfq-${tender.id.slice(0, 8)}-${stableHash(canonical)}`
-  }, [tender.id, suppliers, responseDeadline, notes, transport])
+    return `rfq-${targetId.slice(0, 8)}-${stableHash(canonical)}`
+  }, [tender?.id, privateOpportunity?.id, targetId, suppliers, responseDeadline, notes, transport])
 
   const dispatch = useMutation({
     mutationFn: (payload: RfqDispatchRequest) => dispatchRfq(payload, idempotencyKey),
@@ -247,7 +254,14 @@ export function DispatchRfqDialog({
               ? 'RFQ e-mails sent'
               : 'RFQ dispatched',
       )
-      await queryClient.invalidateQueries({ queryKey: ['supplier-quotes', tender.id] })
+      await Promise.all([
+        ...(tender !== undefined
+          ? [queryClient.invalidateQueries({ queryKey: ['supplier-quotes', tender.id] })]
+          : []),
+        ...(privateOpportunity !== undefined
+          ? [queryClient.invalidateQueries({ queryKey: ['private-purchases'] })]
+          : []),
+      ])
     },
   })
 
@@ -302,7 +316,9 @@ export function DispatchRfqDialog({
       return
     }
     dispatch.mutate({
-      tender_id: tender.id,
+      ...(isPrivate
+        ? { private_purchase_id: targetId }
+        : { tender_id: targetId }),
       suppliers: suppliers.map(({ key: _key, ...supplier }) => ({
         name: supplier.name.trim(),
         email: supplier.email.trim(),
@@ -324,8 +340,11 @@ export function DispatchRfqDialog({
     <Dialog open onOpenChange={(open) => (!open ? onClose() : undefined)}>
       <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
-          <DialogTitle>Dispatch RFQ for {tender.tender_number}</DialogTitle>
+          <DialogTitle>Dispatch RFQ for {targetLabel}</DialogTitle>
           <DialogDescription>
+            {isPrivate
+              ? 'Send a supplier RFQ directly from this private-sector lead without converting it to a tender first. '
+              : ''}
             Send the RFQ through the server&apos;s default channel or choose SMTP e-mail, the
             connected Zoho mailbox, or the signed n8n envelope for this dispatch. The same dispatch
             key is reused if you retry after a failure; pending reservations expire after the

@@ -25,7 +25,7 @@ from src.models.orm import PurchaseOrderLine as PurchaseOrderLineORM
 from src.models.orm import SupplierInvoice as SupplierInvoiceORM
 from src.models.orm import SupplierInvoiceLine as SupplierInvoiceLineORM
 from src.models.orm import SupplierQuote as SupplierQuoteORM
-from src.models.schemas import q2
+from src.models.schemas import q2, q4
 from src.services.procurement_service import (
     MarginInvoice,
     MarginOffer,
@@ -45,6 +45,7 @@ __all__ = [
     "ProcurementNotFound",
     "ProcurementRepository",
     "ProcurementValidationError",
+    "GoodsReceiptLineInput",
     "PurchaseOrderLineView",
     "PurchaseOrderView",
     "SupplierInvoiceInput",
@@ -155,6 +156,12 @@ class PurchaseOrderView:
             "created_at": self.created_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),
         }
+
+
+@dataclass(frozen=True, slots=True)
+class GoodsReceiptLineInput:
+    purchase_order_line_id: UUID
+    received_quantity: Decimal
 
 
 @dataclass(frozen=True, slots=True)
@@ -353,6 +360,7 @@ def _match_po(row: PurchaseOrderORM) -> MatchPurchaseOrder:
                 quantity=line.quantity,
                 unit_price_net=line.unit_price_net,
                 total_net=line.total_net,
+                received_quantity=line.received_quantity,
             )
             for line in row.lines
         ),
@@ -604,6 +612,75 @@ class ProcurementRepository:
                 line.received_quantity = line.quantity
         elif target == PurchaseOrderStatus.CANCELLED:
             row.cancelled_at = now
+        await self.session.commit()
+        await self.session.refresh(row, attribute_names=["updated_at"])
+        await self.session.refresh(row, attribute_names=["lines"])
+        return _po_view(row)
+
+    async def record_goods_receipt(
+        self,
+        purchase_order_id: UUID,
+        lines: tuple[GoodsReceiptLineInput, ...],
+        *,
+        delivery_date: date | None = None,
+        note: str | None = None,
+    ) -> PurchaseOrderView:
+        """Increment per-line received quantities and update the PO delivery status."""
+
+        if not lines:
+            raise ProcurementValidationError("a goods receipt needs at least one line")
+        row = (
+            await self.session.execute(
+                self._po_statement().where(PurchaseOrderORM.id == purchase_order_id).with_for_update()
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            raise ProcurementNotFound("purchase order not found")
+        if row.status not in {
+            PurchaseOrderStatus.SENT,
+            PurchaseOrderStatus.CONFIRMED,
+            PurchaseOrderStatus.PARTIALLY_DELIVERED,
+        }:
+            raise ProcurementConflict(
+                "goods receipts can only be recorded for sent, confirmed or partially delivered "
+                f"purchase orders; this order is {row.status.value}"
+            )
+        po_lines = {line.id: line for line in row.lines}
+        seen: set[UUID] = set()
+        for receipt_line in lines:
+            po_line = po_lines.get(receipt_line.purchase_order_line_id)
+            if po_line is None:
+                raise ProcurementValidationError(
+                    "goods receipt line references an unknown purchase-order line"
+                )
+            if receipt_line.purchase_order_line_id in seen:
+                raise ProcurementValidationError("goods receipt repeats a purchase-order line")
+            seen.add(receipt_line.purchase_order_line_id)
+            if receipt_line.received_quantity <= 0:
+                raise ProcurementValidationError("received_quantity must be greater than zero")
+            new_received = q4(Decimal(po_line.received_quantity) + receipt_line.received_quantity)
+            if new_received > Decimal(po_line.quantity) + Decimal("0.0001"):
+                raise ProcurementValidationError(
+                    f"received quantity {new_received} exceeds ordered quantity {po_line.quantity} "
+                    f"for line {po_line.line_number}"
+                )
+            po_line.received_quantity = new_received
+
+        fully_received = all(
+            Decimal(line.received_quantity) >= Decimal(line.quantity) - Decimal("0.0001")
+            for line in row.lines
+        )
+        target = PurchaseOrderStatus.DELIVERED if fully_received else PurchaseOrderStatus.PARTIALLY_DELIVERED
+        ensure_purchase_order_transition(row.status, target)
+        row.status = target
+        if target == PurchaseOrderStatus.DELIVERED:
+            row.delivered_at = datetime.now(UTC)
+        if delivery_date is not None:
+            row.expected_delivery_date = delivery_date
+        if note:
+            existing = row.notes.strip() if row.notes else ""
+            entry = f"Wareneingang: {note.strip()}"
+            row.notes = f"{existing}\n{entry}".strip()[:4000]
         await self.session.commit()
         await self.session.refresh(row, attribute_names=["updated_at"])
         await self.session.refresh(row, attribute_names=["lines"])

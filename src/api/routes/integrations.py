@@ -20,6 +20,7 @@ from src.api.deps import (
     get_email_account_service,
     get_integration_repository,
     get_n8n_client,
+    get_private_purchases_service,
     get_session,
     get_smtp_notifier,
     get_supplier_quote_repository,
@@ -50,6 +51,7 @@ from src.repositories.supplier_quote_repository import (
 from src.repositories.tender_repository import TenderRepository
 from src.services.audit_service import AuditService, AuditServiceError
 from src.services.email_accounts import EmailAccountService, EmailAccountServiceError
+from src.services.private_procurement import PrivateProcurementService
 from src.services.rfq_mailer import build_rfq_email
 
 __all__ = ["router"]
@@ -133,6 +135,7 @@ async def dispatch_rfq(
     email_accounts: EmailAccountService = Depends(get_email_account_service),
     settings: Settings = Depends(get_app_settings),
     audit: AuditService = Depends(get_audit_service),
+    private_service: PrivateProcurementService = Depends(get_private_purchases_service),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     """Dispatch an RFQ through n8n, direct SMTP, or the connected Zoho mailbox."""
@@ -168,10 +171,26 @@ async def dispatch_rfq(
             )
         operation = _SMTP_DISPATCH_OPERATION
 
-    stored = await tender_repository.get(payload.tender_id)
-    if stored is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="tender not found")
-    _ensure_tender_access(stored.tender, principal)
+    persisted_tender_id = None
+    if payload.private_purchase_id is not None:
+        try:
+            tender = await private_service.rfq_tender(
+                payload.private_purchase_id,
+                actor=principal.sub,
+            )
+        except LookupError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="private opportunity not found",
+            ) from exc
+    else:
+        assert payload.tender_id is not None
+        stored = await tender_repository.get(payload.tender_id)
+        if stored is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="tender not found")
+        _ensure_tender_access(stored.tender, principal)
+        tender = stored.tender
+        persisted_tender_id = stored.tender.id
 
     request_hash = _request_hash(payload.model_dump(mode="json"))
     record, created = await repository.reserve(
@@ -210,13 +229,14 @@ async def dispatch_rfq(
         "idempotency_key": key,
         "event_id": event_id,
         "supplier_count": len(payload.suppliers),
-        "tender_item_count": len(stored.tender.items),
+        "tender_item_count": len(tender.items),
+        "private_purchase_id": (str(payload.private_purchase_id) if payload.private_purchase_id else None),
     }
 
     if transport == "n8n":
         body = build_rfq_payload(
             event_id=event_id,
-            tender=stored.tender,
+            tender=tender,
             suppliers=[supplier.model_dump(mode="json") for supplier in payload.suppliers],
             callback_url=n8n.callback_url,
             idempotency_key=key,
@@ -254,7 +274,7 @@ async def dispatch_rfq(
             try:
                 await smtp.send_rfq(
                     str(supplier.email),
-                    tender=stored.tender,
+                    tender=tender,
                     supplier_name=supplier.name,
                     contact_name=supplier.contact_name,
                     response_deadline=payload.response_deadline,
@@ -266,7 +286,7 @@ async def dispatch_rfq(
             try:
                 rfq_message = build_rfq_email(
                     settings=settings,
-                    tender=stored.tender,
+                    tender=tender,
                     recipient=str(supplier.email),
                     supplier_name=supplier.name,
                     contact_name=supplier.contact_name,
@@ -274,17 +294,18 @@ async def dispatch_rfq(
                     response_deadline=payload.response_deadline,
                     notes=payload.notes,
                 )
-                logged = await email_accounts.record_outbound_message(
-                    from_email=sender_email,
-                    from_name=settings.smtp_from_name,
-                    to_emails=(str(supplier.email),),
-                    subject=str(rfq_message["Subject"]),
-                    body_text=rfq_message.get_content(),
-                    tender_id=stored.tender.id,
-                    actor=principal.sub,
-                    channel="smtp",
-                )
-                logged_message_ids.append(str(logged.provider_message_id))
+                if persisted_tender_id is not None:
+                    logged = await email_accounts.record_outbound_message(
+                        from_email=sender_email,
+                        from_name=settings.smtp_from_name,
+                        to_emails=(str(supplier.email),),
+                        subject=str(rfq_message["Subject"]),
+                        body_text=rfq_message.get_content(),
+                        tender_id=persisted_tender_id,
+                        actor=principal.sub,
+                        channel="smtp",
+                    )
+                    logged_message_ids.append(str(logged.provider_message_id))
             except Exception as exc:  # the SMTP delivery already succeeded
                 logger.warning(
                     "SMTP RFQ to %s sent but outbound message copy could not be stored: %s",
@@ -327,7 +348,7 @@ async def dispatch_rfq(
             try:
                 message = build_rfq_email(
                     settings=settings,
-                    tender=stored.tender,
+                    tender=tender,
                     recipient=str(supplier.email),
                     supplier_name=supplier.name,
                     contact_name=supplier.contact_name,
@@ -344,7 +365,7 @@ async def dispatch_rfq(
                     subject=subject,
                     body_text=body_text,
                     actor=principal.sub,
-                    tender_id=stored.tender.id,
+                    tender_id=persisted_tender_id,
                 )
                 sent_messages.append(sent.provider_message_id)
             except EmailAccountServiceError as exc:
@@ -387,7 +408,7 @@ async def dispatch_rfq(
             event_type=AuditEventType.RFQ_DISPATCHED,
             actor=principal.sub,
             entity_type="tender",
-            entity_id=str(stored.tender.id),
+            entity_id=str(tender.id),
             payload=audit_payload,
         )
     except AuditServiceError as exc:  # the dispatch is already gone; do not retry it here

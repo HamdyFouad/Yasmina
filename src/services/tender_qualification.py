@@ -1214,7 +1214,7 @@ class TenderQualificationService:
             if stored is None:
                 errors.append({"tender_id": str(tender_id), "error": "tender not found"})
                 continue
-            if owner is not None and stored.tender.owner != owner:
+            if owner is not None and stored.tender.owner is not None and stored.tender.owner != owner:
                 errors.append({"tender_id": str(tender_id), "error": "tender is not accessible"})
                 continue
             try:

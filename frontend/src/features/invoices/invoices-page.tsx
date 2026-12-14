@@ -44,6 +44,7 @@ import { useAuth } from '@/features/auth/auth-context'
 import { GenerateInvoiceDialog } from '@/features/invoices/generate-invoice-dialog'
 import { InvoiceDetailSheet } from '@/features/invoices/invoice-detail-sheet'
 import { InvoiceSellerWarning } from '@/features/invoices/invoice-seller-warning'
+import { StandaloneInvoiceDialog } from '@/features/invoices/standalone-invoice-dialog'
 import { apiErrorMessage } from '@/lib/api-error'
 import { invoiceOutstanding } from '@/lib/invoice-utils'
 import {
@@ -183,75 +184,127 @@ function PaymentDialog({
 function DunningDialog({ onClose }: { onClose: () => void }) {
   const queryClient = useQueryClient()
   const [dryRun, setDryRun] = React.useState(true)
+  const [result, setResult] = React.useState<Awaited<ReturnType<typeof runInvoiceDunning>> | null>(
+    null,
+  )
   const run = useMutation({
     mutationFn: () => runInvoiceDunning({ dry_run: dryRun }),
-    onSuccess: async (result) => {
+    onSuccess: async (response) => {
+      setResult(response)
+      const lines = response.sent.map(
+        (item) =>
+          `${item.invoice_number}: level ${item.level} → ${item.recipient} (${item.amount_due}, ${item.days_overdue} day(s) overdue)`,
+      )
       toast.success(
         dryRun ? 'Dunning check complete (dry run)' : 'Dunning check complete',
         {
-          description: `${result.candidates} candidate(s), ${result.sent_count} reminder(s)${
-            dryRun ? ' previewed' : ' sent'
-          }${result.skipped > 0 ? `, ${result.skipped} skipped` : ''}.`,
+          description:
+            lines.length > 0
+              ? `${lines.slice(0, 3).join(' · ')}${lines.length > 3 ? ` · +${lines.length - 3} more` : ''}`
+              : `${response.candidates} candidate(s), ${response.sent_count} reminder(s)${
+                  dryRun ? ' previewed' : ' sent'
+                }${response.skipped > 0 ? `, ${response.skipped} skipped` : ''}.`,
         },
       )
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['invoices'] }),
         queryClient.invalidateQueries({ queryKey: ['ops'] }),
       ])
-      onClose()
     },
   })
 
+  const close = (): void => {
+    onClose()
+  }
+
   return (
-    <Dialog open onOpenChange={(open) => (!open ? onClose() : undefined)}>
+    <Dialog open onOpenChange={(open) => (!open ? close() : undefined)}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>Run dunning check</DialogTitle>
           <DialogDescription>
-            Evaluates overdue invoices and sends the next reminder level. Level 1 goes out after{' '}
+            Evaluates overdue invoices and sends the next reminder level through connected Zoho Mail
+            with SMTP fallback. Level 1 goes out after{' '}
             <span className="font-medium">the configured first reminder window</span>, level 2 after
             the second.
           </DialogDescription>
         </DialogHeader>
-        <form
-          className="space-y-4"
-          onSubmit={(event) => {
-            event.preventDefault()
-            run.mutate()
-          }}
-        >
-          <div className="flex items-start gap-2">
-            <input
-              id="dunning-dry-run"
-              name="dry_run"
-              type="checkbox"
-              className="mt-0.5 h-4 w-4 rounded border-border"
-              checked={dryRun}
-              onChange={(event) => setDryRun(event.target.checked)}
-              disabled={run.isPending}
-            />
-            <div className="space-y-1">
-              <Label htmlFor="dunning-dry-run">Dry run (preview only)</Label>
-              <p className="text-xs text-muted-foreground">
-                Uncheck to deliver the reminders through SMTP.
-              </p>
+        {result === null ? (
+          <form
+            className="space-y-4"
+            onSubmit={(event) => {
+              event.preventDefault()
+              run.mutate()
+            }}
+          >
+            <div className="flex items-start gap-2">
+              <input
+                id="dunning-dry-run"
+                name="dry_run"
+                type="checkbox"
+                className="mt-0.5 h-4 w-4 rounded border-border"
+                checked={dryRun}
+                onChange={(event) => setDryRun(event.target.checked)}
+                disabled={run.isPending}
+              />
+              <div className="space-y-1">
+                <Label htmlFor="dunning-dry-run">Dry run (preview only)</Label>
+                <p className="text-xs text-muted-foreground">
+                  Uncheck to deliver the reminders through connected Zoho Mail or SMTP.
+                </p>
+              </div>
             </div>
-          </div>
-          {run.isError ? (
-            <p role="alert" className="text-sm text-destructive">
-              {apiErrorMessage(run.error)}
+            {run.isError ? (
+              <p role="alert" className="text-sm text-destructive">
+                {apiErrorMessage(run.error)}
+              </p>
+            ) : null}
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={onClose} disabled={run.isPending}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={run.isPending}>
+                {run.isPending ? <Loader2 className="animate-spin" /> : <Play />}
+                Run check
+              </Button>
+            </DialogFooter>
+          </form>
+        ) : (
+          <div className="space-y-4">
+            <p className="text-sm text-muted-foreground">
+              {result.dry_run ? 'Preview' : 'Sent'}: {result.sent_count} reminder(s) of{' '}
+              {result.candidates} candidate(s)
+              {result.skipped > 0 ? `, ${result.skipped} skipped` : ''}.
             </p>
-          ) : null}
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose} disabled={run.isPending}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={run.isPending}>
-              {run.isPending ? <Loader2 className="animate-spin" /> : <Play />}
-              Run check
-            </Button>
-          </DialogFooter>
-        </form>
+            {result.sent.length === 0 ? (
+              <p className="rounded-md border border-border bg-muted/30 p-3 text-sm">
+                No invoice currently needs a reminder.
+              </p>
+            ) : (
+              <ul className="max-h-64 space-y-2 overflow-y-auto" aria-label="Dunning preview list">
+                {result.sent.map((item) => (
+                  <li
+                    key={`${item.invoice_id}-${item.level}`}
+                    className="rounded-md border border-border p-2.5 text-sm"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-medium">{item.invoice_number}</span>
+                      <Badge variant="warning">Level {item.level}</Badge>
+                    </div>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {item.recipient} · {item.amount_due} · {item.days_overdue} day(s) overdue
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <DialogFooter>
+              <Button type="button" onClick={close}>
+                Close
+              </Button>
+            </DialogFooter>
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   )
@@ -265,6 +318,7 @@ export function InvoicesPage() {
   const [downloading, setDownloading] = React.useState<string | null>(null)
   const [payingInvoice, setPayingInvoice] = React.useState<Invoice | null>(null)
   const [creatingInvoice, setCreatingInvoice] = React.useState(false)
+  const [standaloneOpen, setStandaloneOpen] = React.useState(false)
   const [dunningOpen, setDunningOpen] = React.useState(false)
   const [detailInvoice, setDetailInvoice] = React.useState<{
     id: string
@@ -323,10 +377,21 @@ export function InvoicesPage() {
         actions={
           <div className="flex flex-wrap gap-2">
             {canCreateInvoice ? (
-              <Button type="button" size="sm" onClick={() => setCreatingInvoice(true)}>
-                <FilePlus2 />
-                Create Invoice from Offer
-              </Button>
+              <>
+                <Button type="button" size="sm" onClick={() => setCreatingInvoice(true)}>
+                  <FilePlus2 />
+                  Create Invoice from Offer
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setStandaloneOpen(true)}
+                >
+                  <FilePlus2 />
+                  New Standalone Invoice
+                </Button>
+              </>
             ) : null}
             {canMarkPaid ? (
               <Button
@@ -406,7 +471,7 @@ export function InvoicesPage() {
           title="No invoices found"
           description={
             status === null
-              ? 'Invoices are created from approved customer offers. Approve an offer to issue the first invoice.'
+              ? 'Create an invoice directly or from an approved customer offer to issue the first invoice.'
               : 'No invoices match the selected status filter.'
           }
           hint="Every invoice carries a gapless number and a hash-chained event log."
@@ -687,6 +752,13 @@ export function InvoicesPage() {
         <GenerateInvoiceDialog
           onClose={() => setCreatingInvoice(false)}
           onCreated={() => setCreatingInvoice(false)}
+        />
+      ) : null}
+
+      {standaloneOpen ? (
+        <StandaloneInvoiceDialog
+          onClose={() => setStandaloneOpen(false)}
+          onCreated={() => setStandaloneOpen(false)}
         />
       ) : null}
 

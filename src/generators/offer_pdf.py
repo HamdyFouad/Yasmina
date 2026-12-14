@@ -39,9 +39,13 @@ _LIGHT = colors.HexColor("#f3f4f6")
 _BORDER = colors.HexColor("#d1d5db")
 
 _STATUS_LABELS = {
+    CustomerOfferStatus.DRAFT: "DRAFT / Entwurf (Vorschau)",
+    CustomerOfferStatus.PENDING_APPROVAL: "PENDING_APPROVAL / Zur Freigabe",
     CustomerOfferStatus.APPROVED: "Freigegeben / Approved",
+    CustomerOfferStatus.REJECTED: "Abgelehnt / Rejected",
     CustomerOfferStatus.SENT: "Versendet / Sent",
     CustomerOfferStatus.ACCEPTED: "Angenommen / Won",
+    CustomerOfferStatus.EXPIRED: "Abgelaufen / Expired",
 }
 
 _UNIT_LABELS = {

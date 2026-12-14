@@ -1902,6 +1902,64 @@ class PrivateProcurementService:
             logger.warning("private status audit failed", exc_info=True)
         return private_opportunity_payload(row)
 
+    async def rfq_tender(
+        self,
+        opportunity_id: UUID,
+        *,
+        actor: str,
+        owner: str | None = None,
+    ) -> Any:
+        """Build an ephemeral Tender context for a direct private-sector RFQ."""
+
+        row = await self.repository.get(opportunity_id)
+        if row is None:
+            raise LookupError("private opportunity not found")
+        resolved_title = (row.title or f"{row.company_name} – Private RFQ").strip()[:512]
+        resolved_buyer = row.company_name
+        resolved_description = row.description
+        resolved_cpvs = list(row.cpv_codes or [])
+        resolved_deadline = None
+        if row.deadline_date is not None:
+            resolved_deadline = datetime(
+                row.deadline_date.year,
+                row.deadline_date.month,
+                row.deadline_date.day,
+                23,
+                59,
+                tzinfo=UTC,
+            )
+        default_short = (
+            resolved_title or ", ".join(row.matched_keywords or []) or f"Supply inquiry – {resolved_buyer}"
+        )[:512]
+        return build_manual_tender(
+            title=resolved_title,
+            description=resolved_description,
+            buyer_name=resolved_buyer,
+            buyer_email=row.contact_email,
+            source_portal="PRIVATE_SECTOR",
+            source_reference=row.source_url[:256] if row.source_url else "PRIVATE_SECTOR",
+            deadline_at=resolved_deadline,
+            cpv_codes=resolved_cpvs,
+            bundesland=row.bundesland,
+            owner=owner or actor,
+            positions=[
+                {
+                    "pos_nr": "1",
+                    "short_text": default_short,
+                    "long_text": resolved_description,
+                    "quantity": Decimal("1"),
+                    "unit": "STUECK",
+                    "cpv_code": resolved_cpvs[0] if resolved_cpvs else None,
+                }
+            ],
+            extra_metadata={
+                "private_opportunity_id": str(row.id),
+                "private_record_type": _enum_value(row.record_type),
+                "detail_url": row.source_url,
+                "ephemeral_rfq_context": True,
+            },
+        )
+
     async def convert_to_tender(
         self,
         opportunity_id: UUID,
@@ -1911,6 +1969,7 @@ class PrivateProcurementService:
         title: str | None = None,
         description: str | None = None,
         buyer_name: str | None = None,
+        buyer_email: str | None = None,
         deadline_at: datetime | None = None,
         cpv_codes: Sequence[str] | None = None,
         bundesland: str | None = None,
@@ -1972,7 +2031,7 @@ class PrivateProcurementService:
             title=resolved_title,
             description=resolved_description,
             buyer_name=resolved_buyer,
-            buyer_email=row.contact_email,
+            buyer_email=buyer_email if buyer_email is not None else row.contact_email,
             source_portal="PRIVATE_SECTOR",
             source_reference=row.source_url[:256] if row.source_url else "PRIVATE_SECTOR",
             deadline_at=resolved_deadline,

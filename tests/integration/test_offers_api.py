@@ -1063,15 +1063,16 @@ def test_approved_offer_pdf_is_branded_and_audited(api: Any) -> None:
     assert api.audit.event_types() == [AuditEventType.OFFER_PDF_GENERATED]
 
 
-def test_draft_offer_pdf_is_rejected(api: Any) -> None:
+def test_draft_offer_pdf_is_available_as_preview(api: Any) -> None:
     draft = make_offer(offer_number="AN-2026-1010")
     api.repository.offers[draft.offer_number] = draft
 
     response = api.client.get(f"/api/v1/offers/{draft.id}/pdf", headers=auth(VIEWER))
 
-    assert response.status_code == 409
-    assert "approved" in response.text
-    assert api.audit.events == []
+    assert response.status_code == 200, response.text
+    assert response.content.startswith(b"%PDF-")
+    assert response.headers["content-type"] == "application/pdf"
+    assert api.audit.events[-1]["event_type"].value == "OFFER_PDF_GENERATED"
 
 
 def test_external_send_marks_the_offer_sent(api: Any) -> None:

@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -78,7 +78,7 @@ class DunningCandidate:
 @dataclass(frozen=True, slots=True)
 class StoredInvoice:
     id: UUID
-    offer_id: UUID
+    offer_id: UUID | None
     invoice: Invoice
     status: InvoiceStatus
     paid_amount: Decimal
@@ -89,11 +89,13 @@ class StoredInvoice:
     dunning_last_sent_at: datetime | None
     vat_breakdown: tuple[dict[str, str], ...]
     artifacts: dict[str, Any]
+    owner: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "id": str(self.id),
-            "offer_id": str(self.offer_id),
+            "offer_id": str(self.offer_id) if self.offer_id is not None else None,
+            "owner": self.owner,
             "invoice_number": self.invoice.invoice_number,
             "issue_date": self.invoice.issue_date.isoformat(),
             "due_date": self.invoice.due_date.isoformat(),
@@ -210,6 +212,7 @@ def _stored(orm: InvoiceORM) -> StoredInvoice:
         dunning_last_sent_at=orm.dunning_last_sent_at,
         vat_breakdown=tuple(dict(item) for item in (orm.vat_breakdown or [])),
         artifacts=dict(orm.artifacts or {}),
+        owner=orm.owner,
     )
 
 
@@ -264,10 +267,15 @@ class InvoiceRepository:
     ) -> Select[Any]:
         statement = select(InvoiceORM)
         if owner is not None:
-            statement = statement.join(
+            statement = statement.outerjoin(
                 CustomerOfferORM,
                 InvoiceORM.offer_id == CustomerOfferORM.id,
-            ).where(CustomerOfferORM.owner == owner)
+            ).where(
+                or_(
+                    CustomerOfferORM.owner == owner,
+                    InvoiceORM.owner == owner,
+                )
+            )
         if status is not None:
             statement = statement.where(InvoiceORM.status == status)
         return statement
@@ -317,8 +325,9 @@ class InvoiceRepository:
         self,
         invoice: Invoice,
         *,
-        offer_id: UUID,
+        offer_id: UUID | None,
         actor: str | None = None,
+        owner: str | None = None,
         allow_reissue: bool = False,
     ) -> StoredInvoice:
         """Allocate the next number and persist the invoice in one transaction.
@@ -329,7 +338,7 @@ class InvoiceRepository:
         fully credited.
         """
 
-        existing = await self.get_by_offer(offer_id)
+        existing = await self.get_by_offer(offer_id) if offer_id is not None else None
         if existing is not None and not (
             allow_reissue and existing.status in {InvoiceStatus.CANCELLED, InvoiceStatus.CREDITED}
         ):
@@ -340,7 +349,7 @@ class InvoiceRepository:
         try:
             number, sequence = await self._allocate_number(invoice.issue_date.year)
             numbered = invoice.model_copy(update={"invoice_number": number})
-            row = self._to_orm(numbered, offer_id=offer_id, sequence=sequence)
+            row = self._to_orm(numbered, offer_id=offer_id, sequence=sequence, owner=owner)
             self.session.add(row)
             await self.session.flush()
             await InvoiceEventRepository(self.session).append(
@@ -350,7 +359,7 @@ class InvoiceRepository:
                 amount=row.total_gross,
                 reference=row.invoice_number,
                 payload={
-                    "offer_id": str(offer_id),
+                    "offer_id": str(offer_id) if offer_id is not None else None,
                     "invoice_year": row.invoice_year,
                     "sequence_number": row.sequence_number,
                     "total_net": format(row.total_net, "f"),
@@ -390,10 +399,18 @@ class InvoiceRepository:
         await self.session.flush()
         return f"INV-{year}-{row.last_value:04d}", row.last_value
 
-    def _to_orm(self, invoice: Invoice, *, offer_id: UUID, sequence: int) -> InvoiceORM:
+    def _to_orm(
+        self,
+        invoice: Invoice,
+        *,
+        offer_id: UUID | None,
+        sequence: int,
+        owner: str | None = None,
+    ) -> InvoiceORM:
         breakdown = vat_breakdown(invoice.lines)
         row = InvoiceORM(
             offer_id=offer_id,
+            owner=owner,
             invoice_number=invoice.invoice_number,
             invoice_year=invoice.issue_date.year,
             sequence_number=sequence,

@@ -7,8 +7,11 @@ import type {
   CustomerOffer,
   CustomerOfferStatus,
   MatchResponse,
+  OfferCreateRequest,
   OfferDetailResponse,
   OfferListResponse,
+  OfferRejectRequest,
+  OfferReviseRequest,
   OfferSendRequest,
   OfferStatusRequest,
   OfferUpdateRequest,
@@ -92,6 +95,47 @@ export async function downloadX84Bid(offerId: string, fallbackFilename: string):
   const filename = filenameFromDisposition(
     response.headers['content-disposition'],
     fallbackFilename || 'bid.x84',
+  )
+  saveBlob(response.data, filename)
+}
+
+export async function createOffer(payload: OfferCreateRequest): Promise<OfferDetailResponse> {
+  const response = await api.post<OfferDetailResponse>('/offers', payload)
+  return response.data
+}
+
+export async function reviseOffer(
+  offerId: string,
+  payload: OfferReviseRequest = {},
+): Promise<OfferDetailResponse> {
+  const response = await api.post<OfferDetailResponse>(
+    `/offers/${encodeURIComponent(offerId)}/revise`,
+    payload,
+  )
+  return response.data
+}
+
+export async function rejectPendingOffer(
+  offerId: string,
+  payload: OfferRejectRequest,
+): Promise<OfferDetailResponse> {
+  const response = await api.post<OfferDetailResponse>(
+    `/offers/${encodeURIComponent(offerId)}/reject`,
+    payload,
+  )
+  return response.data
+}
+
+export async function downloadOfferXlsx(
+  offerId: string,
+  fallbackFilename: string,
+): Promise<void> {
+  const response = await api.get<Blob>(`/offers/${encodeURIComponent(offerId)}/xlsx`, {
+    responseType: 'blob',
+  })
+  const filename = filenameFromDisposition(
+    response.headers['content-disposition'],
+    fallbackFilename || 'Leistungsverzeichnis.xlsx',
   )
   saveBlob(response.data, filename)
 }

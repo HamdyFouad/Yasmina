@@ -337,6 +337,7 @@ export function OfferCreationDialog({
   )
   const [lineMargins, setLineMargins] = React.useState<Record<string, string>>({})
   const [lineVats, setLineVats] = React.useState<Record<string, string>>({})
+  const [lineQuantities, setLineQuantities] = React.useState<Record<string, string>>({})
   const [roundToMoq, setRoundToMoq] = React.useState(false)
   const [selectedQuoteId, setSelectedQuoteId] = React.useState('auto')
   const quotes = useQuery({
@@ -409,9 +410,13 @@ export function OfferCreationDialog({
   const invalidLineOverride = tender.items.some((item) => {
     const marginText = lineMargins[item.id]?.trim()
     const vatText = lineVats[item.id]?.trim()
+    const quantityText = lineQuantities[item.id]?.trim().replace(',', '.')
     return (
       (marginText !== undefined && marginText !== '' && !Number.isFinite(Number(marginText))) ||
-      (vatText !== undefined && vatText !== '' && !['0', '0.00', '0.07', '0.19', '7', '19'].includes(vatText))
+      (vatText !== undefined && vatText !== '' && !['0', '0.00', '0.07', '0.19', '7', '19'].includes(vatText)) ||
+      (quantityText !== undefined &&
+        quantityText !== '' &&
+        (!Number.isFinite(Number(quantityText)) || Number(quantityText) <= 0))
     )
   })
   const lineOverrides = React.useMemo(
@@ -419,7 +424,8 @@ export function OfferCreationDialog({
       tender.items.flatMap((item) => {
         const marginText = lineMargins[item.id]?.trim()
         const vatText = lineVats[item.id]?.trim()
-        if (!marginText && !vatText) {
+        const quantityText = lineQuantities[item.id]?.trim().replace(',', '.')
+        if (!marginText && !vatText && !quantityText) {
           return []
         }
         return [
@@ -434,10 +440,11 @@ export function OfferCreationDialog({
                       : vatText,
                 }
               : {}),
+            ...(quantityText ? { quantity: quantityText } : {}),
           },
         ]
       }),
-    [tender.items, lineMargins, lineVats],
+    [tender.items, lineMargins, lineVats, lineQuantities],
   )
   const marginValue = margin?.value ?? null
   const freightValue = freight?.value ?? null
@@ -847,7 +854,8 @@ export function OfferCreationDialog({
               </label>
               {invalidLineOverride ? (
                 <p role="alert" className="text-xs text-destructive">
-                  Per-line margin must be a number in percent; VAT must be 0, 7 or 19.
+                  Per-line margin must be a number in percent; VAT must be 0, 7 or 19; quantity
+                  override must be greater than 0.
                 </p>
               ) : null}
               <div className="max-h-64 overflow-auto rounded-md border border-border">
@@ -898,7 +906,29 @@ export function OfferCreationDialog({
                             <span className="line-clamp-2">{item.short_text}</span>
                           </td>
                           <td className="whitespace-nowrap px-3 py-2 align-top text-xs">
-                            {formatQuantity(item.quantity)} {unitLabel(item.unit)}
+                            <div className="flex items-center gap-1">
+                              <Input
+                                id={`offer-quantity-${item.id}`}
+                                aria-label={`Quantity override for position ${item.position_number}`}
+                                className="h-8 w-24"
+                                inputMode="decimal"
+                                placeholder={item.quantity}
+                                value={lineQuantities[item.id] ?? ''}
+                                onChange={(event) =>
+                                  setLineQuantities((current) => ({
+                                    ...current,
+                                    [item.id]: event.target.value,
+                                  }))
+                                }
+                                disabled={create.isPending}
+                              />
+                              <span className="text-[11px] text-muted-foreground">
+                                {unitLabel(item.unit)}
+                              </span>
+                            </div>
+                            <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                              Tender: {formatQuantity(item.quantity)}
+                            </span>
                           </td>
                           <td className="px-3 py-2 align-top">
                             {quoteLine !== undefined ? (

@@ -21,6 +21,7 @@ from src.integrations.erpnext_client import (
 )
 from src.integrations.telegram_notifier import TelegramNotifier
 from src.models.enums import AuditEventType
+from src.repositories.credit_note_repository import CreditNoteRepository
 from src.repositories.invoice_repository import InvoiceRepository, StoredInvoice
 from src.repositories.offer_repository import OfferRepository, OfferRepositoryError
 from src.repositories.procurement_repository import ProcurementRepository
@@ -119,6 +120,7 @@ async def process_quotation_sync_jobs_once(
             jobs = QuotationSyncJobRepository(session)
             offers = OfferRepository(session)
             invoices = InvoiceRepository(session)
+            credit_notes = CreditNoteRepository(session)
             procurement = ProcurementRepository(session)
             audit = AuditService(session)
             claimed = await jobs.claim_pending(limit=batch_size, worker_id=active_worker)
@@ -138,6 +140,7 @@ async def process_quotation_sync_jobs_once(
                     settings=settings,
                     notifier=active_notifier,
                     invoices=invoices,
+                    credit_notes=credit_notes,
                     procurement=procurement,
                 )
                 summaries.append(summary)
@@ -157,6 +160,7 @@ async def _process_one(
     settings: Settings,
     notifier: TelegramNotifier | None = None,
     invoices: InvoiceRepository | None = None,
+    credit_notes: CreditNoteRepository | None = None,
     procurement: ProcurementRepository | None = None,
 ) -> dict[str, Any]:
     async def _record_failure(exc: Exception) -> dict[str, Any]:
@@ -190,6 +194,7 @@ async def _process_one(
             client=client,
             settings=settings,
             invoices=invoices,
+            credit_notes=credit_notes,
             procurement=procurement,
         )
     except ERPNextNotConfigured as exc:
@@ -314,6 +319,7 @@ async def _process_document(
     client: ERPNextClient,
     settings: Settings,
     invoices: InvoiceRepository | None,
+    credit_notes: CreditNoteRepository | None,
     procurement: ProcurementRepository | None,
 ) -> dict[str, Any]:
     if job.reference_id is None:
@@ -326,6 +332,7 @@ async def _process_document(
         offers=offers,
         client=client,
         invoices=invoices,
+        credit_notes=credit_notes,
         procurement=procurement,
     )
     if document is None:
@@ -363,6 +370,7 @@ async def _resolve_document(
     offers: OfferRepository,
     client: ERPNextClient,
     invoices: InvoiceRepository | None,
+    credit_notes: CreditNoteRepository | None,
     procurement: ProcurementRepository | None,
 ) -> tuple[str | None, Callable[[], Awaitable[ERPSyncResult]]] | None:
     """Load the source row for a queued document and return its create call."""
@@ -398,6 +406,20 @@ async def _resolve_document(
             return None
         return job.document_name, lambda: client.create_purchase_invoice(supplier_invoice)
 
+    if job.doctype == "Sales Invoice" and job.reference_type == "credit_note":
+        if credit_notes is None or invoices is None:
+            await jobs.skip(job.id, "credit note repository unavailable")
+            return None
+        note = await credit_notes.get(job.reference_id)
+        if note is None:
+            await jobs.skip(job.id, "credit note row disappeared")
+            return None
+        original_invoice = await invoices.get_by_id(note.invoice_id)
+        if original_invoice is None:
+            await jobs.skip(job.id, "invoice behind credit note disappeared")
+            return None
+        return job.document_name, lambda: client.create_credit_note(note, original_invoice)
+
     if job.doctype in {"Sales Invoice", "Payment Entry"}:
         if invoices is None:
             await jobs.skip(job.id, "invoice repository unavailable")
@@ -407,11 +429,15 @@ async def _resolve_document(
             await jobs.skip(job.id, "invoice row disappeared")
             return None
         if job.doctype == "Sales Invoice":
-            stored_offer = await offers.get(stored_invoice.offer_id)
-            if stored_offer is None:
+            stored_offer = (
+                await offers.get(stored_invoice.offer_id) if stored_invoice.offer_id is not None else None
+            )
+            if stored_invoice.offer_id is not None and stored_offer is None:
                 await jobs.skip(job.id, "offer behind invoice disappeared")
                 return None
-            return job.document_name, lambda: client.create_sales_invoice(stored_invoice, stored_offer.offer)
+            return job.document_name, lambda: client.create_sales_invoice(
+                stored_invoice, stored_offer.offer if stored_offer is not None else None
+            )
         amount = _payment_amount(job, stored_invoice)
         reference = str(job.payload.get("reference") or "") or None
         return job.document_name, lambda: client.create_payment_entry(

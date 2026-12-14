@@ -439,7 +439,8 @@ def write_x84(
     """
 
     try:
-        from pygaeb import ExchangePhase, GAEBWriter
+        from pygaeb import ExchangePhase, GAEBWriter, ItemType
+        from pygaeb.models.item import RichText
     except ImportError as exc:  # pragma: no cover - optional dependency
         raise GaebExportError("pyGAEB is not installed; install the 'parsing' extra") from exc
 
@@ -471,6 +472,42 @@ def write_x84(
 
     if matched == 0:
         raise GaebExportError("no offer line matched a GAEB position; refusing to write an empty bid")
+
+    surcharge_lines = [
+        line
+        for line in offer.lines
+        if line.tender_item_id is None and line.position_number.upper().startswith(("FREIGHT", "PALLET"))
+    ]
+    if surcharge_lines:
+        target_category = None
+        boq = getattr(getattr(getattr(document, "award", None), "boq", None), "lots", None)
+        if boq:
+            for lot in boq:
+                categories = getattr(getattr(lot, "body", None), "categories", None) or []
+                if categories:
+                    target_category = categories[0]
+                    break
+        if target_category is not None:
+            existing_positions = {str(getattr(item, "oz", "")).strip() for item in document.iter_items()}
+            for index, line in enumerate(surcharge_lines, start=1):
+                base = "ZFRACHT" if line.position_number.upper().startswith("FREIGHT") else "ZPALETT"
+                oz = base if index == 1 else f"{base}{index}"
+                suffix = 2
+                while oz in existing_positions:
+                    oz = f"{base}{index}{suffix}"
+                    suffix += 1
+                existing_positions.add(oz)
+                description = f"{line.description} ({line.position_number})"
+                target_category.add_item(
+                    oz=oz,
+                    short_text=description[:250],
+                    long_text=RichText.from_plain(description),
+                    qty=line.quantity,
+                    unit="Stk",
+                    unit_price=line.unit_price_net,
+                    total_price=line.total_net,
+                    item_type=ItemType.NORMAL,
+                )
 
     if xsd_dir is not None:
         result = GAEBWriter.validate_against_xsd(

@@ -34,11 +34,13 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { useAuth } from '@/features/auth/auth-context'
 import { CreatePurchaseOrderDialog } from '@/features/procurement/create-purchase-order-dialog'
+import { GoodsReceiptDialog } from '@/features/procurement/goods-receipt-dialog'
 import { ResolveSupplierInvoiceDialog } from '@/features/procurement/resolve-supplier-invoice-dialog'
 import { SendPurchaseOrderDialog } from '@/features/procurement/send-purchase-order-dialog'
 import { SupplierInvoiceDialog } from '@/features/procurement/supplier-invoice-dialog'
 import { apiErrorMessage } from '@/lib/api-error'
 import {
+  downloadDeliveryNotePdf,
   downloadPurchaseOrderPdf,
   fetchMarginSummaries,
   fetchProcurementHealth,
@@ -62,6 +64,7 @@ const ORDER_FILTERS: Array<{ value: PurchaseOrderStatus | 'ALL'; label: string }
   { value: 'DRAFT', label: 'Draft' },
   { value: 'SENT', label: 'Sent' },
   { value: 'CONFIRMED', label: 'Confirmed' },
+  { value: 'PARTIALLY_DELIVERED', label: 'Partially delivered' },
   { value: 'DELIVERED', label: 'Delivered' },
   { value: 'CANCELLED', label: 'Cancelled' },
 ]
@@ -153,7 +156,11 @@ export function ProcurementPage() {
   const [createOpen, setCreateOpen] = React.useState(false)
   const [invoiceFor, setInvoiceFor] = React.useState<PurchaseOrder | null>(null)
   const [sendingOrder, setSendingOrder] = React.useState<PurchaseOrder | null>(null)
+  const [receivingOrder, setReceivingOrder] = React.useState<PurchaseOrder | null>(null)
   const [downloadingPdf, setDownloadingPdf] = React.useState<string | null>(null)
+  const [downloadingDeliveryNote, setDownloadingDeliveryNote] = React.useState<string | null>(
+    null,
+  )
   const [resolvingInvoice, setResolvingInvoice] = React.useState<{
     invoice: SupplierInvoice
     resolution: 'approve' | 'reject'
@@ -251,6 +258,20 @@ export function ProcurementPage() {
     invalidateProcurement()
   }
 
+  const handleDownloadDeliveryNote = async (order: PurchaseOrder): Promise<void> => {
+    setDownloadingDeliveryNote(order.id)
+    try {
+      await downloadDeliveryNotePdf(order.id, `Lieferschein-${order.po_number}.pdf`)
+      toast.success(`Delivery note for ${order.po_number} downloaded`)
+    } catch (error) {
+      toast.error('Could not download the delivery note PDF', {
+        description: apiErrorMessage(error),
+      })
+    } finally {
+      setDownloadingDeliveryNote(null)
+    }
+  }
+
   const handleDownloadPdf = async (order: PurchaseOrder): Promise<void> => {
     setDownloadingPdf(order.id)
     try {
@@ -326,8 +347,13 @@ export function ProcurementPage() {
           />
           <MetricCard
             label="Awaiting delivery"
-            value={orderRows.filter((order) => order.status === 'CONFIRMED').length}
-            hint="Confirmed orders on this page that are not delivered yet."
+            value={
+              orderRows.filter(
+                (order) =>
+                  order.status === 'CONFIRMED' || order.status === 'PARTIALLY_DELIVERED',
+              ).length
+            }
+            hint="Confirmed or partially delivered orders on this page."
             tone="warning"
           />
           </div>
@@ -619,6 +645,19 @@ export function ProcurementPage() {
                                 </Button>
                               ))
                             : null}
+                          {canWrite &&
+                          ['SENT', 'CONFIRMED', 'PARTIALLY_DELIVERED'].includes(order.status) ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              aria-label={`Record goods receipt for ${order.po_number}`}
+                              onClick={() => setReceivingOrder(order)}
+                            >
+                              <Truck />
+                              Goods receipt
+                            </Button>
+                          ) : null}
                           {canWrite && order.status === 'DRAFT' ? (
                             <Button
                               type="button"
@@ -644,6 +683,21 @@ export function ProcurementPage() {
                               <Download />
                             )}
                             PDF
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={downloadingDeliveryNote === order.id}
+                            aria-label={`Download delivery note PDF for ${order.po_number}`}
+                            onClick={() => void handleDownloadDeliveryNote(order)}
+                          >
+                            {downloadingDeliveryNote === order.id ? (
+                              <RefreshCw className="animate-spin" />
+                            ) : (
+                              <Truck />
+                            )}
+                            Delivery note
                           </Button>
                           {canWrite && order.status !== 'CANCELLED' ? (
                             <Button
@@ -1019,6 +1073,17 @@ export function ProcurementPage() {
           onClose={() => setSendingOrder(null)}
           onSent={() => {
             setSendingOrder(null)
+            invalidateProcurement()
+          }}
+        />
+      ) : null}
+      {receivingOrder !== null ? (
+        <GoodsReceiptDialog
+          key={receivingOrder.id}
+          purchaseOrder={receivingOrder}
+          onClose={() => setReceivingOrder(null)}
+          onRecorded={() => {
+            setReceivingOrder(null)
             invalidateProcurement()
           }}
         />

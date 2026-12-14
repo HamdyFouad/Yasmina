@@ -8,6 +8,7 @@ import {
   Mail,
   MapPin,
   Play,
+  RadioTower,
   Search,
   ShieldCheck,
   Sparkles,
@@ -66,6 +67,7 @@ import { PrivatePurchasesImportDialog } from '@/features/private-purchases/priva
 import { PrivateSourceDialog } from '@/features/private-purchases/private-source-dialog'
 import { CreateManualTenderDialog } from '@/features/tenders/create-manual-tender-dialog'
 import { CpvFilter } from '@/features/tenders/cpv-filter'
+import { DispatchRfqDialog } from '@/features/tenders/dispatch-rfq-dialog'
 import { useCpvFilterState } from '@/features/tenders/use-cpv-filter-state'
 import { apiErrorMessage } from '@/lib/api-error'
 import { BUNDESLAENDER } from '@/lib/bundeslaender'
@@ -220,6 +222,7 @@ function OpportunityDetailSheet({
   opportunity,
   onClose,
   onDraft,
+  onDispatchRfq,
   onConvertToTender,
   onPromoteCustomer,
   onPromoteSupplier,
@@ -233,6 +236,7 @@ function OpportunityDetailSheet({
   opportunity: PrivateOpportunity
   onClose: () => void
   onDraft: () => void
+  onDispatchRfq: () => void
   onConvertToTender: () => void
   onPromoteCustomer: () => void
   onPromoteSupplier: () => void
@@ -430,6 +434,16 @@ function OpportunityDetailSheet({
                 <Users aria-hidden="true" />
                 {opportunity.linked_customer_id ? 'Added to Customers' : 'Add to Customers'}
               </Button>
+              <Button
+                type="button"
+                variant="outline"
+                aria-label={`Dispatch RFQ for ${opportunity.company_name}`}
+                onClick={onDispatchRfq}
+                disabled={pending}
+              >
+                <RadioTower aria-hidden="true" />
+                Dispatch RFQ
+              </Button>
               {opportunity.linked_tender_id ? null : (
                 <Button
                   type="button"
@@ -618,6 +632,7 @@ export function PrivatePurchasesPage() {
   const [page, setPage] = React.useState(0)
   const [selected, setSelected] = React.useState<PrivateOpportunity | null>(null)
   const [convertOpportunity, setConvertOpportunity] = React.useState<PrivateOpportunity | null>(null)
+  const [rfqOpportunity, setRfqOpportunity] = React.useState<PrivateOpportunity | null>(null)
   const [draftOpportunity, setDraftOpportunity] = React.useState<PrivateOpportunity | null>(null)
   const [draft, setDraft] = React.useState<PrivateDraftResponse | null>(null)
   const [importOpen, setImportOpen] = React.useState(false)
@@ -1271,6 +1286,10 @@ export function PrivatePurchasesPage() {
           opportunity={selected}
           onClose={() => setSelected(null)}
           onDraft={() => openDraft(selected)}
+          onDispatchRfq={() => {
+            setRfqOpportunity(selected)
+            setSelected(null)
+          }}
           onConvertToTender={() => setConvertOpportunity(selected)}
           onPromoteCustomer={() => customerPromotion.mutate(selected.id)}
           onPromoteSupplier={() => supplierPromotion.mutate(selected.id)}
@@ -1302,6 +1321,14 @@ export function PrivatePurchasesPage() {
             setConvertOpportunity(null)
             navigate(`/tenders?tender=${tenderId}`)
           }}
+        />
+      ) : null}
+
+      {rfqOpportunity !== null ? (
+        <DispatchRfqDialog
+          key={rfqOpportunity.id}
+          privateOpportunity={rfqOpportunity}
+          onClose={() => setRfqOpportunity(null)}
         />
       ) : null}
 

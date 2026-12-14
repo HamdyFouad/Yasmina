@@ -5,6 +5,7 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  Mail,
   RefreshCw,
   ShieldCheck,
   Unlock,
@@ -37,6 +38,7 @@ import {
   issueUserPasswordReset,
   lockUser,
   unlockUser,
+  updateUserEmail,
   updateUserRoles,
 } from '@/lib/users-api'
 import { formatDateTime, titleCase } from '@/lib/utils'
@@ -523,10 +525,86 @@ function LockDialog({
   )
 }
 
+function EditEmailDialog({ user, onClose }: { user: UserSummary; onClose: () => void }) {
+  const queryClient = useQueryClient()
+  const [email, setEmail] = React.useState(user.email ?? '')
+  const [error, setError] = React.useState<string | null>(null)
+
+  const update = useMutation({
+    mutationFn: () => {
+      if (!EMAIL_RE.test(email.trim())) {
+        throw new Error('Enter a valid e-mail address like name@example.com.')
+      }
+      return updateUserEmail(user.username, email.trim())
+    },
+    onSuccess: async (updated) => {
+      toast.success('E-mail updated', {
+        description: `${updated.username}: ${updated.email ?? '—'}`,
+      })
+      await queryClient.invalidateQueries({ queryKey: ['auth', 'users'] })
+      onClose()
+    },
+    onError: (mutationError) => setError(apiErrorMessage(mutationError)),
+  })
+
+  const handleSubmit = (event: React.FormEvent<HTMLFormElement>): void => {
+    event.preventDefault()
+    setError(null)
+    try {
+      update.mutate()
+    } catch (validationError) {
+      setError(
+        validationError instanceof Error ? validationError.message : 'Invalid e-mail.',
+      )
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => (!open ? onClose() : undefined)}>
+      <DialogContent>
+        <form className="space-y-4" onSubmit={handleSubmit}>
+          <DialogHeader>
+            <DialogTitle>Edit e-mail for {user.username}</DialogTitle>
+            <DialogDescription>
+              Used for password-reset delivery and account notifications.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5">
+            <Label htmlFor="edit-user-email">E-mail</Label>
+            <Input
+              id="edit-user-email"
+              type="email"
+              required
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              disabled={update.isPending}
+            />
+          </div>
+          {error !== null ? (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          ) : null}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose} disabled={update.isPending}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={update.isPending}>
+              {update.isPending ? <Loader2 className="animate-spin" /> : <Mail />}
+              Save e-mail
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 export function UsersPage() {
   const { user: currentUser } = useAuth()
   const captionId = React.useId()
   const [createOpen, setCreateOpen] = React.useState(false)
+  const [emailTarget, setEmailTarget] = React.useState<UserSummary | null>(null)
   const [rolesTarget, setRolesTarget] = React.useState<UserSummary | null>(null)
   const [resetTarget, setResetTarget] = React.useState<UserSummary | null>(null)
   const [lockTarget, setLockTarget] = React.useState<{ user: UserSummary; lock: boolean } | null>(
@@ -709,6 +787,16 @@ export function UsersPage() {
                             type="button"
                             variant="ghost"
                             size="sm"
+                            aria-label={`Edit e-mail for ${row.username}`}
+                            onClick={() => setEmailTarget(row)}
+                          >
+                            <Mail aria-hidden="true" />
+                            Email
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
                             aria-label={`Force password reset for ${row.username}`}
                             onClick={() => setResetTarget(row)}
                           >
@@ -757,6 +845,13 @@ export function UsersPage() {
       </p>
 
       {createOpen ? <CreateUserDialog onClose={() => setCreateOpen(false)} /> : null}
+      {emailTarget !== null ? (
+        <EditEmailDialog
+          key={emailTarget.username}
+          user={emailTarget}
+          onClose={() => setEmailTarget(null)}
+        />
+      ) : null}
       {rolesTarget !== null ? (
         <EditRolesDialog user={rolesTarget} onClose={() => setRolesTarget(null)} />
       ) : null}

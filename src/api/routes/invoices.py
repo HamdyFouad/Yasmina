@@ -21,6 +21,7 @@ from src.api.deps import (
 from src.api.invoices import (
     InvoiceWiringError,
     create_invoice_from_offer,
+    create_standalone_invoice,
     invoice_company_status,
 )
 from src.api.schemas import (
@@ -53,7 +54,7 @@ from src.repositories.offer_repository import OfferRepository
 from src.repositories.quotation_sync_repository import QuotationSyncJobRepository
 from src.services.audit_service import AuditService, AuditServiceError
 from src.services.credit_note_documents import generate_credit_note_documents
-from src.services.dunning import DunningError, run_dunning
+from src.services.dunning import DunningError, DunningRouter, run_dunning
 from src.services.email_accounts import (
     EmailAccountService,
     EmailAccountServiceError,
@@ -68,7 +69,9 @@ router = APIRouter(prefix="/invoices", tags=["invoices"])
 
 
 def _is_sales_only(principal: Principal) -> bool:
-    return principal.has_any((Role.SALES,)) and not principal.has_any((Role.ADMIN, Role.VIEWER))
+    return principal.has_any((Role.SALES,)) and not principal.has_any(
+        (Role.ADMIN, Role.VIEWER, Role.APPROVER)
+    )
 
 
 async def _authorize(
@@ -77,6 +80,13 @@ async def _authorize(
     offers: OfferRepository,
 ) -> None:
     if not _is_sales_only(principal):
+        return
+    if invoice.offer_id is None:
+        if invoice.owner != principal.sub:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="sales users may only access their own invoices",
+            )
         return
     offer = await offers.get(invoice.offer_id)
     if offer is None or offer.offer.owner != principal.sub:
@@ -109,7 +119,7 @@ async def list_invoices(
     offset: int = Query(default=0, ge=0),
     invoice_status: InvoiceStatus | None = Query(default=None, alias="status"),
     repository: InvoiceRepository = Depends(get_invoice_repository),
-    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.APPROVER, Role.VIEWER, Role.ADMIN)),
 ) -> dict[str, Any]:
     owner = principal.sub if _is_sales_only(principal) else None
     invoices = await repository.list(
@@ -148,33 +158,44 @@ async def create_invoice(
     audit: AuditService = Depends(get_audit_service),
     principal: Principal = Depends(require_roles(Role.SALES, Role.ADMIN)),
 ) -> dict[str, Any]:
-    """Issue a ZUGFeRD/XRechnung invoice for an approved/sent/accepted offer."""
+    """Issue a ZUGFeRD/XRechnung invoice from an offer or explicit line items."""
 
-    offer = await offers.get(payload.offer_id)
-    if offer is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="offer not found")
-    _authorize_offer(offer.offer, principal)
-    if offer.offer.status not in {
-        CustomerOfferStatus.APPROVED,
-        CustomerOfferStatus.SENT,
-        CustomerOfferStatus.ACCEPTED,
-    }:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                "an e-invoice can only be created from an approved, sent or accepted offer; "
-                f"this offer is {offer.offer.status.value}"
-            ),
-        )
+    offer = None
+    if payload.offer_id is not None:
+        offer = await offers.get(payload.offer_id)
+        if offer is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="offer not found")
+        _authorize_offer(offer.offer, principal)
+        if offer.offer.status not in {
+            CustomerOfferStatus.APPROVED,
+            CustomerOfferStatus.SENT,
+            CustomerOfferStatus.ACCEPTED,
+        }:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "an e-invoice can only be created from an approved, sent or accepted offer; "
+                    f"this offer is {offer.offer.status.value}"
+                ),
+            )
     try:
-        stored, artifacts = await create_invoice_from_offer(
-            offer.offer,
-            settings,
-            payload,
-            storage,
-            invoice_repository=repository,
-            actor=principal.sub,
-        )
+        if offer is not None:
+            stored, artifacts = await create_invoice_from_offer(
+                offer.offer,
+                settings,
+                payload,
+                storage,
+                invoice_repository=repository,
+                actor=principal.sub,
+            )
+        else:
+            stored, artifacts = await create_standalone_invoice(
+                payload,
+                settings,
+                storage,
+                invoice_repository=repository,
+                actor=principal.sub,
+            )
     except InvoiceWiringError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -186,6 +207,10 @@ async def create_invoice(
             detail=str(exc),
         ) from exc
 
+    stored_buyer = getattr(stored.invoice, "buyer", None)
+    buyer_name = getattr(stored_buyer, "name", None) or (
+        offer.offer.customer_name if offer is not None else payload.buyer_name
+    )
     try:
         await audit.append(
             event_type=AuditEventType.INVOICE_ISSUED,
@@ -194,8 +219,10 @@ async def create_invoice(
             entity_id=str(stored.id),
             payload={
                 "invoice_number": stored.invoice.invoice_number,
-                "offer_id": str(offer.offer.id),
-                "offer_number": offer.offer.offer_number,
+                "offer_id": str(offer.offer.id) if offer is not None else None,
+                "offer_number": offer.offer.offer_number if offer is not None else None,
+                "buyer_name": buyer_name,
+                "standalone": offer is None,
                 "total_gross": str(stored.invoice.total_gross),
                 "artifacts": sorted(artifacts),
             },
@@ -213,7 +240,8 @@ async def create_invoice(
         reference_type="customer_invoice",
         reference_id=stored.id,
         reference=stored.invoice.invoice_number,
-        offer_id=offer.offer.id,
+        offer_id=offer.offer.id if offer is not None else None,
+        payload={"standalone": offer is None},
     )
     return {
         "invoice": stored.as_dict(),
@@ -269,6 +297,7 @@ async def run_invoice_dunning(
     payload: InvoiceDunningRunPayload,
     settings: Settings = Depends(get_app_settings),
     repository: InvoiceRepository = Depends(get_invoice_repository),
+    email_service: EmailAccountService = Depends(get_email_account_service),
     audit: AuditService = Depends(get_audit_service),
     principal: Principal = Depends(require_roles(Role.ADMIN)),
 ) -> dict[str, Any]:
@@ -282,7 +311,7 @@ async def run_invoice_dunning(
     try:
         result = await run_dunning(
             repository,
-            SmtpNotifier(settings),
+            DunningRouter(settings, email_service=email_service, smtp=SmtpNotifier(settings)),
             first_reminder_days=settings.dunning_reminder_1_days,
             second_reminder_days=settings.dunning_reminder_2_days,
             today=today,
@@ -319,7 +348,7 @@ async def get_invoice(
     invoice_id: UUID,
     repository: InvoiceRepository = Depends(get_invoice_repository),
     offers: OfferRepository = Depends(get_offer_repository),
-    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.APPROVER, Role.VIEWER, Role.ADMIN)),
 ) -> dict[str, Any]:
     invoice = await repository.get_by_id(invoice_id)
     if invoice is None:
@@ -339,7 +368,7 @@ async def download_invoice_document(
     repository: InvoiceRepository = Depends(get_invoice_repository),
     offers: OfferRepository = Depends(get_offer_repository),
     storage: MinioObjectStorage = Depends(get_object_storage),
-    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.APPROVER, Role.VIEWER, Role.ADMIN)),
 ) -> Response:
     """Download the ZUGFeRD PDF or XRechnung XML for an invoice.
 
@@ -362,12 +391,17 @@ async def download_invoice_document(
             detail="unknown document format; use zugferd or xrechnung",
         )
     extension, media_type = formats[document_format]
-    offer = await offers.get(invoice.offer_id)
-    if offer is None:
+    offer = await offers.get(invoice.offer_id) if invoice.offer_id is not None else None
+    if invoice.offer_id is not None and offer is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="invoice offer not found")
-    object_name = _stored_object_name(invoice, document_format) or object_name_for_invoice(
-        offer.offer.offer_number, extension
-    )
+    object_name = _stored_object_name(invoice, document_format)
+    if object_name is None:
+        if offer is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="invoice document has not been generated",
+            )
+        object_name = object_name_for_invoice(offer.offer.offer_number, extension)
     try:
         if not await storage.exists(object_name):
             raise HTTPException(
@@ -393,7 +427,7 @@ async def list_invoice_events(
     invoice_id: UUID,
     repository: InvoiceRepository = Depends(get_invoice_repository),
     offers: OfferRepository = Depends(get_offer_repository),
-    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.APPROVER, Role.VIEWER, Role.ADMIN)),
 ) -> dict[str, Any]:
     invoice = await repository.get_by_id(invoice_id)
     if invoice is None:
@@ -495,14 +529,15 @@ async def email_invoice(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="the invoice buyer has no e-mail address",
         )
-    offer = await offers.get(invoice.offer_id)
-    if offer is None:
+    offer = await offers.get(invoice.offer_id) if invoice.offer_id is not None else None
+    if invoice.offer_id is not None and offer is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="offer not found")
+    fallback_reference = offer.offer.offer_number if offer is not None else invoice.invoice.invoice_number
     object_names = {
         "zugferd": _stored_object_name(invoice, "zugferd")
-        or object_name_for_invoice(offer.offer.offer_number, "pdf"),
+        or object_name_for_invoice(fallback_reference, "pdf"),
         "xrechnung": _stored_object_name(invoice, "xrechnung")
-        or object_name_for_invoice(offer.offer.offer_number, "xml"),
+        or object_name_for_invoice(fallback_reference, "xml"),
     }
     try:
         if not all([await storage.exists(name) for name in object_names.values()]):
@@ -532,7 +567,7 @@ async def email_invoice(
                     f"Please find invoice {invoice.invoice.invoice_number} attached."
                 ),
                 actor=principal.sub,
-                tender_id=offer.offer.tender_id,
+                tender_id=offer.offer.tender_id if offer is not None else None,
                 attachments=(
                     OutboundAttachment(
                         filename=f"{invoice.invoice.invoice_number}.pdf",
@@ -592,9 +627,11 @@ async def email_invoice(
 async def generate_invoice_credit(
     invoice_id: UUID,
     payload: InvoiceCreditPayload,
+    settings: Settings = Depends(get_app_settings),
     repository: CreditNoteRepository = Depends(get_credit_note_repository),
     invoices: InvoiceRepository = Depends(get_invoice_repository),
     storage: MinioObjectStorage = Depends(get_object_storage),
+    sync_jobs: QuotationSyncJobRepository = Depends(get_quotation_sync_repository),
     principal: Principal = Depends(require_roles(Role.ADMIN)),
 ) -> dict[str, Any]:
     try:
@@ -627,10 +664,31 @@ async def generate_invoice_credit(
                     f"the credit note was issued, but its PDF/XML documents could not be generated: {exc}"
                 ),
             ) from exc
+    note_payload = credit_note.as_dict()
+    credit_note_number = str(
+        getattr(credit_note, "credit_note_number", None) or note_payload.get("credit_note_number") or ""
+    )
+    credit_gross = getattr(credit_note, "total_gross", None) or note_payload.get("total_gross")
+    erpnext_result = await queue_erpnext_document(
+        sync_jobs,
+        settings,
+        doctype="Sales Invoice",
+        reference_type="credit_note",
+        reference_id=credit_note.id,
+        reference=credit_note_number,
+        offer_id=invoice.offer_id if invoice is not None else None,
+        payload={
+            "kind": "credit_note",
+            "invoice_id": str(invoice_id),
+            "invoice_number": invoice.invoice.invoice_number if invoice is not None else None,
+            "amount": str(credit_gross) if credit_gross is not None else None,
+        },
+    )
     return {
         "credit_note": credit_note.as_dict(),
         "invoice": invoice.as_dict() if invoice is not None else None,
         "events": await invoices.events(invoice_id),
+        "erpnext": erpnext_result,
     }
 
 
@@ -640,7 +698,7 @@ async def list_invoice_credit_notes(
     repository: CreditNoteRepository = Depends(get_credit_note_repository),
     invoices: InvoiceRepository = Depends(get_invoice_repository),
     offers: OfferRepository = Depends(get_offer_repository),
-    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.APPROVER, Role.VIEWER, Role.ADMIN)),
 ) -> dict[str, Any]:
     invoice = await invoices.get_by_id(invoice_id)
     if invoice is None:
@@ -662,7 +720,7 @@ async def download_credit_note_document(
     invoices: InvoiceRepository = Depends(get_invoice_repository),
     offers: OfferRepository = Depends(get_offer_repository),
     storage: MinioObjectStorage = Depends(get_object_storage),
-    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.APPROVER, Role.VIEWER, Role.ADMIN)),
 ) -> Response:
     invoice = await invoices.get_by_id(invoice_id)
     if invoice is None:

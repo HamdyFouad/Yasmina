@@ -29,6 +29,7 @@ from src.api.schemas import (
     RefreshTokenRequest,
     TokenRequest,
     UserCreatePayload,
+    UserEmailPayload,
     UserRolesPayload,
 )
 from src.api.security import (
@@ -500,6 +501,41 @@ async def update_user_roles(
             "username": target.username,
             "previous_roles": previous,
             "roles": [role.value for role in updated.roles],
+        },
+    )
+    return {"user": updated.as_dict()}
+
+
+@router.patch("/users/{username}/email")
+async def update_user_email(
+    username: str,
+    payload: UserEmailPayload,
+    principal: Principal = Depends(require_roles(Role.ADMIN)),
+    users: UserRepository = Depends(get_user_repository),
+    audit: AuditService = Depends(get_audit_service),
+) -> dict[str, object]:
+    """Update another account's e-mail address (admin only)."""
+
+    target = await users.get_by_username(username)
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="user not found")
+    previous = target.email
+    try:
+        updated = await users.set_email(target.id, str(payload.email))
+    except UserRepositoryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    await _audit(
+        audit,
+        AuditEventType.USER_EMAIL_CHANGED,
+        actor=principal.sub,
+        entity_id=str(target.id),
+        payload={
+            "username": target.username,
+            "previous_email": previous,
+            "email": updated.email,
         },
     )
     return {"user": updated.as_dict()}

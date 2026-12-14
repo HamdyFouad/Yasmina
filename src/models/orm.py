@@ -837,7 +837,7 @@ class PurchaseOrder(Base, TimestampMixin):
     )
 
     status: Mapped[PurchaseOrderStatus] = mapped_column(
-        _enum(PurchaseOrderStatus, "purchase_order_status"),
+        _enum(PurchaseOrderStatus, "purchase_order_status", length=32),
         nullable=False,
         default=PurchaseOrderStatus.DRAFT,
         server_default=text("'DRAFT'"),
@@ -1049,6 +1049,13 @@ class CustomerOffer(Base, TimestampMixin):
         PGUUID(as_uuid=True), primary_key=True, default=uuid4, server_default=text("gen_random_uuid()")
     )
     offer_number: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
+    parent_offer_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("customer_offers.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     customer_name: Mapped[str] = mapped_column(String(256), nullable=False)
     customer_contact_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
     customer_reference: Mapped[str | None] = mapped_column(String(128), nullable=True)
@@ -1161,6 +1168,7 @@ class CustomerOffer(Base, TimestampMixin):
             """,
             name="approval_required_for_export",
         ),
+        CheckConstraint("version >= 1", name="version_positive"),
         Index("ix_customer_offers_status", "status"),
         Index("ix_customer_offers_customer", "customer_name"),
         Index("ix_customer_offers_owner", "owner"),
@@ -1246,11 +1254,12 @@ class Invoice(Base, TimestampMixin):
     id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), primary_key=True, default=uuid4, server_default=text("gen_random_uuid()")
     )
-    offer_id: Mapped[UUID] = mapped_column(
+    offer_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
         ForeignKey("customer_offers.id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
     )
+    owner: Mapped[str | None] = mapped_column(String(128), nullable=True)
     invoice_number: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
     invoice_year: Mapped[int] = mapped_column(Integer, nullable=False)
     sequence_number: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -1316,7 +1325,7 @@ class Invoice(Base, TimestampMixin):
         JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
     )
 
-    offer: Mapped[CustomerOffer] = relationship()
+    offer: Mapped[CustomerOffer | None] = relationship()
     lines: Mapped[list[InvoiceLine]] = relationship(
         back_populates="invoice",
         cascade="all, delete-orphan",
@@ -1363,6 +1372,7 @@ class Invoice(Base, TimestampMixin):
         Index("ix_invoices_status_due", "status", "due_date"),
         Index("ix_invoices_dunning_due", "status", "due_date", "dunning_level"),
         Index("ix_invoices_issue_date", "issue_date"),
+        Index("ix_invoices_owner", "owner"),
         Index(
             "uq_invoices_active_offer",
             "offer_id",

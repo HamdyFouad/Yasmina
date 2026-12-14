@@ -482,6 +482,7 @@ async def convert_private_opportunity_to_tender(
             title=body.title,
             description=body.description,
             buyer_name=body.buyer_name,
+            buyer_email=str(body.buyer_email) if body.buyer_email else None,
             deadline_at=body.deadline_at,
             cpv_codes=body.cpv_codes,
             bundesland=body.bundesland,

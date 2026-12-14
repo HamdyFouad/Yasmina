@@ -142,6 +142,12 @@ class UserRolesPayload(BaseModel):
     roles: list[Role] = Field(min_length=1, max_length=4)
 
 
+class UserEmailPayload(BaseModel):
+    """Admin update of a user's notification/reset e-mail address."""
+
+    email: EmailStr
+
+
 class CatalogArticleCreatePayload(BaseModel):
     """Create one supplier catalogue article from the dashboard."""
 
@@ -537,11 +543,18 @@ class RFQSupplier(BaseModel):
 
 
 class RFQDispatchPayload(BaseModel):
-    tender_id: UUID
+    tender_id: UUID | None = None
+    private_purchase_id: UUID | None = None
     suppliers: list[RFQSupplier] = Field(min_length=1, max_length=200)
     response_deadline: AwareDatetime | None = None
     notes: str | None = Field(default=None, max_length=4000)
     transport: Literal["auto", "n8n", "smtp", "zoho_oauth"] = "auto"
+
+    @model_validator(mode="after")
+    def _validate_target(self) -> RFQDispatchPayload:
+        if (self.tender_id is None) == (self.private_purchase_id is None):
+            raise ValueError("exactly one of tender_id or private_purchase_id is required")
+        return self
 
 
 class SupplierQuoteCallbackPayload(BaseModel):
@@ -623,6 +636,7 @@ class ConvertPrivateToTenderPayload(BaseModel):
     title: str | None = Field(default=None, max_length=512)
     description: str | None = Field(default=None, max_length=16_000)
     buyer_name: str | None = Field(default=None, max_length=256)
+    buyer_email: EmailStr | None = None
     deadline_at: datetime | None = None
     cpv_codes: list[str] | None = Field(default=None, max_length=50)
     bundesland: str | None = Field(default=None, max_length=64)
@@ -781,6 +795,65 @@ class OfferStatusPayload(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
 
 
+class OfferCreateLinePayload(BaseModel):
+    """One freely entered line for a standalone DRAFT offer."""
+
+    position_number: str = Field(min_length=1, max_length=64)
+    description: str = Field(min_length=1, max_length=512)
+    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
+    unit: UnitOfMeasure = UnitOfMeasure.STUECK
+    cost_unit_price_net: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4)
+    unit_price_net: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4)
+    margin_rate: Decimal | None = Field(default=None, ge=0, le=5, max_digits=6, decimal_places=4)
+    vat_rate: Decimal | None = Field(default=None, ge=0, le=1, max_digits=6, decimal_places=4)
+
+    @model_validator(mode="after")
+    def _validate_price_input(self) -> OfferCreateLinePayload:
+        if self.cost_unit_price_net is None and self.unit_price_net is None:
+            raise ValueError("each line requires cost_unit_price_net or unit_price_net")
+        return self
+
+
+class OfferCreatePayload(BaseModel):
+    """Create a standalone DRAFT offer without a source tender."""
+
+    customer_name: str = Field(min_length=1, max_length=256)
+    offer_number: str | None = Field(default=None, max_length=128)
+    customer_contact_email: EmailStr | None = None
+    customer_reference: str | None = Field(default=None, max_length=128)
+    valid_until: date | None = None
+    margin_rate: Decimal = Field(default=Decimal("0.15"), ge=0, le=5, max_digits=6, decimal_places=4)
+    vat_rate: Decimal = Field(default=Decimal("0.19"), ge=0, le=1, max_digits=6, decimal_places=4)
+    freight_flat_net: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=18, decimal_places=2)
+    pallet_unit_net: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=18, decimal_places=2)
+    pallet_count: int = Field(default=0, ge=0, le=10_000)
+    payment_terms: str | None = Field(default=None, max_length=256)
+    delivery_terms: str | None = Field(default=None, max_length=256)
+    notes: str | None = Field(default=None, max_length=8000)
+    lines: list[OfferCreateLinePayload] = Field(min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def _validate_unique_positions(self) -> OfferCreatePayload:
+        positions = [line.position_number for line in self.lines]
+        if len(positions) != len(set(positions)):
+            raise ValueError("position_number values must be unique")
+        return self
+
+
+class OfferRevisePayload(BaseModel):
+    """Clone an existing offer into a new DRAFT version."""
+
+    offer_number: str | None = Field(default=None, max_length=128)
+    valid_until: date | None = None
+
+
+class OfferRejectPayload(BaseModel):
+    """Reject or return a PENDING_APPROVAL offer with a mandatory reason."""
+
+    reason: str = Field(min_length=3, max_length=2000)
+    return_to_draft: bool = False
+
+
 class PurchaseOrderCreatePayload(BaseModel):
     supplier_quote_id: UUID
     customer_offer_id: UUID | None = None
@@ -792,6 +865,28 @@ class PurchaseOrderStatusPayload(BaseModel):
     """Move a PO through the procurement state machine."""
 
     status: PurchaseOrderStatus
+
+
+class GoodsReceiptLinePayload(BaseModel):
+    """Received quantity for one purchase-order line."""
+
+    purchase_order_line_id: UUID
+    received_quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
+
+
+class GoodsReceiptPayload(BaseModel):
+    """Record a (partial) goods receipt / Wareneingang against a sent PO."""
+
+    lines: list[GoodsReceiptLinePayload] = Field(min_length=1, max_length=500)
+    delivery_date: date | None = None
+    note: str | None = Field(default=None, max_length=2000)
+
+    @model_validator(mode="after")
+    def _validate_unique_lines(self) -> GoodsReceiptPayload:
+        line_ids = [line.purchase_order_line_id for line in self.lines]
+        if len(line_ids) != len(set(line_ids)):
+            raise ValueError("each purchase-order line may appear only once per receipt")
+        return self
 
 
 class PurchaseOrderSendPayload(BaseModel):
@@ -854,17 +949,40 @@ class InvoiceBuyerPayload(BaseModel):
 
 class InvoiceRequestPayload(BaseModel):
     buyer: InvoiceBuyerPayload
-    buyer_reference: str = Field(min_length=5, max_length=46)
+    buyer_reference: str | None = Field(default=None, min_length=5, max_length=46)
     due_date: date
     delivery_date: date | None = None
     iban: str | None = Field(default=None, max_length=34)
     payment_terms: str | None = Field(default=None, max_length=512)
 
 
-class InvoiceCreatePayload(InvoiceRequestPayload):
-    """Issue an e-invoice from an already approved/sent/accepted offer."""
+class InvoiceStandaloneLinePayload(BaseModel):
+    """One explicitly entered invoice line for standalone billing."""
 
-    offer_id: UUID
+    description: str = Field(min_length=1, max_length=512)
+    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
+    unit: UnitOfMeasure = UnitOfMeasure.STUECK
+    unit_price_net: Decimal = Field(ge=0, max_digits=18, decimal_places=4)
+    vat_rate: Decimal = Field(default=Decimal("0.19"), ge=0, le=1, max_digits=6, decimal_places=4)
+
+
+class InvoiceCreatePayload(InvoiceRequestPayload):
+    """Issue an e-invoice from an offer or directly with explicit line items."""
+
+    offer_id: UUID | None = None
+    buyer_name: str | None = Field(default=None, max_length=256)
+    order_reference: str | None = Field(default=None, max_length=128)
+    currency: Currency = Currency.EUR
+    lines: list[InvoiceStandaloneLinePayload] = Field(default_factory=list, max_length=200)
+
+    @model_validator(mode="after")
+    def _validate_standalone_fields(self) -> InvoiceCreatePayload:
+        if self.offer_id is None:
+            if not self.lines:
+                raise ValueError("lines are required when creating a standalone invoice")
+            if not (self.buyer_name or "").strip():
+                raise ValueError("buyer_name is required for a standalone invoice")
+        return self
 
 
 class InvoiceDunningRunPayload(BaseModel):

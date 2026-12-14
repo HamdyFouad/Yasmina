@@ -23,7 +23,12 @@ import {
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { apiErrorMessage } from '@/lib/api-error'
-import { changeOfferStatus, deleteDraftOffer, sendOffer } from '@/lib/offers-api'
+import {
+  changeOfferStatus,
+  deleteDraftOffer,
+  rejectPendingOffer,
+  sendOffer,
+} from '@/lib/offers-api'
 import { formatCurrency } from '@/lib/utils'
 import type { CustomerOffer, OfferStatusRequest } from '@/types/domain'
 
@@ -99,6 +104,7 @@ export function SendOfferDialog({
   const [subject, setSubject] = React.useState(
     `Angebot ${offer.offer_number} / Quotation ${offer.offer_number}`,
   )
+  const [ccInput, setCcInput] = React.useState('')
   const [message, setMessage] = React.useState('')
   const [error, setError] = React.useState<string | null>(null)
 
@@ -108,6 +114,14 @@ export function SendOfferDialog({
         transport,
         channel,
         to_email: transport === 'email' ? recipient.trim() || null : null,
+        ...(transport === 'email'
+          ? {
+              cc_emails: ccInput
+                .split(/[;,\s]+/)
+                .map((item) => item.trim())
+                .filter((item) => item.length > 0),
+            }
+          : {}),
         subject: subject.trim() || null,
         message: message.trim() || null,
       }),
@@ -194,6 +208,15 @@ export function SendOfferDialog({
                 />
               </div>
               <div className="space-y-1">
+                <Label htmlFor="send-offer-cc">CC e-mails (optional)</Label>
+                <Input
+                  id="send-offer-cc"
+                  value={ccInput}
+                  onChange={(event) => setCcInput(event.target.value)}
+                  placeholder="einkauf@kunde.de, controlling@kunde.de"
+                />
+              </div>
+              <div className="space-y-1">
                 <Label htmlFor="send-offer-subject">Subject</Label>
                 <Input
                   id="send-offer-subject"
@@ -244,6 +267,112 @@ export function SendOfferDialog({
             {transport === 'external' ? 'Mark as sent' : 'Send Angebot'}
           </Button>
         </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function RejectPendingOfferDialog({
+  offer,
+  onClose,
+  onRejected,
+}: {
+  offer: CustomerOffer
+  onClose: () => void
+  onRejected: (offer: CustomerOffer) => void
+}) {
+  const queryClient = useQueryClient()
+  const [reason, setReason] = React.useState('')
+  const [returnToDraft, setReturnToDraft] = React.useState(false)
+  const [error, setError] = React.useState<string | null>(null)
+
+  const reject = useMutation({
+    mutationFn: () => {
+      if (reason.trim().length < 3) {
+        throw new Error('Enter a rejection reason with at least 3 characters.')
+      }
+      return rejectPendingOffer(offer.id, {
+        reason: reason.trim(),
+        return_to_draft: returnToDraft,
+      })
+    },
+    onSuccess: async (result) => {
+      toast.success(
+        returnToDraft
+          ? `Offer ${offer.offer_number} returned to draft`
+          : `Offer ${offer.offer_number} rejected`,
+      )
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['offers'] }),
+        queryClient.invalidateQueries({ queryKey: ['offer', offer.id] }),
+        queryClient.invalidateQueries({ queryKey: ['ops'] }),
+      ])
+      onRejected(result.offer)
+      onClose()
+    },
+    onError: (mutationError) => setError(apiErrorMessage(mutationError)),
+  })
+
+  const handleSubmit = (event: React.FormEvent<HTMLFormElement>): void => {
+    event.preventDefault()
+    setError(null)
+    try {
+      reject.mutate()
+    } catch (validationError) {
+      setError(
+        validationError instanceof Error ? validationError.message : 'Invalid rejection.',
+      )
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => (!open ? onClose() : undefined)}>
+      <DialogContent className="max-w-lg">
+        <form className="space-y-4" onSubmit={handleSubmit}>
+          <DialogHeader>
+            <DialogTitle>Reject pending offer {offer.offer_number}</DialogTitle>
+            <DialogDescription>
+              Reject this PENDING_APPROVAL offer with a reason, or send it back to DRAFT for
+              revision.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Label htmlFor="reject-offer-reason">Rejection reason</Label>
+            <Textarea
+              id="reject-offer-reason"
+              rows={3}
+              required
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+              placeholder="e.g. margin below target, missing delivery date"
+              disabled={reject.isPending}
+            />
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={returnToDraft}
+                onChange={(event) => setReturnToDraft(event.target.checked)}
+                disabled={reject.isPending}
+                className="h-4 w-4 rounded border-border"
+              />
+              Return to DRAFT instead of marking REJECTED
+            </label>
+          </div>
+          {error !== null ? (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          ) : null}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose} disabled={reject.isPending}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="destructive" disabled={reject.isPending}>
+              {reject.isPending ? <Loader2 className="animate-spin" /> : null}
+              {returnToDraft ? 'Return to draft' : 'Reject offer'}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   )

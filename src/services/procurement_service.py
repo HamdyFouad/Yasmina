@@ -32,8 +32,22 @@ PRICE_TOLERANCE = Decimal("0.0001")
 
 ALLOWED_PURCHASE_ORDER_TRANSITIONS: dict[PurchaseOrderStatus, frozenset[PurchaseOrderStatus]] = {
     PurchaseOrderStatus.DRAFT: frozenset({PurchaseOrderStatus.SENT, PurchaseOrderStatus.CANCELLED}),
-    PurchaseOrderStatus.SENT: frozenset({PurchaseOrderStatus.CONFIRMED, PurchaseOrderStatus.CANCELLED}),
-    PurchaseOrderStatus.CONFIRMED: frozenset({PurchaseOrderStatus.DELIVERED, PurchaseOrderStatus.CANCELLED}),
+    PurchaseOrderStatus.SENT: frozenset(
+        {
+            PurchaseOrderStatus.CONFIRMED,
+            PurchaseOrderStatus.PARTIALLY_DELIVERED,
+            PurchaseOrderStatus.DELIVERED,
+            PurchaseOrderStatus.CANCELLED,
+        }
+    ),
+    PurchaseOrderStatus.CONFIRMED: frozenset(
+        {
+            PurchaseOrderStatus.PARTIALLY_DELIVERED,
+            PurchaseOrderStatus.DELIVERED,
+            PurchaseOrderStatus.CANCELLED,
+        }
+    ),
+    PurchaseOrderStatus.PARTIALLY_DELIVERED: frozenset({PurchaseOrderStatus.DELIVERED}),
     PurchaseOrderStatus.DELIVERED: frozenset(),
     PurchaseOrderStatus.CANCELLED: frozenset(),
 }
@@ -71,6 +85,7 @@ class MatchPoLine:
     quantity: Decimal
     unit_price_net: Decimal
     total_net: Decimal
+    received_quantity: Decimal = Decimal("0.0000")
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,12 +129,14 @@ class InvoiceMatchLine:
     price_variance: Decimal
     total_variance: Decimal
     exception_codes: tuple[str, ...]
+    received_quantity: Decimal = Decimal("0.0000")
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "purchase_order_line_id": str(self.purchase_order_line_id),
             "line_number": self.line_number,
             "description": self.description,
+            "received_quantity": str(self.received_quantity),
             "expected_quantity": str(self.expected_quantity),
             "actual_quantity": str(self.actual_quantity),
             "expected_unit_price_net": str(self.expected_unit_price_net),
@@ -141,6 +158,7 @@ class InvoiceMatchResult:
     delivery_late: bool
     lines: tuple[InvoiceMatchLine, ...]
     matched_at: datetime
+    quantity_basis: str = "ordered"
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -148,6 +166,7 @@ class InvoiceMatchResult:
             "exception_codes": list(self.exception_codes),
             "variance_net": str(self.variance_net),
             "delivery_late": self.delivery_late,
+            "quantity_basis": self.quantity_basis,
             "lines": [line.as_dict() for line in self.lines],
             "matched_at": self.matched_at.isoformat(),
         }
@@ -162,6 +181,7 @@ def match_supplier_invoice(
     """Compare invoice quantities, prices, totals and delivery against a PO."""
 
     po_lines = {line.id: line for line in purchase_order.lines}
+    has_receipts = any(line.received_quantity > 0 for line in purchase_order.lines)
     exception_codes: list[str] = []
     matched_lines: list[InvoiceMatchLine] = []
     seen: set[UUID] = set()
@@ -176,9 +196,13 @@ def match_supplier_invoice(
             continue
         seen.add(invoice_line.purchase_order_line_id)
 
-        quantity_variance = invoice_line.quantity - po_line.quantity
+        expected_quantity = po_line.received_quantity if has_receipts else po_line.quantity
+        expected_line_total = (
+            q2(expected_quantity * po_line.unit_price_net) if has_receipts else po_line.total_net
+        )
+        quantity_variance = invoice_line.quantity - expected_quantity
         price_variance = invoice_line.unit_price_net - po_line.unit_price_net
-        line_total_variance = invoice_line.total_net - po_line.total_net
+        line_total_variance = invoice_line.total_net - expected_line_total
         line_codes: list[str] = []
         if abs(quantity_variance) > QUANTITY_TOLERANCE:
             line_codes.append("QUANTITY_MISMATCH")
@@ -192,20 +216,31 @@ def match_supplier_invoice(
                 purchase_order_line_id=po_line.id,
                 line_number=po_line.line_number,
                 description=po_line.description,
-                expected_quantity=po_line.quantity,
+                expected_quantity=expected_quantity,
                 actual_quantity=invoice_line.quantity,
                 expected_unit_price_net=po_line.unit_price_net,
                 actual_unit_price_net=invoice_line.unit_price_net,
-                expected_total_net=po_line.total_net,
+                expected_total_net=expected_line_total,
                 actual_total_net=invoice_line.total_net,
                 quantity_variance=quantity_variance,
                 price_variance=price_variance,
                 total_variance=line_total_variance,
                 exception_codes=tuple(line_codes),
+                received_quantity=po_line.received_quantity,
             )
         )
 
-    variance_net = q2(invoice.total_net - purchase_order.total_net)
+    expected_header_total = (
+        q2(
+            sum(
+                (q2(line.received_quantity * line.unit_price_net) for line in purchase_order.lines),
+                start=Decimal("0.00"),
+            )
+        )
+        if has_receipts
+        else purchase_order.total_net
+    )
+    variance_net = q2(invoice.total_net - expected_header_total)
     if abs(variance_net) > MONEY_TOLERANCE:
         exception_codes.append("TOTAL_MISMATCH")
 
@@ -225,6 +260,7 @@ def match_supplier_invoice(
         delivery_late=delivery_late,
         lines=tuple(matched_lines),
         matched_at=matched_at,
+        quantity_basis="received" if has_receipts else "ordered",
     )
 
 

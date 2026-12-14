@@ -84,6 +84,8 @@ def offer_to_orm(offer: CustomerOffer) -> CustomerOfferORM:
     orm = CustomerOfferORM(
         id=offer.id,
         offer_number=offer.offer_number,
+        version=offer.version,
+        parent_offer_id=offer.parent_offer_id,
         customer_name=offer.customer_name,
         customer_contact_email=(str(offer.customer_contact_email) if offer.customer_contact_email else None),
         customer_reference=offer.customer_reference,
@@ -122,6 +124,8 @@ def orm_to_offer(orm: CustomerOfferORM) -> CustomerOffer:
     return CustomerOffer(
         id=orm.id,
         offer_number=orm.offer_number,
+        version=orm.version,
+        parent_offer_id=orm.parent_offer_id,
         customer_name=orm.customer_name,
         customer_contact_email=orm.customer_contact_email,
         customer_reference=orm.customer_reference,
@@ -286,6 +290,8 @@ class OfferRepository:
                 f"offer {offer.offer_number!r} already has a different approval payload"
             )
 
+        existing_orm.version = offer.version
+        existing_orm.parent_offer_id = offer.parent_offer_id
         existing_orm.customer_name = offer.customer_name
         existing_orm.customer_contact_email = (
             str(offer.customer_contact_email) if offer.customer_contact_email else None

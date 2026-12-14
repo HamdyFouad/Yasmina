@@ -399,7 +399,7 @@ class TenderRepository:
             )
         )
         if owner is not None:
-            statement = statement.where(TenderORM.owner == owner)
+            statement = statement.where(or_(TenderORM.owner == owner, TenderORM.owner.is_(None)))
         if status is not None:
             statement = statement.where(TenderORM.status == status)
         if q is not None and q.strip():
@@ -458,7 +458,7 @@ class TenderRepository:
     ) -> int:
         statement = select(func.count()).select_from(TenderORM).outerjoin(TenderQualification)
         if owner is not None:
-            statement = statement.where(TenderORM.owner == owner)
+            statement = statement.where(or_(TenderORM.owner == owner, TenderORM.owner.is_(None)))
         if status is not None:
             statement = statement.where(TenderORM.status == status)
         if q is not None and q.strip():

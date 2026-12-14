@@ -4,6 +4,7 @@ import type {
   AcceptedSupplierQuotesResponse,
   MarginSummariesResponse,
   MarginSummaryResponse,
+  GoodsReceiptRequest,
   ProcurementHealth,
   PurchaseOrder,
   PurchaseOrderCreateRequest,
@@ -65,6 +66,32 @@ export async function transitionPurchaseOrder(
     { status },
   )
   return response.data.purchase_order
+}
+
+export async function recordGoodsReceipt(
+  purchaseOrderId: string,
+  payload: GoodsReceiptRequest,
+): Promise<PurchaseOrder> {
+  const response = await api.post<PurchaseOrderResponse>(
+    `/procurement/purchase-orders/${encodeURIComponent(purchaseOrderId)}/goods-receipts`,
+    payload,
+  )
+  return response.data.purchase_order
+}
+
+export async function downloadDeliveryNotePdf(
+  purchaseOrderId: string,
+  fallbackFilename: string,
+): Promise<void> {
+  const response = await api.get<Blob>(
+    `/procurement/purchase-orders/${encodeURIComponent(purchaseOrderId)}/delivery-note/pdf`,
+    { responseType: 'blob' },
+  )
+  const filename = filenameFromDisposition(
+    response.headers['content-disposition'],
+    fallbackFilename,
+  )
+  saveBlob(response.data, filename)
 }
 
 export async function fetchSupplierInvoices(params: {

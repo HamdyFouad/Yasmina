@@ -37,6 +37,40 @@ const JOBS = [
     created_at: '2026-02-01T11:00:00+00:00',
     updated_at: '2026-02-01T12:00:00+00:00',
   },
+  {
+    id: '55555555-5555-4555-8555-555555555555',
+    offer_id: null,
+    offer_number: 'PO-2026-0001',
+    doctype: 'Purchase Order',
+    reference_type: 'purchase_order',
+    reference_id: '66666666-6666-4666-8666-666666666666',
+    document_name: 'PO-ERP-0001',
+    status: 'succeeded',
+    attempts: 1,
+    max_attempts: 6,
+    available_at: '2026-02-01T12:00:00+00:00',
+    quotation_name: 'PO-ERP-0001',
+    last_error: null,
+    created_at: '2026-02-01T11:00:00+00:00',
+    updated_at: '2026-02-01T12:00:00+00:00',
+  },
+  {
+    id: '77777777-7777-4777-8777-777777777777',
+    offer_id: null,
+    offer_number: 'SUP-INV-2026-0001',
+    doctype: 'Purchase Invoice',
+    reference_type: 'supplier_invoice',
+    reference_id: '88888888-8888-4888-8888-888888888888',
+    document_name: 'PINV-ERP-0001',
+    status: 'succeeded',
+    attempts: 1,
+    max_attempts: 6,
+    available_at: '2026-02-01T12:00:00+00:00',
+    quotation_name: 'PINV-ERP-0001',
+    last_error: null,
+    created_at: '2026-02-01T11:00:00+00:00',
+    updated_at: '2026-02-01T12:00:00+00:00',
+  },
 ]
 
 test('shows generic ERPNext documents, their names and the document filter', async ({ page }) => {
@@ -59,7 +93,12 @@ test('shows generic ERPNext documents, their names and the document filter', asy
         total: jobs.length,
         limit: 25,
         offset: 0,
-        doctype_counts: { 'Sales Order': 1, 'Payment Entry': 1 },
+        doctype_counts: {
+          'Sales Order': 1,
+          'Payment Entry': 1,
+          'Purchase Order': 1,
+          'Purchase Invoice': 1,
+        },
       },
     })
   })
@@ -81,10 +120,17 @@ test('shows generic ERPNext documents, their names and the document filter', asy
     paymentRow.getByRole('button', { name: /Retry Payment Entry INV-2026-0007/ }),
   ).toBeVisible()
 
-  // The offer-scoped job deep-links into the offers workspace, while an invoice
-  // job has no offer id and must render as plain text.
+  // Quick links deep-link offers, invoices, purchase orders and purchase invoices.
   await expect(salesOrderRow.getByRole('link', { name: /Open offer AN-2026-0001/ })).toBeVisible()
-  await expect(paymentRow.getByRole('link')).toHaveCount(0)
+  await expect(
+    paymentRow.getByRole('link', { name: /Open invoice for payment INV-2026-0007/ }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('link', { name: /Open purchase order PO-2026-0001/ }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('link', { name: /Open purchase invoice SUP-INV-2026-0001/ }),
+  ).toBeVisible()
 
   const documentFilter = page.getByRole('combobox', { name: 'Document' })
   await documentFilter.click()

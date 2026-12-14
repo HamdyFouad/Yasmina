@@ -1463,20 +1463,24 @@ async def run_tender_workflow(
     result_offer: CustomerOffer | None = result.get("offer")
     if result_offer is not None:
         effective_owner = result_offer.owner or principal.sub
+        self_approved = False
         if result_offer.approved_by:
             approver_key = result_offer.approved_by.strip().casefold()
             if approver_key in {
                 effective_owner.strip().casefold(),
                 principal.sub.strip().casefold(),
             }:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="four-eyes principle: the offer owner cannot approve their own offer",
-                )
+                if not settings.allow_self_approval:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="four-eyes principle: the offer owner cannot approve their own offer",
+                    )
+                self_approved = True
         result_offer = result_offer.model_copy(
             update={
                 "owner": principal.sub,
                 "gaeb_export_path": result.get("exported_path") or result_offer.gaeb_export_path,
+                "self_approved": self_approved,
             }
         )
         # Offer lines reference supplier-quote lines by id, so the quotes used

@@ -27,7 +27,12 @@ import { apiErrorMessage } from '@/lib/api-error'
 import { convertPrivateToTender } from '@/lib/private-purchases-api'
 import { createManualTender } from '@/lib/tenders-api'
 import { fetchUsers } from '@/lib/users-api'
-import type { ManualTenderPositionInput, Tender, UnitOfMeasure } from '@/types/domain'
+import type {
+  Currency,
+  ManualTenderPositionInput,
+  Tender,
+  UnitOfMeasure,
+} from '@/types/domain'
 import type { PrivateOpportunity } from '@/types/private-purchases'
 
 const UNIT_OPTIONS: { value: UnitOfMeasure; label: string }[] = [
@@ -153,6 +158,9 @@ export function CreateManualTenderDialog({
   const [sourcePortal, setSourcePortal] = React.useState<'MANUAL' | 'PRIVATE_SECTOR'>(() =>
     isConversion ? 'PRIVATE_SECTOR' : 'MANUAL',
   )
+  const [tenderNumber, setTenderNumber] = React.useState('')
+  const [vatRate, setVatRate] = React.useState('0.19')
+  const [currency, setCurrency] = React.useState<Currency>('EUR')
   const [deadlineDate, setDeadlineDate] = React.useState(() =>
     initialOpportunity?.deadline_date ?? defaultDeadlineDate(14),
   )
@@ -191,6 +199,7 @@ export function CreateManualTenderDialog({
         const result = await convertPrivateToTender(initialOpportunity.id, {
           title: title.trim(),
           buyer_name: buyerName.trim(),
+          buyer_email: buyerEmail.trim() || null,
           description: description.trim() || null,
           deadline_at: deadline,
           cpv_codes: cpvCodes,
@@ -208,12 +217,15 @@ export function CreateManualTenderDialog({
         title: title.trim(),
         buyer_name: buyerName.trim(),
         buyer_email: buyerEmail.trim() || null,
+        tender_number: tenderNumber.trim() || null,
         source_portal: sourcePortal,
         description: description.trim() || null,
         deadline_at: deadline,
         cpv_codes: cpvCodes,
         bundesland: bundesland || null,
         owner_id: isAdmin && ownerId.trim() ? ownerId.trim() : null,
+        vat_rate: vatRate,
+        currency,
         positions: parsedPositions,
       })
       return {
@@ -371,17 +383,59 @@ export function CreateManualTenderDialog({
               ) : null}
             </div>
 
+            <div className="space-y-1.5">
+              <Label htmlFor="manual-tender-email">Buyer email (optional)</Label>
+              <Input
+                id="manual-tender-email"
+                type="email"
+                value={buyerEmail}
+                onChange={(event) => setBuyerEmail(event.target.value)}
+                placeholder="einkauf@kunde.de"
+              />
+            </div>
+
             {!isConversion ? (
-              <div className="space-y-1.5">
-                <Label htmlFor="manual-tender-email">Buyer email (optional)</Label>
-                <Input
-                  id="manual-tender-email"
-                  type="email"
-                  value={buyerEmail}
-                  onChange={(event) => setBuyerEmail(event.target.value)}
-                  placeholder="einkauf@kunde.de"
-                />
-              </div>
+              <>
+                <div className="space-y-1.5">
+                  <Label htmlFor="manual-tender-number">Tender number (optional)</Label>
+                  <Input
+                    id="manual-tender-number"
+                    value={tenderNumber}
+                    maxLength={64}
+                    placeholder="Generated automatically when empty"
+                    onChange={(event) => setTenderNumber(event.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="manual-tender-vat-rate">VAT rate</Label>
+                  <Select value={vatRate} onValueChange={setVatRate}>
+                    <SelectTrigger id="manual-tender-vat-rate">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="0.19">19 %</SelectItem>
+                      <SelectItem value="0.07">7 %</SelectItem>
+                      <SelectItem value="0.00">0 %</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="manual-tender-currency">Currency</Label>
+                  <Select
+                    value={currency}
+                    onValueChange={(value) => setCurrency(value as Currency)}
+                  >
+                    <SelectTrigger id="manual-tender-currency">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="EUR">EUR</SelectItem>
+                      <SelectItem value="USD">USD</SelectItem>
+                      <SelectItem value="CHF">CHF</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </>
             ) : null}
 
             <div className="space-y-1.5">
@@ -570,6 +624,20 @@ export function CreateManualTenderDialog({
                     >
                       <Trash2 className="h-4 w-4" aria-hidden="true" />
                     </Button>
+                  </div>
+                  <div className="space-y-1 sm:col-span-12">
+                    <Label htmlFor={`pos-long-${pos.key}`} className="text-xs">
+                      Long text for position {pos.pos_nr || index + 1} (optional)
+                    </Label>
+                    <Textarea
+                      id={`pos-long-${pos.key}`}
+                      rows={2}
+                      value={pos.long_text}
+                      onChange={(event) =>
+                        updatePosition(pos.key, { long_text: event.target.value })
+                      }
+                      placeholder="Detailed specification, packaging or quality requirements"
+                    />
                   </div>
                 </div>
               ))}

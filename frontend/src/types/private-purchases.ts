@@ -222,6 +222,7 @@ export interface ConvertPrivateToTenderRequest {
   title?: string | null
   description?: string | null
   buyer_name?: string | null
+  buyer_email?: string | null
   deadline_at?: string | null
   cpv_codes?: string[] | null
   bundesland?: string | null

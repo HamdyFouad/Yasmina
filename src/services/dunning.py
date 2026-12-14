@@ -10,12 +10,21 @@ from uuid import UUID
 
 from src.config import Settings
 from src.db import get_session_factory
+from src.integrations.clamav_client import ClamAVScanner
 from src.integrations.smtp_notifier import SmtpNotifier
 from src.repositories.invoice_repository import DunningCandidate, InvoiceRepository
+from src.services.audit_service import AuditService
+from src.services.email_accounts import (
+    EmailAccountService,
+    EmailAccountServiceError,
+    EmailNotFoundError,
+)
+from src.services.email_oauth import EmailTokenCipher, ZohoMailClient, ZohoOAuthClient
 
 __all__ = [
     "DunningError",
     "DunningNotifier",
+    "DunningRouter",
     "DunningRunResult",
     "DunningSent",
     "next_dunning_level",
@@ -43,6 +52,77 @@ class DunningNotifier(Protocol):
         level: int,
         currency: str = "EUR",
     ) -> bool: ...
+
+
+class DunningRouter:
+    """Prefer a connected Zoho Mail account, falling back to SMTP."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        email_service: EmailAccountService | None = None,
+        smtp: SmtpNotifier | None = None,
+    ) -> None:
+        self.settings = settings
+        self.email_service = email_service
+        self.smtp = smtp or SmtpNotifier(settings)
+
+    @property
+    def configured(self) -> bool:
+        zoho = self.email_service is not None and self.email_service.configured
+        return bool(zoho or self.smtp.configured)
+
+    async def send_dunning(
+        self,
+        recipient: str,
+        *,
+        invoice_number: str,
+        buyer_name: str | None,
+        amount_due: str,
+        due_date: str,
+        level: int,
+        currency: str = "EUR",
+    ) -> bool:
+        subject = (
+            f"Zahlungserinnerung {level} / Payment reminder {level} – Rechnung {invoice_number}"
+            if level == 1
+            else f"Mahnung {level} / Final payment reminder – Rechnung {invoice_number}"
+        )
+        greeting = buyer_name.strip() if buyer_name and buyer_name.strip() else "Damen und Herren"
+        body = (
+            f"Sehr geehrte {greeting},\n\n"
+            f"unsere Rechnung {invoice_number} über {amount_due} {currency} ist am {due_date} "
+            f"fällig gewesen. Bitte begleichen Sie den offenen Betrag zeitnah.\n\n"
+            f"Dear {greeting},\n\n"
+            f"our invoice {invoice_number} for {amount_due} {currency} was due on {due_date}. "
+            f"Please settle the outstanding amount promptly.\n\n"
+            f"Mit freundlichen Grüßen / Best regards\n{self.settings.company_name or 'OneEuro'}"
+        )
+        if self.email_service is not None:
+            try:
+                account = await self.email_service.default_account()
+                await self.email_service.send_message(
+                    account.id,
+                    to_emails=(recipient,),
+                    subject=subject,
+                    body_text=body,
+                    actor="dunning",
+                )
+                return True
+            except (EmailNotFoundError, EmailAccountServiceError):
+                pass
+        if self.smtp.configured:
+            return await self.smtp.send_dunning(
+                recipient,
+                invoice_number=invoice_number,
+                buyer_name=buyer_name,
+                amount_due=amount_due,
+                due_date=due_date,
+                level=level,
+                currency=currency,
+            )
+        return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,21 +254,49 @@ async def run_dunning_once(
 ) -> DunningRunResult:
     """Run overdue maintenance followed by the dunning ladder for one day."""
 
-    active_notifier = notifier or SmtpNotifier(settings)
     factory = get_session_factory(settings)
+    oauth: ZohoOAuthClient | None = None
+    mail: ZohoMailClient | None = None
     async with factory() as session:
         repository = InvoiceRepository(session)
-        if not dry_run:
-            await repository.mark_overdue_batch(today=today)
-        return await run_dunning(
-            repository,
-            active_notifier,
-            first_reminder_days=settings.dunning_reminder_1_days,
-            second_reminder_days=settings.dunning_reminder_2_days,
-            today=today,
-            now=now,
-            dry_run=dry_run,
-        )
+        if notifier is not None:
+            active_notifier: DunningNotifier = notifier
+        elif settings.zoho_oauth_configured:
+            oauth = ZohoOAuthClient(settings)
+            mail = ZohoMailClient(settings)
+            email_service = EmailAccountService(
+                session,
+                settings,
+                oauth=oauth,
+                mail=mail,
+                cipher=EmailTokenCipher.from_settings(settings),
+                audit=AuditService(session),
+                scanner=ClamAVScanner(
+                    settings.clamav_host,
+                    settings.clamav_port,
+                    timeout=settings.clamav_timeout_seconds,
+                ),
+            )
+            active_notifier = DunningRouter(settings, email_service=email_service)
+        else:
+            active_notifier = DunningRouter(settings)
+        try:
+            if not dry_run:
+                await repository.mark_overdue_batch(today=today)
+            return await run_dunning(
+                repository,
+                active_notifier,
+                first_reminder_days=settings.dunning_reminder_1_days,
+                second_reminder_days=settings.dunning_reminder_2_days,
+                today=today,
+                now=now,
+                dry_run=dry_run,
+            )
+        finally:
+            if oauth is not None:
+                await oauth.close()
+            if mail is not None:
+                await mail.close()
 
 
 def _sent(candidate: DunningCandidate, level: int) -> DunningSent:

@@ -83,6 +83,7 @@ def _job_payload(job: QuotationSyncJobView) -> dict[str, object]:
         "doctype": job.doctype,
         "reference_type": job.reference_type,
         "reference_id": str(job.reference_id) if job.reference_id is not None else None,
+        "payload": dict(job.payload),
         "document_name": job.document_name,
         "status": job.status,
         "attempts": job.attempts,

@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
   Building2,
@@ -7,8 +7,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
   Download,
   FilePlus2,
+  FileSpreadsheet,
   FileText,
   Loader2,
   Mail,
@@ -50,10 +52,12 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { ApprovalDialog } from '@/features/offers/approval-dialog'
+import { CreateOfferDialog } from '@/features/offers/create-offer-dialog'
 import { EditOfferDialog } from '@/features/offers/edit-offer-dialog'
 import {
   DeleteOfferDialog,
   OfferDecisionDialog,
+  RejectPendingOfferDialog,
   SendOfferDialog,
 } from '@/features/offers/offer-lifecycle-dialog'
 import {
@@ -65,9 +69,11 @@ import { apiErrorMessage } from '@/lib/api-error'
 import { unitLabel } from '@/lib/labels'
 import {
   downloadOfferPdf,
+  downloadOfferXlsx,
   downloadX84Bid,
   fetchOffer,
   fetchOffers,
+  reviseOffer,
 } from '@/lib/offers-api'
 import { formatCurrency, formatDate, formatDateTime, formatPercent } from '@/lib/utils'
 import type {
@@ -169,7 +175,28 @@ function OfferDetailSheet({ offerId, onClose }: { offerId: string; onClose: () =
   })
   const [downloading, setDownloading] = React.useState(false)
   const [pdfDownloading, setPdfDownloading] = React.useState(false)
+  const [xlsxDownloading, setXlsxDownloading] = React.useState(false)
   const data = detail.data
+
+  const handleXlsxDownload = async (): Promise<void> => {
+    if (data === undefined) {
+      return
+    }
+    setXlsxDownloading(true)
+    try {
+      await downloadOfferXlsx(
+        data.offer.id,
+        `Leistungsverzeichnis-${data.offer.offer_number}.xlsx`,
+      )
+      toast.success('LV XLSX downloaded')
+    } catch (error) {
+      toast.error('Could not download the LV XLSX', {
+        description: apiErrorMessage(error),
+      })
+    } finally {
+      setXlsxDownloading(false)
+    }
+  }
 
   const handlePdfDownload = async (): Promise<void> => {
     if (data === undefined) {
@@ -237,7 +264,16 @@ function OfferDetailSheet({ offerId, onClose }: { offerId: string; onClose: () =
               <dl className="grid gap-3 sm:grid-cols-2">
                 <SummaryItem label="Customer">{data.offer.customer_name}</SummaryItem>
                 <SummaryItem label="Status">
-                  <StatusBadge status={data.offer.status} />
+                  <span className="flex flex-wrap items-center gap-1">
+                    <StatusBadge status={data.offer.status} />
+                    {data.offer.self_approved ? (
+                      <Badge variant="warning">Self-approved</Badge>
+                    ) : null}
+                  </span>
+                </SummaryItem>
+                <SummaryItem label="Version">
+                  v{data.offer.version}
+                  {data.offer.parent_offer_id !== null ? ' (revised)' : ''}
                 </SummaryItem>
                 <SummaryItem label="Owner">{data.offer.owner ?? '—'}</SummaryItem>
                 <SummaryItem label="Created">{formatDate(data.offer.created_at)}</SummaryItem>
@@ -368,18 +404,30 @@ function OfferDetailSheet({ offerId, onClose }: { offerId: string; onClose: () =
                 </SummaryItem>
               </dl>
 
-              {X84_EXPORT_STATUSES.has(data.offer.status) ? (
-                <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-3">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={pdfDownloading}
-                    onClick={() => void handlePdfDownload()}
-                  >
-                    {pdfDownloading ? <Loader2 className="animate-spin" /> : <FileText />}
-                    Download Angebot PDF
-                  </Button>
+              <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-3">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={pdfDownloading}
+                  onClick={() => void handlePdfDownload()}
+                >
+                  {pdfDownloading ? <Loader2 className="animate-spin" /> : <FileText />}
+                  {data.offer.status === 'DRAFT'
+                    ? 'Preview Angebot PDF'
+                    : 'Download Angebot PDF'}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={xlsxDownloading}
+                  onClick={() => void handleXlsxDownload()}
+                >
+                  {xlsxDownloading ? <Loader2 className="animate-spin" /> : <FileSpreadsheet />}
+                  Download LV XLSX
+                </Button>
+                {X84_EXPORT_STATUSES.has(data.offer.status) ? (
                   <Button
                     type="button"
                     variant="outline"
@@ -390,8 +438,8 @@ function OfferDetailSheet({ offerId, onClose }: { offerId: string; onClose: () =
                     {downloading ? <Loader2 className="animate-spin" /> : <Download />}
                     Download .x84 bid
                   </Button>
-                </div>
-              ) : null}
+                ) : null}
+              </div>
             </>
           ) : null}
         </div>
@@ -406,6 +454,7 @@ function formatQuantityLabel(quantity: string, unit: UnitOfMeasure): string {
 
 export function OffersPage() {
   const { user, hasRole } = useAuth()
+  const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
   const captionId = React.useId()
 
@@ -417,6 +466,8 @@ export function OffersPage() {
   const [editing, setEditing] = React.useState<CustomerOffer | null>(null)
   const [deleting, setDeleting] = React.useState<CustomerOffer | null>(null)
   const [sending, setSending] = React.useState<CustomerOffer | null>(null)
+  const [creatingOffer, setCreatingOffer] = React.useState(false)
+  const [rejecting, setRejecting] = React.useState<CustomerOffer | null>(null)
   const [decision, setDecision] = React.useState<{
     offer: CustomerOffer
     status: OfferStatusRequest['status']
@@ -464,6 +515,37 @@ export function OffersPage() {
     }
   }
 
+  const handleTableXlsx = async (offer: CustomerOffer): Promise<void> => {
+    try {
+      await downloadOfferXlsx(
+        offer.id,
+        `Leistungsverzeichnis-${offer.offer_number}.xlsx`,
+      )
+      toast.success('LV XLSX downloaded')
+    } catch (error) {
+      toast.error('Could not download the LV XLSX', {
+        description: apiErrorMessage(error),
+      })
+    }
+  }
+
+  const revise = useMutation({
+    mutationFn: (offer: CustomerOffer) => reviseOffer(offer.id),
+    onSuccess: async (result) => {
+      toast.success(`Offer ${result.offer.offer_number} created as draft v${result.offer.version}`, {
+        description: `Revised from ${result.offer.parent_offer_id ?? 'parent offer'}.`,
+      })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['offers'] }),
+        queryClient.invalidateQueries({ queryKey: ['ops', 'summary'] }),
+      ])
+      openDetails(result.offer.id)
+    },
+    onError: (error) => {
+      toast.error('Could not revise the offer', { description: apiErrorMessage(error) })
+    },
+  })
+
   const closeDetails = (): void => {
     const next = new URLSearchParams(searchParams)
     next.delete('offer')
@@ -493,16 +575,24 @@ export function OffersPage() {
         title="Offers"
         description="Draft, pending-approval and approved customer offers with their deterministic totals. Approvers sign server-side with the custody key; four-eyes blocks owner self-approval."
         actions={
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={offersQuery.isFetching}
-            onClick={() => void offersQuery.refetch()}
-          >
-            {offersQuery.isFetching ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-            Refresh
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            {canWrite ? (
+              <Button type="button" size="sm" onClick={() => setCreatingOffer(true)}>
+                <FilePlus2 />
+                New Offer
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={offersQuery.isFetching}
+              onClick={() => void offersQuery.refetch()}
+            >
+              {offersQuery.isFetching ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+              Refresh
+            </Button>
+          </div>
         }
       />
 
@@ -662,8 +752,13 @@ export function OffersPage() {
                       >
                         {offer.offer_number}
                         <span className="block font-sans text-xs font-normal text-muted-foreground">
-                          {offer.lines.length} line(s)
+                          {offer.lines.length} line(s) · v{offer.version}
                         </span>
+                        {offer.self_approved ? (
+                          <Badge variant="warning" className="mt-1">
+                            Self-approved
+                          </Badge>
+                        ) : null}
                       </th>
                       <td data-label="Customer" className="px-3 py-3 align-top">
                         {offer.customer_name}
@@ -725,6 +820,18 @@ export function OffersPage() {
                             >
                               <CheckCircle2 aria-hidden="true" />
                               Approve
+                            </Button>
+                          ) : null}
+                          {offer.status === 'PENDING_APPROVAL' && (canWrite || canApprove) ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`Reject or return pending offer ${offer.offer_number}`}
+                              onClick={() => setRejecting(offer)}
+                            >
+                              <XCircle aria-hidden="true" />
+                              Reject / Return
                             </Button>
                           ) : null}
                           {offer.status === 'DRAFT' ? (
@@ -811,18 +918,39 @@ export function OffersPage() {
                               Generate E-Invoice
                             </Button>
                           ) : null}
-                          {X84_EXPORT_STATUSES.has(offer.status) ? (
+                          {canWrite ? (
                             <Button
                               type="button"
                               variant="ghost"
                               size="sm"
-                              aria-label={`Download Angebot PDF for ${offer.offer_number}`}
-                              onClick={() => void handleTablePdf(offer)}
+                              disabled={revise.isPending}
+                              aria-label={`Revise offer ${offer.offer_number}`}
+                              onClick={() => revise.mutate(offer)}
                             >
-                              <FileText aria-hidden="true" />
-                              PDF
+                              <Copy aria-hidden="true" />
+                              Revise
                             </Button>
                           ) : null}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            aria-label={`Download Angebot PDF for ${offer.offer_number}`}
+                            onClick={() => void handleTablePdf(offer)}
+                          >
+                            <FileText aria-hidden="true" />
+                            PDF
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            aria-label={`Download LV XLSX for ${offer.offer_number}`}
+                            onClick={() => void handleTableXlsx(offer)}
+                          >
+                            <FileSpreadsheet aria-hidden="true" />
+                            XLSX
+                          </Button>
                         </div>
                       </td>
                     </tr>
@@ -920,6 +1048,22 @@ export function OffersPage() {
           key={approving.id}
           offer={approving}
           onClose={() => setApproving(null)}
+        />
+      ) : null}
+
+      {creatingOffer ? (
+        <CreateOfferDialog
+          onClose={() => setCreatingOffer(false)}
+          onCreated={(offer) => openDetails(offer.id)}
+        />
+      ) : null}
+
+      {rejecting !== null ? (
+        <RejectPendingOfferDialog
+          key={rejecting.id}
+          offer={rejecting}
+          onClose={() => setRejecting(null)}
+          onRejected={() => setRejecting(null)}
         />
       ) : null}
     </div>

@@ -20,7 +20,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 import httpx
@@ -33,6 +33,9 @@ from src.repositories.invoice_repository import StoredInvoice
 from src.repositories.procurement_repository import PurchaseOrderView, SupplierInvoiceView
 from src.services.approval_service import verify_offer_signature
 
+if TYPE_CHECKING:
+    from src.repositories.credit_note_repository import StoredCreditNote
+
 __all__ = [
     "ERPItem",
     "ERPNextClient",
@@ -42,6 +45,7 @@ __all__ = [
     "ERPSyncResult",
     "erp_uom",
     "item_code_for_offer_line",
+    "credit_note_payload",
     "item_payload",
     "payment_entry_payload",
     "purchase_invoice_payload",
@@ -347,7 +351,7 @@ def _invoice_items(
 
 def sales_invoice_payload(
     stored: StoredInvoice,
-    offer: CustomerOffer,
+    offer: CustomerOffer | None,
     *,
     company: str,
     selling_price_list: str,
@@ -370,7 +374,59 @@ def sales_invoice_payload(
         "plc_conversion_rate": 1,
         "items": _invoice_items(invoice, offer),
         "remarks": f"Yasmina invoice {invoice.invoice_number}",
-        "po_no": offer.customer_reference,
+        "po_no": (
+            offer.customer_reference
+            if offer is not None and offer.customer_reference
+            else invoice.order_reference
+        ),
+    }
+
+
+def credit_note_payload(
+    note: StoredCreditNote,
+    original: StoredInvoice,
+    *,
+    company: str,
+    selling_price_list: str,
+    sales_invoice_series: str = "SINV-.YYYY.-",
+) -> dict[str, Any]:
+    """Map a Yasmina credit note (Gutschrift) to an ERPNext return Sales Invoice."""
+
+    invoice = original.invoice
+    items: list[dict[str, Any]] = []
+    for index, line in enumerate(note.lines, start=1):
+        description = str(line.get("description") or f"Credit note {note.credit_note_number}")
+        net_amount = Decimal(str(line.get("net_amount") or "0"))
+        items.append(
+            {
+                "item_code": (
+                    f"YAS-CN-{_safe_code(note.credit_note_number)}-{index}"[:_MAX_ITEM_CODE_LENGTH]
+                ),
+                "item_name": description[:140],
+                "description": description,
+                "qty": 1,
+                "uom": "Nos",
+                "rate": _decimal(net_amount),
+                "amount": _decimal(net_amount),
+            }
+        )
+    return {
+        "naming_series": sales_invoice_series,
+        "customer": invoice.buyer.name,
+        "customer_name": invoice.buyer.name,
+        "posting_date": note.issue_date.isoformat(),
+        "due_date": note.issue_date.isoformat(),
+        "company": company,
+        "currency": invoice.currency.value,
+        "conversion_rate": 1,
+        "selling_price_list": selling_price_list,
+        "price_list_currency": invoice.currency.value,
+        "plc_conversion_rate": 1,
+        "is_return": 1,
+        "return_against": invoice.invoice_number,
+        "items": items,
+        "remarks": (f"Yasmina credit note {note.credit_note_number} for invoice {invoice.invoice_number}"),
+        "po_no": invoice.order_reference,
     }
 
 
@@ -440,6 +496,13 @@ def payment_entry_payload(
         "posting_date": invoice.issue_date.isoformat(),
         "company": company,
         "currency": invoice.currency.value,
+        "references": [
+            {
+                "reference_doctype": "Sales Invoice",
+                "reference_name": invoice.invoice_number,
+                "allocated_amount": _decimal(q2(amount)),
+            }
+        ],
     }
     if paid_from:
         payload["paid_from"] = paid_from
@@ -851,7 +914,7 @@ class ERPNextClient:
     async def create_sales_invoice(
         self,
         stored: StoredInvoice,
-        offer: CustomerOffer,
+        offer: CustomerOffer | None = None,
     ) -> ERPSyncResult:
         """Create (or return) the ERPNext Sales Invoice for a Yasmina invoice."""
 
@@ -874,6 +937,41 @@ class ERPNextClient:
                     item_name=line.name,
                     unit=line.unit,
                     description=line.description or line.name,
+                    item_group=self.settings.erpnext_item_group,
+                )
+            )
+        return await self._upsert_document(
+            "Sales Invoice",
+            [["Sales Invoice", "remarks", "=", payload["remarks"]]],
+            payload,
+        )
+
+    async def create_credit_note(
+        self,
+        note: StoredCreditNote,
+        original: StoredInvoice,
+    ) -> ERPSyncResult:
+        """Create (or return) the ERPNext return Sales Invoice for a credit note."""
+
+        invoice = original.invoice
+        await self.ensure_customer(
+            invoice.buyer.name,
+            email=str(invoice.buyer.email) if invoice.buyer.email else None,
+        )
+        payload = credit_note_payload(
+            note,
+            original,
+            company=self.settings.erpnext_company,
+            selling_price_list=self.settings.erpnext_selling_price_list,
+            sales_invoice_series=self.settings.erpnext_sales_invoice_series,
+        )
+        for item in payload["items"]:
+            await self.sync_item(
+                ERPItem(
+                    item_code=item["item_code"],
+                    item_name=item["item_name"],
+                    unit=UnitOfMeasure.NOT_APPLICABLE,
+                    description=item["description"],
                     item_group=self.settings.erpnext_item_group,
                 )
             )

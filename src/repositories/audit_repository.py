@@ -11,6 +11,7 @@ from sqlalchemy import Select, Text, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.orm import AuditLog
+from src.services.audit_service import audit_entry_hash
 
 __all__ = ["AuditLogRepository", "AuditLogView"]
 
@@ -117,6 +118,59 @@ class AuditLogRepository:
         filtered = self._statement(**filters).subquery()
         statement = select(func.count()).select_from(filtered)
         return int((await self.session.execute(statement)).scalar_one())
+
+    async def verify_chain(self, *, batch_size: int = 500) -> dict[str, Any]:
+        """Recompute the full append-only hash chain in id order."""
+
+        last_id = 0
+        checked = 0
+        previous_hash: str | None = None
+        while True:
+            rows = (
+                (
+                    await self.session.execute(
+                        select(AuditLog)
+                        .where(AuditLog.id > last_id)
+                        .order_by(AuditLog.id.asc())
+                        .limit(batch_size)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if not rows:
+                break
+            for row in rows:
+                checked += 1
+                event_type = row.event_type.value if hasattr(row.event_type, "value") else str(row.event_type)
+                expected_hash = audit_entry_hash(
+                    occurred_at=row.occurred_at,
+                    event_type=event_type,
+                    actor=row.actor,
+                    entity_type=row.entity_type,
+                    entity_id=row.entity_id,
+                    payload=dict(row.payload or {}),
+                    prev_hash=row.prev_hash,
+                )
+                if row.prev_hash != previous_hash:
+                    return {
+                        "valid": False,
+                        "checked": checked,
+                        "broken_at": row.id,
+                        "reason": "prev_hash does not match the previous entry",
+                    }
+                if row.entry_hash != expected_hash:
+                    return {
+                        "valid": False,
+                        "checked": checked,
+                        "broken_at": row.id,
+                        "reason": "entry_hash does not match the recomputed hash",
+                    }
+                previous_hash = row.entry_hash
+            last_id = rows[-1].id
+            if len(rows) < batch_size:
+                break
+        return {"valid": True, "checked": checked, "broken_at": None, "reason": None}
 
     async def iter_export(
         self,

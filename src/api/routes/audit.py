@@ -138,6 +138,17 @@ async def export_audit_logs(
     )
 
 
+@router.get("/verify")
+@router.post("/verify")
+async def verify_audit_chain(
+    repository: AuditLogRepository = Depends(get_audit_log_repository),
+    _: Principal = Depends(require_roles(Role.ADMIN)),
+) -> dict[str, object]:
+    """Recompute and verify every link of the GoBD audit hash chain."""
+
+    return await repository.verify_chain()
+
+
 @router.get("/health")
 async def audit_health(
     _: Principal = Depends(require_roles(Role.ADMIN)),

@@ -209,6 +209,30 @@ class UserRepository:
         await self.session.commit()
         return _user_view(row)
 
+    async def set_email(self, user_id: UUID, email: str) -> UserView:
+        """Update a user's notification/reset e-mail address."""
+
+        normalized = email.strip().lower()
+        if not normalized:
+            raise UserRepositoryError("email must not be empty")
+        row = await self.session.get(User, user_id)
+        if row is None:
+            raise UserRepositoryError(f"user {user_id} does not exist")
+        duplicate = (
+            (await self.session.execute(select(User).where(User.email == normalized, User.id != user_id)))
+            .scalars()
+            .first()
+        )
+        if duplicate is not None:
+            raise UserRepositoryError("email already exists")
+        row.email = normalized
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise UserRepositoryError(f"email already exists: {exc}") from exc
+        return _user_view(row)
+
     async def set_active(self, user_id: UUID, active: bool) -> UserView:
         """Lock (deactivate) or reactivate an account."""
 

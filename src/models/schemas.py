@@ -392,6 +392,8 @@ class CustomerOffer(YasminaSchema):
 
     id: UUID = Field(default_factory=uuid4)
     offer_number: Reference
+    version: int = Field(default=1, ge=1, le=10_000)
+    parent_offer_id: UUID | None = None
     customer_name: Annotated[str, Field(min_length=1, max_length=256)]
     customer_contact_email: EmailStr | None = None
     customer_reference: Annotated[str, Field(max_length=128)] | None = None

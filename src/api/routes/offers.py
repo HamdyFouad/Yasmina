@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import logging
 import re
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
@@ -23,6 +24,9 @@ from src.api.deps import (
     require_roles,
 )
 from src.api.schemas import (
+    OfferCreatePayload,
+    OfferRejectPayload,
+    OfferRevisePayload,
     OfferSendPayload,
     OfferStatusPayload,
     OfferUpdatePayload,
@@ -30,10 +34,17 @@ from src.api.schemas import (
 from src.api.security import Principal, Role
 from src.config import Settings
 from src.generators.offer_pdf import build_offer_pdf
+from src.generators.offer_xlsx import build_offer_xlsx, offer_xlsx_filename
 from src.integrations.minio_client import MinioObjectStorage
 from src.integrations.smtp_notifier import SmtpError, SmtpNotifier
-from src.models.enums import AuditEventType, CustomerOfferStatus, TenderStatus
-from src.models.schemas import CustomerOffer, q2
+from src.models.enums import (
+    AuditEventType,
+    Currency,
+    CustomerOfferStatus,
+    TenderStatus,
+    UnitOfMeasure,
+)
+from src.models.schemas import CustomerOffer, CustomerOfferLine, q2, q4
 from src.parsers.gaeb_parser import GaebExportError, write_x84
 from src.repositories.offer_repository import (
     OfferRepository,
@@ -116,6 +127,162 @@ async def list_offers(
         "count": total,
         "limit": limit,
         "offset": offset,
+    }
+
+
+def _unique_position(base: str, used: set[str]) -> str:
+    candidate = base
+    suffix = 2
+    while candidate in used:
+        candidate = f"{base}-{suffix}"
+        suffix += 1
+    used.add(candidate)
+    return candidate
+
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+async def create_offer(
+    payload: OfferCreatePayload,
+    repository: OfferRepository = Depends(get_offer_repository),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.ADMIN)),
+) -> dict[str, Any]:
+    """Create a standalone DRAFT offer without a preceding tender."""
+
+    now = datetime.now(UTC)
+    offer_number = (payload.offer_number or "").strip() or f"AN-{now.year}-{uuid4().hex[:8].upper()}"
+    if await repository.get_by_number(offer_number) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"offer number {offer_number!r} already exists",
+        )
+    valid_until = payload.valid_until or (now.date() + timedelta(days=30))
+    used_positions: set[str] = set()
+    lines: list[CustomerOfferLine] = []
+    for payload_line in payload.lines:
+        position = _unique_position(payload_line.position_number.strip(), used_positions)
+        if payload_line.cost_unit_price_net is not None:
+            cost = payload_line.cost_unit_price_net
+            margin = payload_line.margin_rate if payload_line.margin_rate is not None else payload.margin_rate
+            expected_price = q4(cost * (Decimal(1) + margin))
+            if payload_line.unit_price_net is not None and payload_line.unit_price_net != expected_price:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=(
+                        f"line {position}: unit_price_net {payload_line.unit_price_net} does not "
+                        f"equal cost*(1+margin) = {expected_price}"
+                    ),
+                )
+            unit_price = expected_price
+        else:
+            assert payload_line.unit_price_net is not None
+            cost = payload_line.unit_price_net
+            margin = Decimal("0.0000")
+            unit_price = payload_line.unit_price_net
+        lines.append(
+            CustomerOfferLine(
+                position_number=position,
+                description=payload_line.description,
+                quantity=payload_line.quantity,
+                unit=payload_line.unit,
+                cost_unit_price_net=cost,
+                margin_rate=margin,
+                unit_price_net=unit_price,
+                total_net=q2(payload_line.quantity * unit_price),
+                vat_rate=(payload_line.vat_rate if payload_line.vat_rate is not None else payload.vat_rate),
+            )
+        )
+
+    if payload.freight_flat_net > 0:
+        position = _unique_position("FREIGHT", used_positions)
+        amount = q2(payload.freight_flat_net)
+        lines.append(
+            CustomerOfferLine(
+                position_number=position,
+                description="Fracht / Freight",
+                quantity=Decimal("1"),
+                unit=UnitOfMeasure.STUECK,
+                cost_unit_price_net=amount,
+                margin_rate=Decimal("0.0000"),
+                unit_price_net=amount,
+                total_net=amount,
+                vat_rate=payload.vat_rate,
+            )
+        )
+    if payload.pallet_count > 0 and payload.pallet_unit_net > 0:
+        position = _unique_position("PALLET", used_positions)
+        pallet_price = q2(payload.pallet_unit_net)
+        lines.append(
+            CustomerOfferLine(
+                position_number=position,
+                description="Paletten / Pallets",
+                quantity=Decimal(payload.pallet_count),
+                unit=UnitOfMeasure.PALETTE,
+                cost_unit_price_net=pallet_price,
+                margin_rate=Decimal("0.0000"),
+                unit_price_net=pallet_price,
+                total_net=q2(Decimal(payload.pallet_count) * pallet_price),
+                vat_rate=payload.vat_rate,
+            )
+        )
+
+    total_net = q2(sum((offer_line.total_net for offer_line in lines), start=Decimal("0.00")))
+    vat_by_rate: dict[Decimal, Decimal] = {}
+    for offer_line in lines:
+        vat_by_rate[offer_line.vat_rate] = (
+            vat_by_rate.get(offer_line.vat_rate, Decimal("0.00")) + offer_line.total_net
+        )
+    total_vat = q2(sum((q2(base * rate) for rate, base in vat_by_rate.items()), start=Decimal("0.00")))
+    offer = CustomerOffer(
+        id=uuid4(),
+        offer_number=offer_number,
+        version=1,
+        parent_offer_id=None,
+        customer_name=payload.customer_name,
+        customer_contact_email=payload.customer_contact_email,
+        customer_reference=payload.customer_reference,
+        status=CustomerOfferStatus.DRAFT,
+        currency=Currency.EUR,
+        lines=lines,
+        margin_rate=payload.margin_rate,
+        total_net=total_net,
+        vat_rate=payload.vat_rate,
+        total_vat=total_vat,
+        total_gross=q2(total_net + total_vat),
+        valid_until=valid_until,
+        payment_terms=payload.payment_terms,
+        delivery_terms=payload.delivery_terms,
+        notes=payload.notes,
+        owner=principal.sub,
+        created_at=now,
+        updated_at=now,
+    )
+    try:
+        saved = await repository.save(offer)
+    except OfferRepositoryConflict as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except OfferRepositoryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    await audit.append(
+        event_type=AuditEventType.OFFER_CREATED,
+        actor=principal.sub,
+        entity_type="customer_offer",
+        entity_id=str(saved.offer.id),
+        payload={
+            "offer_number": saved.offer.offer_number,
+            "customer_name": saved.offer.customer_name,
+            "total_net": str(saved.offer.total_net),
+            "total_gross": str(saved.offer.total_gross),
+            "lines": len(saved.offer.lines),
+            "standalone": True,
+        },
+    )
+    return {
+        "offer": saved.offer.model_dump(mode="json"),
+        "vat_breakdown": _vat_breakdown(saved.offer),
     }
 
 
@@ -448,18 +615,13 @@ async def download_offer_pdf(
     audit: AuditService = Depends(get_audit_service),
     principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.APPROVER, Role.ADMIN)),
 ) -> Response:
-    """Generate and download the branded Angebot PDF."""
+    """Generate and download the branded Angebot PDF (DRAFT preview included)."""
 
     stored = await repository.get(offer_id)
     if stored is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="offer not found")
     offer = stored.offer
     _ensure_offer_access(offer, principal)
-    if offer.status not in _APPROVED_STATUSES:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="the Angebot PDF is available for approved, sent or accepted offers",
-        )
     content = build_offer_pdf(offer, settings)
     filename = re.sub(r"[^A-Za-z0-9._-]+", "-", f"Angebot-{offer.offer_number}").strip("-")
     await audit.append(
@@ -480,12 +642,196 @@ async def download_offer_pdf(
     )
 
 
+@router.get("/{offer_id}/xlsx")
+async def download_offer_xlsx(
+    offer_id: UUID,
+    repository: OfferRepository = Depends(get_offer_repository),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.APPROVER, Role.ADMIN)),
+) -> Response:
+    """Export the offer as a structured LV / Leistungsverzeichnis Excel workbook."""
+
+    stored = await repository.get(offer_id)
+    if stored is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="offer not found")
+    offer = stored.offer
+    _ensure_offer_access(offer, principal)
+    content = build_offer_xlsx(offer)
+    filename = offer_xlsx_filename(offer)
+    await audit.append(
+        event_type=AuditEventType.OFFER_XLSX_GENERATED,
+        actor=principal.sub,
+        entity_type="customer_offer",
+        entity_id=str(offer_id),
+        payload={"offer_number": offer.offer_number, "filename": filename},
+    )
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post("/{offer_id}/revise")
+async def revise_offer(
+    offer_id: UUID,
+    payload: OfferRevisePayload | None = None,
+    repository: OfferRepository = Depends(get_offer_repository),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.ADMIN)),
+) -> dict[str, Any]:
+    """Clone an existing offer into a new editable DRAFT version."""
+
+    body = payload or OfferRevisePayload()
+    stored = await repository.get(offer_id)
+    if stored is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="offer not found")
+    parent = stored.offer
+    _ensure_offer_access(parent, principal)
+    now = datetime.now(UTC)
+    new_version = parent.version + 1
+    requested_number = (body.offer_number or "").strip()
+    if requested_number:
+        new_number = requested_number[:128]
+        if await repository.get_by_number(new_number) is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"offer number {new_number!r} already exists",
+            )
+    else:
+        suffix = f"-V{new_version}"
+        base_number = parent.offer_number[: max(1, 128 - len(suffix))]
+        new_number = f"{base_number}{suffix}"
+        while await repository.get_by_number(new_number) is not None:
+            suffix = f"-V{new_version}-{uuid4().hex[:4].upper()}"
+            base_number = parent.offer_number[: max(1, 128 - len(suffix))]
+            new_number = f"{base_number}{suffix}"
+    copied_lines = [line.model_copy(update={"id": uuid4(), "offer_id": None}) for line in parent.lines]
+    revised = parent.model_copy(
+        update={
+            "id": uuid4(),
+            "offer_number": new_number,
+            "version": new_version,
+            "parent_offer_id": parent.id,
+            "status": CustomerOfferStatus.DRAFT,
+            "lines": copied_lines,
+            "valid_until": body.valid_until or parent.valid_until,
+            "ed25519_approval_signature": None,
+            "approval_payload_hash": None,
+            "approved_by": None,
+            "approved_at": None,
+            "self_approved": False,
+            "owner": principal.sub,
+            "erpnext_quotation_name": None,
+            "invoice_artifacts": {},
+            "gaeb_export_path": None,
+            "created_at": now,
+            "updated_at": now,
+        }
+    )
+    try:
+        saved = await repository.save(revised)
+    except OfferRepositoryConflict as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except OfferRepositoryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    await audit.append(
+        event_type=AuditEventType.OFFER_REVISED,
+        actor=principal.sub,
+        entity_type="customer_offer",
+        entity_id=str(saved.offer.id),
+        payload={
+            "offer_number": saved.offer.offer_number,
+            "parent_offer_id": str(parent.id),
+            "parent_offer_number": parent.offer_number,
+            "version": new_version,
+            "total_net": str(saved.offer.total_net),
+        },
+    )
+    return {
+        "offer": saved.offer.model_dump(mode="json"),
+        "vat_breakdown": _vat_breakdown(saved.offer),
+    }
+
+
+@router.post("/{offer_id}/reject")
+async def reject_pending_offer(
+    offer_id: UUID,
+    payload: OfferRejectPayload,
+    repository: OfferRepository = Depends(get_offer_repository),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.ADMIN, Role.APPROVER)),
+) -> dict[str, Any]:
+    """Reject a PENDING_APPROVAL offer back to DRAFT or REJECTED with a reason."""
+
+    stored = await repository.get(offer_id)
+    if stored is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="offer not found")
+    offer = stored.offer
+    _ensure_offer_access(offer, principal)
+    if offer.status is not CustomerOfferStatus.PENDING_APPROVAL:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "only PENDING_APPROVAL offers can be rejected or returned to draft; "
+                f"this offer is {offer.status.value}"
+            ),
+        )
+    target = CustomerOfferStatus.DRAFT if payload.return_to_draft else CustomerOfferStatus.REJECTED
+    updated = offer.model_copy(
+        update={
+            "status": target,
+            "ed25519_approval_signature": None,
+            "approval_payload_hash": None,
+            "approved_by": None,
+            "approved_at": None,
+            "self_approved": False,
+            "updated_at": datetime.now(UTC),
+        }
+    )
+    try:
+        saved = await repository.save(updated)
+    except OfferRepositoryConflict as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except OfferRepositoryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    await audit.append(
+        event_type=AuditEventType.OFFER_REJECTED,
+        actor=principal.sub,
+        entity_type="customer_offer",
+        entity_id=str(offer_id),
+        payload={
+            "offer_number": offer.offer_number,
+            "from_status": offer.status.value,
+            "to_status": target.value,
+            "reason": payload.reason.strip(),
+            "return_to_draft": payload.return_to_draft,
+        },
+    )
+    return {
+        "offer": saved.offer.model_dump(mode="json"),
+        "vat_breakdown": _vat_breakdown(saved.offer),
+    }
+
+
 @router.post("/{offer_id}/send")
 async def send_customer_offer(
     offer_id: UUID,
     payload: OfferSendPayload | None = None,
     settings: Settings = Depends(get_app_settings),
+    storage: MinioObjectStorage = Depends(get_object_storage),
     repository: OfferRepository = Depends(get_offer_repository),
+    tenders: TenderRepository = Depends(get_tender_repository),
     audit: AuditService = Depends(get_audit_service),
     email_service: EmailAccountService = Depends(get_email_account_service),
     smtp: SmtpNotifier = Depends(get_smtp_notifier),
@@ -516,8 +862,47 @@ async def send_customer_offer(
             detail="the customer e-mail address is missing",
         )
 
-    pdf = build_offer_pdf(offer, settings)
     x84_path = _existing_export(settings, offer)
+    if x84_path is None and offer.tender_id is not None:
+        tender = await tenders.get(offer.tender_id)
+        if tender is not None:
+            try:
+                hydrated = await load_tender_document(tender, storage)
+            except TenderDocumentError as exc:
+                logger.warning("auto .x84 export skipped for %s: %s", offer.offer_number, exc)
+                hydrated = None
+            if hydrated is not None and hydrated.document is not None:
+                approval_service = ApprovalService(settings.ed25519_approval_public_key)
+                if approval_service.configured:
+                    target = _export_target(settings, offer)
+                    try:
+                        write_x84(
+                            hydrated.document,
+                            offer,
+                            target,
+                            approval_service=approval_service,
+                        )
+                    except GaebExportError as exc:
+                        logger.warning("auto .x84 export failed for %s: %s", offer.offer_number, exc)
+                    else:
+                        x84_path = target
+                        offer = offer.model_copy(update={"gaeb_export_path": str(target)})
+                        try:
+                            await audit.append(
+                                event_type=AuditEventType.GAEB_EXPORTED,
+                                actor=principal.sub,
+                                entity_type="customer_offer",
+                                entity_id=str(offer_id),
+                                payload={
+                                    "offer_number": offer.offer_number,
+                                    "path": str(target),
+                                    "filename": target.name,
+                                    "automatic": True,
+                                },
+                            )
+                        except AuditServiceError as exc:
+                            logger.warning("auto .x84 audit failed: %s", exc)
+    pdf = build_offer_pdf(offer, settings)
     x84_bytes = x84_path.read_bytes() if x84_path is not None else None
     subject = body.subject or f"Angebot {offer.offer_number} / Quotation {offer.offer_number}"
     transport = body.transport

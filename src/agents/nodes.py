@@ -230,13 +230,16 @@ def match_catalog(state: AgentState, context: AgentContext) -> dict[str, Any]:
 def _best_quote_line(
     quotes: list[SupplierQuoteLine],
     item: TenderItem,
+    *,
+    quantity: Decimal | None = None,
 ) -> SupplierQuoteLine | None:
     eligible = [line for line in quotes if line.unit is item.unit]
     if not eligible:
         return None
+    effective_quantity = quantity if quantity is not None else item.quantity
 
     def sort_key(line: SupplierQuoteLine) -> tuple[Decimal, int]:
-        price, _ = select_tier_price(line, item.quantity)
+        price, _ = select_tier_price(line, effective_quantity)
         return price, line.line_number
 
     return min(eligible, key=sort_key)
@@ -296,11 +299,6 @@ def price_offer(state: AgentState, context: AgentContext) -> dict[str, Any]:
             detail = "; ".join(conversion_errors) if conversion_errors else "no matching unit"
             errors.append(f"unit conversion required for position {item.position_number}: {detail}")
             continue
-        best_line = _best_quote_line(eligible, item)
-        if best_line is None:
-            errors.append(f"no usable quote line for position {item.position_number}")
-            continue
-
         override = overrides_by_item.get(item.id) or overrides_by_position.get(
             item.position_number.strip().casefold()
         )
@@ -309,6 +307,11 @@ def price_offer(state: AgentState, context: AgentContext) -> dict[str, Any]:
         )
         line_vat = override.vat_rate if override and override.vat_rate is not None else request.vat_rate
         line_quantity = override.quantity if override and override.quantity is not None else item.quantity
+        best_line = _best_quote_line(eligible, item, quantity=line_quantity)
+        if best_line is None:
+            errors.append(f"no usable quote line for position {item.position_number}")
+            continue
+
         priced = context.pricing.price_line(
             best_line,
             quantity=line_quantity,

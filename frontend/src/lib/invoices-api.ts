@@ -31,6 +31,13 @@ export async function createInvoiceFromOffer(
   return response.data
 }
 
+export async function createStandaloneInvoice(
+  payload: InvoiceCreateRequest,
+): Promise<InvoiceCreateResponse> {
+  const response = await api.post<InvoiceCreateResponse>('/invoices', payload)
+  return response.data
+}
+
 export async function fetchEligibleInvoiceOffers(): Promise<EligibleInvoiceOffer[]> {
   const response = await api.get<EligibleInvoiceOffersResponse>('/invoices/eligible-offers')
   return response.data.offers

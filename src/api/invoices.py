@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from typing import Any
 
-from src.api.schemas import InvoiceRequestPayload
+from src.api.schemas import InvoiceCreatePayload, InvoiceRequestPayload
 from src.config import Settings
 from src.generators.invoice_models import Invoice, InvoiceLine, InvoiceParty
 from src.generators.xrechnung_generator import XRechnungGenerator
@@ -17,7 +18,7 @@ from src.integrations.minio_client import (
     object_name_for_invoice_number,
 )
 from src.models.enums import InvoiceStatus
-from src.models.schemas import CustomerOffer
+from src.models.schemas import CustomerOffer, q2
 from src.repositories.invoice_repository import (
     InvoiceRepository,
     InvoiceRepositoryError,
@@ -27,7 +28,9 @@ from src.repositories.invoice_repository import (
 __all__ = [
     "InvoiceWiringError",
     "build_invoice",
+    "build_standalone_invoice",
     "create_invoice_from_offer",
+    "create_standalone_invoice",
     "generate_invoice_artifacts",
     "invoice_company_status",
     "missing_invoice_company_fields",
@@ -161,12 +164,78 @@ def build_invoice(
     )
 
 
+def build_standalone_invoice(
+    request: InvoiceCreatePayload,
+    settings: Settings,
+    *,
+    issue_date: date | None = None,
+) -> Invoice:
+    """Build an invoice directly from explicitly entered lines (no offer)."""
+
+    if request.offer_id is not None:
+        raise InvoiceWiringError("standalone invoice builder requires offer_id to be empty")
+    if not request.lines:
+        raise InvoiceWiringError("standalone invoice requires at least one line")
+    buyer_name = (request.buyer_name or "").strip()
+    if not buyer_name:
+        raise InvoiceWiringError("standalone invoice requires a buyer name")
+
+    lines = [
+        InvoiceLine(
+            line_id=index,
+            name=line.description,
+            quantity=line.quantity,
+            unit=line.unit,
+            unit_price=line.unit_price_net,
+            line_total=q2(line.quantity * line.unit_price_net),
+            vat_rate=line.vat_rate,
+        )
+        for index, line in enumerate(request.lines, start=1)
+    ]
+    totals_by_rate: dict[Decimal, Decimal] = {}
+    for line in lines:
+        totals_by_rate[line.vat_rate] = totals_by_rate.get(line.vat_rate, Decimal("0.00")) + line.line_total
+    total_net = q2(sum((line.line_total for line in lines), start=Decimal("0.00")))
+    total_vat = q2(sum((q2(base * rate) for rate, base in totals_by_rate.items()), start=Decimal("0.00")))
+    total_gross = q2(total_net + total_vat)
+    buyer_email = request.buyer.email
+    buyer = InvoiceParty(
+        name=buyer_name,
+        street=request.buyer.street,
+        city=request.buyer.city,
+        postal_code=request.buyer.postal_code,
+        country_code=request.buyer.country_code,
+        vat_id=request.buyer.vat_id,
+        email=buyer_email,
+        contact_name=buyer_name,
+        endpoint_id=str(buyer_email) if buyer_email else None,
+    )
+    return Invoice(
+        invoice_number="PENDING",
+        issue_date=issue_date or datetime.now(UTC).date(),
+        due_date=request.due_date,
+        delivery_date=request.delivery_date,
+        currency=request.currency,
+        seller=_seller(settings),
+        buyer=buyer,
+        buyer_reference=request.buyer_reference,
+        order_reference=request.order_reference,
+        lines=lines,
+        total_net=total_net,
+        total_vat=total_vat,
+        total_gross=total_gross,
+        payment_terms=request.payment_terms,
+        iban=request.iban or settings.company_iban,
+    )
+
+
 async def _generate_and_store(
     invoice: Invoice,
     offer_number: str,
     storage: MinioObjectStorage,
     *,
     reissue: bool,
+    invoice_id: Any | None = None,
 ) -> dict[str, Any]:
     """Build the compliant documents and store them under a stable object key."""
 
@@ -184,15 +253,20 @@ async def _generate_and_store(
         pdf_key = object_name_for_invoice(offer_number, "pdf")
     await storage.put_bytes(xml_key, xrechnung, "application/xml")
     await storage.put_bytes(pdf_key, zugferd, "application/pdf")
+    base = (
+        f"/api/v1/invoices/{invoice_id}/documents"
+        if invoice_id is not None
+        else f"/api/v1/approvals/{offer_number}/documents"
+    )
     return {
         "xrechnung": {
             "object_name": xml_key,
-            "download_url": f"/api/v1/approvals/{offer_number}/documents/xrechnung",
+            "download_url": f"{base}/xrechnung",
             "media_type": "application/xml",
         },
         "zugferd": {
             "object_name": pdf_key,
-            "download_url": f"/api/v1/approvals/{offer_number}/documents/zugferd",
+            "download_url": f"{base}/zugferd",
             "media_type": "application/pdf",
         },
     }
@@ -292,6 +366,41 @@ async def create_invoice_from_offer(
         offer.offer_number,
         storage,
         reissue=existing is not None,
+    )
+    try:
+        stored = await invoice_repository.attach_artifacts(stored.id, artifacts)
+    except InvoiceRepositoryError as exc:
+        raise InvoiceWiringError(f"invoice artifact persistence failed: {exc}") from exc
+    return stored, artifacts
+
+
+async def create_standalone_invoice(
+    request: InvoiceCreatePayload,
+    settings: Settings,
+    storage: MinioObjectStorage,
+    *,
+    invoice_repository: InvoiceRepository,
+    actor: str,
+) -> tuple[StoredInvoice, dict[str, Any]]:
+    """Issue a fresh gapless invoice directly without a preceding offer."""
+
+    invoice = build_standalone_invoice(request, settings)
+    try:
+        stored = await invoice_repository.create(
+            invoice,
+            offer_id=None,
+            actor=actor,
+            owner=actor,
+            allow_reissue=True,
+        )
+    except InvoiceRepositoryError as exc:
+        raise InvoiceWiringError(f"invoice persistence failed: {exc}") from exc
+    artifacts = await _generate_and_store(
+        stored.invoice,
+        stored.invoice.invoice_number,
+        storage,
+        reissue=False,
+        invoice_id=stored.id,
     )
     try:
         stored = await invoice_repository.attach_artifacts(stored.id, artifacts)

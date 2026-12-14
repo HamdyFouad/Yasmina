@@ -348,6 +348,8 @@ export interface CustomerOfferLine {
 export interface CustomerOffer {
   id: string
   offer_number: string
+  version: number
+  parent_offer_id: string | null
   customer_name: string
   customer_contact_email: string | null
   customer_reference: string | null
@@ -372,6 +374,7 @@ export interface CustomerOffer {
   approval_payload_hash: string | null
   approved_by: string | null
   approved_at: string | null
+  self_approved: boolean
   owner: string | null
   erpnext_quotation_name: string | null
   invoice_artifacts: Record<string, unknown>
@@ -399,7 +402,8 @@ export interface InvoiceLine {
 
 export interface Invoice {
   id: string
-  offer_id: string
+  offer_id: string | null
+  owner?: string | null
   invoice_number: string
   issue_date: string
   due_date: string
@@ -420,8 +424,26 @@ export interface Invoice {
   artifacts: Record<string, unknown>
 }
 
-export interface InvoiceCreateRequest extends InvoiceRequestPayload {
-  offer_id: string
+export interface InvoiceStandaloneLineRequest {
+  description: string
+  quantity: string
+  unit: UnitOfMeasure
+  unit_price_net: string
+  vat_rate: string
+}
+
+export interface InvoiceCreateRequest {
+  buyer: InvoiceBuyerPayload
+  buyer_reference?: string | null
+  due_date: string
+  delivery_date?: string | null
+  iban?: string | null
+  payment_terms?: string | null
+  offer_id?: string | null
+  buyer_name?: string | null
+  order_reference?: string | null
+  currency?: Currency
+  lines?: InvoiceStandaloneLineRequest[]
 }
 
 export interface InvoiceCreateResponse {
@@ -639,7 +661,13 @@ export interface SupplierQuoteResponse {
   quote: SupplierQuote
 }
 
-export type PurchaseOrderStatus = 'DRAFT' | 'SENT' | 'CONFIRMED' | 'DELIVERED' | 'CANCELLED'
+export type PurchaseOrderStatus =
+  | 'DRAFT'
+  | 'SENT'
+  | 'CONFIRMED'
+  | 'PARTIALLY_DELIVERED'
+  | 'DELIVERED'
+  | 'CANCELLED'
 
 export type SupplierInvoiceStatus =
   | 'PENDING'
@@ -719,6 +747,17 @@ export interface PurchaseOrderSendResponse {
   transport: 'email' | 'external'
   channel: string | null
   recipient: string | null
+}
+
+export interface GoodsReceiptLineRequest {
+  purchase_order_line_id: string
+  received_quantity: string
+}
+
+export interface GoodsReceiptRequest {
+  lines: GoodsReceiptLineRequest[]
+  delivery_date?: string | null
+  note?: string | null
 }
 
 export interface SupplierInvoiceResolutionRequest {
@@ -947,6 +986,13 @@ export interface AuditEventTypesResponse {
   event_types: string[]
 }
 
+export interface AuditVerifyResponse {
+  valid: boolean
+  checked: number
+  broken_at: number | null
+  reason: string | null
+}
+
 export type AuditExportFormat = 'csv' | 'xlsx'
 
 export interface ManualSupplierQuoteLineRequest {
@@ -1022,6 +1068,44 @@ export interface OfferUpdateRequest {
   lines?: OfferLineUpdateRequest[]
 }
 
+export interface OfferCreateLineRequest {
+  position_number: string
+  description: string
+  quantity: string
+  unit: UnitOfMeasure
+  cost_unit_price_net?: string | null
+  unit_price_net?: string | null
+  margin_rate?: string | null
+  vat_rate?: string | null
+}
+
+export interface OfferCreateRequest {
+  customer_name: string
+  offer_number?: string | null
+  customer_contact_email?: string | null
+  customer_reference?: string | null
+  valid_until?: string | null
+  margin_rate?: string
+  vat_rate?: string
+  freight_flat_net?: string
+  pallet_unit_net?: string
+  pallet_count?: number
+  payment_terms?: string | null
+  delivery_terms?: string | null
+  notes?: string | null
+  lines: OfferCreateLineRequest[]
+}
+
+export interface OfferReviseRequest {
+  offer_number?: string | null
+  valid_until?: string | null
+}
+
+export interface OfferRejectRequest {
+  reason: string
+  return_to_draft?: boolean
+}
+
 export interface OfferSendRequest {
   transport?: 'email' | 'external'
   channel?: 'auto' | 'zoho' | 'smtp'
@@ -1046,7 +1130,8 @@ export interface RfqSupplier {
 export type RfqTransport = 'auto' | 'n8n' | 'smtp' | 'zoho_oauth'
 
 export interface RfqDispatchRequest {
-  tender_id: string
+  tender_id?: string
+  private_purchase_id?: string
   suppliers: RfqSupplier[]
   response_deadline?: string | null
   notes?: string | null
@@ -1339,6 +1424,7 @@ export interface QuotationSyncJob {
   doctype: ErpNextDoctype
   reference_type: string
   reference_id: string | null
+  payload?: Record<string, unknown>
   document_name: string | null
   status: QuotationSyncStatus
   attempts: number

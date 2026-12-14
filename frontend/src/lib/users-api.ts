@@ -30,6 +30,17 @@ export async function updateUserRoles(
   return response.data.user
 }
 
+export async function updateUserEmail(
+  username: string,
+  email: string,
+): Promise<UserSummary> {
+  const response = await api.patch<{ user: UserSummary }>(
+    `/auth/users/${encodeURIComponent(username)}/email`,
+    { email },
+  )
+  return response.data.user
+}
+
 export async function lockUser(username: string): Promise<UserSummary> {
   const response = await api.post<{ user: UserSummary }>(
     `/auth/users/${encodeURIComponent(username)}/lock`,

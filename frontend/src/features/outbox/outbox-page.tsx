@@ -69,6 +69,50 @@ function isErpNextDoctype(value: string): value is ErpNextDoctype {
   return DOCTYPE_OPTIONS.some((option) => option.value === value && option.value !== 'ALL')
 }
 
+function jobQuickLink(job: QuotationSyncJob): { to: string; label: string } | null {
+  if (job.doctype === 'Quotation' || job.doctype === 'Sales Order') {
+    if (job.offer_id === null) return null
+    return {
+      to: `/offers?offer=${encodeURIComponent(job.offer_id)}`,
+      label: `Open offer ${job.offer_number}`,
+    }
+  }
+  if (job.doctype === 'Purchase Order') {
+    return { to: '/procurement', label: `Open purchase order ${job.offer_number}` }
+  }
+  if (job.doctype === 'Purchase Invoice') {
+    return { to: '/procurement', label: `Open purchase invoice ${job.offer_number}` }
+  }
+  if (job.doctype === 'Sales Invoice') {
+    if (job.reference_type === 'credit_note') {
+      const payloadInvoice =
+        typeof job.payload?.invoice_id === 'string' ? job.payload.invoice_id : null
+      const invoiceId = payloadInvoice ?? job.reference_id
+      return invoiceId !== null
+        ? {
+            to: `/invoices?invoice=${encodeURIComponent(invoiceId)}`,
+            label: `Open credit note invoice ${job.offer_number}`,
+          }
+        : null
+    }
+    return job.reference_id !== null
+      ? {
+          to: `/invoices?invoice=${encodeURIComponent(job.reference_id)}`,
+          label: `Open invoice ${job.offer_number}`,
+        }
+      : null
+  }
+  if (job.doctype === 'Payment Entry') {
+    return job.reference_id !== null
+      ? {
+          to: `/invoices?invoice=${encodeURIComponent(job.reference_id)}`,
+          label: `Open invoice for payment ${job.offer_number}`,
+        }
+      : null
+  }
+  return null
+}
+
 /** Human-readable reference for any ERPNext document kind. */
 function jobReference(job: QuotationSyncJob): string {
   if (job.doctype === 'Quotation' || job.doctype === 'Sales Order') {
@@ -341,6 +385,7 @@ export function OutboxPage() {
               <tbody>
                 {jobs.map((job) => {
                   const retrying = retry.isPending && retry.variables?.id === job.id
+                  const quickLink = jobQuickLink(job)
                   return (
                     <tr
                       key={job.id}
@@ -350,10 +395,10 @@ export function OutboxPage() {
                         scope="row"
                         className="px-3 py-3 text-left align-top font-mono text-sm font-medium"
                       >
-                        {job.offer_id !== null ? (
+                        {quickLink !== null ? (
                           <Link
-                            to={`/offers?offer=${encodeURIComponent(job.offer_id)}`}
-                            aria-label={`Open offer ${job.offer_number}`}
+                            to={quickLink.to}
+                            aria-label={quickLink.label}
                             className="rounded-sm text-primary underline-offset-4 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                           >
                             {jobReference(job)}

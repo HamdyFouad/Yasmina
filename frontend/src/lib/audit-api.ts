@@ -3,6 +3,7 @@ import type {
   AuditEventTypesResponse,
   AuditExportFormat,
   AuditLogsResponse,
+  AuditVerifyResponse,
 } from '@/types/domain'
 
 export interface AuditFilters {
@@ -39,6 +40,11 @@ export async function fetchAuditLogs(
 
 export async function fetchAuditEventTypes(): Promise<AuditEventTypesResponse> {
   const response = await api.get<AuditEventTypesResponse>('/audit/event-types')
+  return response.data
+}
+
+export async function verifyAuditChain(): Promise<AuditVerifyResponse> {
+  const response = await api.get<AuditVerifyResponse>('/audit/verify')
   return response.data
 }
 

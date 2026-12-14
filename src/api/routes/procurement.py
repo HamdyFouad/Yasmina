@@ -19,6 +19,7 @@ from src.api.deps import (
     require_roles,
 )
 from src.api.schemas import (
+    GoodsReceiptPayload,
     PurchaseOrderCreatePayload,
     PurchaseOrderSendPayload,
     PurchaseOrderStatusPayload,
@@ -27,11 +28,13 @@ from src.api.schemas import (
 )
 from src.api.security import Principal, Role
 from src.config import Settings
+from src.generators.delivery_note_pdf import build_delivery_note_pdf
 from src.generators.po_pdf import build_purchase_order_pdf
 from src.integrations.smtp_notifier import SmtpError, SmtpNotifier
 from src.models.enums import AuditEventType, PurchaseOrderStatus, SupplierInvoiceStatus
 from src.repositories.master_data_repository import SupplierRepository
 from src.repositories.procurement_repository import (
+    GoodsReceiptLineInput,
     ProcurementConflict,
     ProcurementNotFound,
     ProcurementRepository,
@@ -171,6 +174,11 @@ async def transition_purchase_order(
     audit: AuditService = Depends(get_audit_service),
     principal: Principal = Depends(require_roles(*WRITE_ROLES)),
 ) -> dict[str, object]:
+    if payload.status == PurchaseOrderStatus.PARTIALLY_DELIVERED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="PARTIALLY_DELIVERED is set automatically by recording a goods receipt",
+        )
     before = await repository.get_purchase_order(purchase_order_id)
     if before is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="purchase order not found")
@@ -226,6 +234,102 @@ async def download_purchase_order_pdf(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"purchase order PDF generated but audit logging failed: {exc}",
+        ) from exc
+    return Response(
+        content=content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post("/purchase-orders/{purchase_order_id}/goods-receipts")
+async def record_goods_receipt(
+    purchase_order_id: UUID,
+    payload: GoodsReceiptPayload,
+    repository: ProcurementRepository = Depends(get_procurement_repository),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(*WRITE_ROLES)),
+) -> dict[str, object]:
+    """Record received quantities and move the PO to PARTIALLY_DELIVERED / DELIVERED."""
+
+    before = await repository.get_purchase_order(purchase_order_id)
+    if before is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="purchase order not found")
+    try:
+        purchase_order = await repository.record_goods_receipt(
+            purchase_order_id,
+            tuple(
+                GoodsReceiptLineInput(
+                    purchase_order_line_id=line.purchase_order_line_id,
+                    received_quantity=line.received_quantity,
+                )
+                for line in payload.lines
+            ),
+            delivery_date=payload.delivery_date,
+            note=payload.note,
+        )
+    except (ProcurementNotFound, ProcurementConflict, ProcurementValidationError) as exc:
+        raise _procurement_error(exc) from exc
+    except PurchaseOrderTransitionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    await audit.append(
+        event_type=AuditEventType.GOODS_RECEIPT_RECORDED,
+        actor=principal.sub,
+        entity_type="purchase_order",
+        entity_id=str(purchase_order.id),
+        payload={
+            "po_number": purchase_order.po_number,
+            "from_status": before.status,
+            "to_status": purchase_order.status,
+            "delivery_date": (
+                payload.delivery_date.isoformat() if payload.delivery_date is not None else None
+            ),
+            "note": payload.note,
+            "lines": [
+                {
+                    "purchase_order_line_id": str(line.purchase_order_line_id),
+                    "received_quantity": str(line.received_quantity),
+                }
+                for line in payload.lines
+            ],
+        },
+    )
+    return {"purchase_order": purchase_order.as_dict()}
+
+
+@router.get("/purchase-orders/{purchase_order_id}/delivery-note/pdf")
+async def download_delivery_note_pdf(
+    purchase_order_id: UUID,
+    settings: Settings = Depends(get_app_settings),
+    repository: ProcurementRepository = Depends(get_procurement_repository),
+    suppliers: SupplierRepository = Depends(get_supplier_repository),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(*READ_ROLES)),
+) -> Response:
+    """Generate and download the branded Lieferschein / Delivery Note PDF."""
+
+    purchase_order = await repository.get_purchase_order(purchase_order_id)
+    if purchase_order is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="purchase order not found")
+    supplier = await suppliers.get_supplier(purchase_order.supplier_id)
+    content = build_delivery_note_pdf(purchase_order, supplier, settings)
+    filename = f"Lieferschein-{purchase_order.po_number}.pdf"
+    try:
+        await audit.append(
+            event_type=AuditEventType.DELIVERY_NOTE_PDF_GENERATED,
+            actor=principal.sub,
+            entity_type="purchase_order",
+            entity_id=str(purchase_order.id),
+            payload={"po_number": purchase_order.po_number, "filename": filename},
+        )
+    except AuditServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"delivery note PDF generated but audit logging failed: {exc}",
         ) from exc
     return Response(
         content=content,
