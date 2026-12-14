@@ -27,7 +27,10 @@ from src.repositories.private_purchase_repository import (
     PrivateOpportunityInput,
     PrivateOpportunityRepository,
 )
-from src.repositories.supplier_quote_repository import SupplierQuoteRepository
+from src.repositories.supplier_quote_repository import (
+    SupplierQuoteRepository,
+    SupplierQuoteRepositoryError,
+)
 from src.repositories.tender_repository import TenderRepository, build_manual_tender
 from src.services.private_procurement import PrivateProcurementService
 
@@ -243,6 +246,150 @@ async def test_reparse_never_overwrites_an_accepted_supplier_quote() -> None:
     finally:
         async with factory() as session:
             await session.execute(delete(SupplierQuoteORM).where(SupplierQuoteORM.id == quote_id))
+            if tender_id is not None:
+                await session.execute(delete(Tender).where(Tender.id == tender_id))
+            await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
+            await session.commit()
+        await dispose_engine()
+
+
+async def test_supplier_quote_update_reject_and_delete_lifecycle() -> None:
+    suffix = datetime.now(UTC).strftime("%H%M%S%f")
+    config = settings()
+    factory = get_session_factory(config)
+    supplier_id = uuid4()
+    quote_id = uuid4()
+    tender_id: UUID | None = None
+    second_id: UUID | None = None
+    try:
+        async with factory() as session:
+            supplier = Supplier(
+                id=supplier_id,
+                name=f"Lifecycle Quote Supplier {suffix}",
+                email="lifecycle-supplier@example.de",
+                country_code="DE",
+            )
+            session.add(supplier)
+            tender = build_manual_tender(
+                title=f"Lifecycle quote tender {suffix}",
+                buyer_name="Lifecycle Buyer GmbH",
+                positions=[
+                    {
+                        "pos_nr": "1",
+                        "short_text": "Nitrile gloves",
+                        "quantity": "10",
+                        "unit": "Karton",
+                    }
+                ],
+            )
+            stored_tender = await TenderRepository(session).save(tender)
+            tender_id = stored_tender.tender.id
+            item_id = stored_tender.tender.items[0].id
+            quote = SupplierQuote(
+                id=quote_id,
+                supplier_id=supplier_id,
+                supplier_name=supplier.name,
+                quote_reference="LIFECYCLE-Q-1",
+                tender_id=tender_id,
+                status=SupplierQuoteStatus.RECEIVED,
+                currency=Currency.EUR,
+                delivery_days=4,
+                total_net=Decimal("256.00"),
+                source_document="manual:test",
+                raw_extraction={"source": "dashboard"},
+                lines=[
+                    SupplierQuoteLine(
+                        id=uuid4(),
+                        supplier_quote_id=quote_id,
+                        line_number=1,
+                        description="Nitrile gloves",
+                        tender_item_id=item_id,
+                        quantity=Decimal("10"),
+                        unit=UnitOfMeasure.KARTON,
+                        unit_price_net=Decimal("25.6000"),
+                    )
+                ],
+            )
+            repository = SupplierQuoteRepository(session)
+            created = await repository.save(quote)
+            assert created.created is True
+
+            updated_quote = quote.model_copy(
+                update={
+                    "quote_reference": "LIFECYCLE-Q-1-REV",
+                    "delivery_days": 2,
+                    "payment_terms": "Net 14",
+                    "total_net": Decimal("200.00"),
+                    "lines": [
+                        quote.lines[0].model_copy(
+                            update={
+                                "id": uuid4(),
+                                "quantity": Decimal("20"),
+                                "unit_price_net": Decimal("10.0000"),
+                                "pack_size": 12,
+                                "notes": "Corrected",
+                            }
+                        )
+                    ],
+                }
+            )
+            persisted = await repository.update(updated_quote)
+            assert persisted.quote_reference == "LIFECYCLE-Q-1-REV"
+            assert persisted.delivery_days == 2
+            assert persisted.payment_terms == "Net 14"
+            assert persisted.total_net == Decimal("200.00")
+            assert persisted.lines[0].quantity == Decimal("20")
+            assert persisted.lines[0].unit_price_net == Decimal("10.0000")
+            assert persisted.lines[0].pack_size == 12
+
+            rejected = await repository.reject(quote_id)
+            assert rejected.status is SupplierQuoteStatus.REJECTED
+            assert rejected.accepted_at is None
+            assert all(not line.is_accepted for line in rejected.lines)
+
+            session.expire_all()
+            loaded = await repository.get(quote_id)
+            assert loaded is not None
+            assert loaded.status is SupplierQuoteStatus.REJECTED
+            assert loaded.lines[0].unit_price_net == Decimal("10.0000")
+
+            await repository.delete(quote_id)
+            session.expire_all()
+            assert await repository.get(quote_id) is None
+
+            # Accepted quotes stay immutable.
+            second_id = uuid4()
+            second = quote.model_copy(
+                update={
+                    "id": second_id,
+                    "quote_reference": "LIFECYCLE-Q-2",
+                    "lines": [
+                        quote.lines[0].model_copy(update={"id": uuid4(), "supplier_quote_id": second_id})
+                    ],
+                }
+            )
+            await repository.save(second)
+            accepted = await repository.accept(second_id, actor="tester")
+            assert accepted.status is SupplierQuoteStatus.ACCEPTED
+            with pytest.raises(SupplierQuoteRepositoryError):
+                await repository.update(
+                    accepted.model_copy(
+                        update={
+                            "payment_terms": "Should not persist",
+                            "lines": [accepted.lines[0].model_copy(update={"id": uuid4()})],
+                        }
+                    )
+                )
+            with pytest.raises(SupplierQuoteRepositoryError):
+                await repository.reject(second_id)
+            with pytest.raises(SupplierQuoteRepositoryError):
+                await repository.delete(second_id)
+            await session.execute(delete(SupplierQuoteORM).where(SupplierQuoteORM.id == second_id))
+            await session.commit()
+    finally:
+        async with factory() as session:
+            quote_ids = [quote_id] + ([second_id] if second_id is not None else [])
+            await session.execute(delete(SupplierQuoteORM).where(SupplierQuoteORM.id.in_(quote_ids)))
             if tender_id is not None:
                 await session.execute(delete(Tender).where(Tender.id == tender_id))
             await session.execute(delete(Supplier).where(Supplier.id == supplier_id))

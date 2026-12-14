@@ -974,6 +974,31 @@ export interface ManualSupplierQuoteRequest {
   lines: ManualSupplierQuoteLineRequest[]
 }
 
+export interface SupplierQuoteUpdateLineRequest {
+  line_number: number
+  description: string
+  tender_item_id?: string | null
+  quantity: string
+  unit: UnitOfMeasure
+  unit_price_net: string
+  moq?: string | null
+  pack_size?: number | null
+  delivery_days?: number | null
+  notes?: string | null
+  volume_tiers?: { min_quantity: string; unit_price_net: string }[]
+}
+
+export interface SupplierQuoteUpdateRequest {
+  supplier_name?: string | null
+  supplier_contact_email?: string | null
+  quote_reference?: string | null
+  valid_until?: string | null
+  payment_terms?: string | null
+  incoterms?: string | null
+  delivery_days?: number | null
+  lines?: SupplierQuoteUpdateLineRequest[]
+}
+
 export interface OfferLineUpdateRequest {
   line_id?: string | null
   position_number?: string | null

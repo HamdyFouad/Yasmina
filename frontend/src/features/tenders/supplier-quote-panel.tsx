@@ -1,12 +1,21 @@
 import * as React from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, CheckCircle2, ClipboardList, Plus, RadioTower, RefreshCw } from 'lucide-react'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ClipboardList,
+  Eye,
+  Plus,
+  RadioTower,
+  RefreshCw,
+} from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { StatusBadge } from '@/components/status-badge'
+import { SupplierQuoteDetailSheet } from '@/features/tenders/supplier-quote-detail-sheet'
 import { apiErrorMessage } from '@/lib/api-error'
 import { acceptSupplierQuote, fetchSupplierQuotes } from '@/lib/sourcing-api'
 import { formatCurrency, formatDate } from '@/lib/utils'
@@ -42,6 +51,7 @@ export function SupplierQuotePanel({
 }) {
   const captionId = React.useId()
   const queryClient = useQueryClient()
+  const [selectedQuoteId, setSelectedQuoteId] = React.useState<string | null>(null)
   const quotes = useQuery({
     queryKey: ['supplier-quotes', tender.id],
     queryFn: () => fetchSupplierQuotes(tender.id, { limit: 50 }),
@@ -60,8 +70,9 @@ export function SupplierQuotePanel({
   const rows = quotes.data?.quotes ?? []
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-start justify-between gap-2">
+    <>
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
         <p className="max-w-xl text-xs text-muted-foreground">
           Compare supplier prices, validity, delivery terms and the source of each quotation.
         </p>
@@ -204,26 +215,36 @@ export function SupplierQuotePanel({
                     <StatusBadge status={quote.status} />
                   </td>
                   <td data-label="Action" className="whitespace-nowrap px-3 py-2 text-right align-top">
-                    {canEdit &&
-                    quote.status !== 'ACCEPTED' &&
-                    quote.status !== 'REJECTED' &&
-                    quote.status !== 'EXPIRED' ? (
+                    <div className="flex flex-wrap items-center justify-end gap-1">
                       <Button
                         type="button"
-                        variant="outline"
+                        variant="ghost"
                         size="sm"
-                        disabled={acceptQuote.isPending}
-                        aria-label={`Accept quote for ${quote.supplier_name} ${quote.quote_reference}`}
-                        onClick={() => acceptQuote.mutate(quote.id)}
+                        aria-label={`View details for ${quote.supplier_name} ${quote.quote_reference}`}
+                        onClick={() => setSelectedQuoteId(quote.id)}
                       >
-                        <CheckCircle2 />
-                        Accept quote
+                        <Eye />
+                        View
                       </Button>
-                    ) : quote.status === 'ACCEPTED' ? (
-                      <span className="text-xs font-medium text-success">Ready for PO</span>
-                    ) : (
-                      <span className="text-xs text-muted-foreground">—</span>
-                    )}
+                      {canEdit &&
+                      quote.status !== 'ACCEPTED' &&
+                      quote.status !== 'REJECTED' &&
+                      quote.status !== 'EXPIRED' ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={acceptQuote.isPending}
+                          aria-label={`Accept quote for ${quote.supplier_name} ${quote.quote_reference}`}
+                          onClick={() => acceptQuote.mutate(quote.id)}
+                        >
+                          <CheckCircle2 />
+                          Accept quote
+                        </Button>
+                      ) : quote.status === 'ACCEPTED' ? (
+                        <span className="text-xs font-medium text-success">Ready for PO</span>
+                      ) : null}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -231,6 +252,13 @@ export function SupplierQuotePanel({
           </table>
         </div>
       )}
-    </div>
+      </div>
+      <SupplierQuoteDetailSheet
+        quoteId={selectedQuoteId}
+        tenderId={tender.id}
+        canEdit={canEdit}
+        onClose={() => setSelectedQuoteId(null)}
+      />
+    </>
   )
 }

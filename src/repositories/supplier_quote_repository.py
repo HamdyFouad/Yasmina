@@ -21,6 +21,12 @@ from src.models.orm import Tender as TenderORM
 from src.models.orm import TenderItem as TenderItemORM
 from src.models.schemas import PriceTier, SupplierQuote, SupplierQuoteLine
 
+_EDITABLE_QUOTE_STATUSES = {
+    SupplierQuoteStatus.RECEIVED,
+    SupplierQuoteStatus.NORMALIZED,
+    SupplierQuoteStatus.VALIDATED,
+}
+
 __all__ = [
     "StoredSupplierQuote",
     "SupplierQuoteRepository",
@@ -145,6 +151,36 @@ class SupplierQuoteRepository:
             if missing:
                 raise SupplierQuoteRepositoryError("unknown tender item(s): " + ", ".join(sorted(missing)))
 
+    def _line_orm(self, quote_id: UUID, line: SupplierQuoteLine) -> SupplierQuoteLineORM:
+        return SupplierQuoteLineORM(
+            id=line.id,
+            supplier_quote_id=quote_id,
+            line_number=line.line_number,
+            description=line.description,
+            tender_item_id=line.tender_item_id,
+            material=line.material,
+            color=line.color,
+            glove_size=line.glove_size,
+            quantity=line.quantity,
+            unit=line.unit,
+            unit_price_net=line.unit_price_net,
+            moq=line.moq,
+            pack_size=line.pack_size,
+            gtin=line.gtin,
+            delivery_days=line.delivery_days,
+            notes=line.notes,
+            attributes=dict(line.attributes),
+            is_accepted=line.is_accepted,
+            accepted_at=line.accepted_at,
+            tiers=[
+                SupplierQuoteTierORM(
+                    min_quantity=tier.min_quantity,
+                    unit_price_net=tier.unit_price_net,
+                )
+                for tier in line.tiers
+            ],
+        )
+
     def _orm(self, quote: SupplierQuote, supplier: SupplierORM) -> SupplierQuoteORM:
         orm = SupplierQuoteORM(
             id=quote.id,
@@ -168,35 +204,7 @@ class SupplierQuoteRepository:
             raw_extraction=dict(quote.raw_extraction),
         )
         for line in quote.lines:
-            line_orm = SupplierQuoteLineORM(
-                id=line.id,
-                supplier_quote_id=quote.id,
-                line_number=line.line_number,
-                description=line.description,
-                tender_item_id=line.tender_item_id,
-                material=line.material,
-                color=line.color,
-                glove_size=line.glove_size,
-                quantity=line.quantity,
-                unit=line.unit,
-                unit_price_net=line.unit_price_net,
-                moq=line.moq,
-                pack_size=line.pack_size,
-                gtin=line.gtin,
-                delivery_days=line.delivery_days,
-                notes=line.notes,
-                attributes=dict(line.attributes),
-                is_accepted=line.is_accepted,
-                accepted_at=line.accepted_at,
-                tiers=[
-                    SupplierQuoteTierORM(
-                        min_quantity=tier.min_quantity,
-                        unit_price_net=tier.unit_price_net,
-                    )
-                    for tier in line.tiers
-                ],
-            )
-            orm.lines.append(line_orm)
+            orm.lines.append(self._line_orm(quote.id, line))
         return orm
 
     async def get(self, quote_id: UUID) -> SupplierQuote | None:
@@ -280,6 +288,128 @@ class SupplierQuoteRepository:
         if loaded is None:
             raise SupplierQuoteRepositoryError("supplier quote disappeared after acceptance")
         return loaded
+
+    async def update(self, quote: SupplierQuote) -> SupplierQuote:
+        """Update editable metadata and fully replace lines for a quote."""
+
+        row = (
+            await self.session.execute(
+                select(SupplierQuoteORM)
+                .where(SupplierQuoteORM.id == quote.id)
+                .options(selectinload(SupplierQuoteORM.lines).selectinload(SupplierQuoteLineORM.tiers))
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            raise SupplierQuoteRepositoryError("supplier quote not found")
+        if row.status not in _EDITABLE_QUOTE_STATUSES:
+            raise SupplierQuoteRepositoryError(f"supplier quote cannot be edited from {row.status.value}")
+
+        await self._validate_references(quote)
+        supplier_quote = quote
+        if quote.supplier_name != row.supplier_name:
+            supplier_quote = quote.model_copy(update={"supplier_id": None})
+        supplier = await self._supplier(supplier_quote)
+
+        conflict = (
+            await self.session.execute(
+                select(SupplierQuoteORM.id).where(
+                    SupplierQuoteORM.supplier_id == supplier.id,
+                    SupplierQuoteORM.quote_reference == quote.quote_reference,
+                    SupplierQuoteORM.id != quote.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if conflict is not None:
+            raise SupplierQuoteRepositoryError(
+                f"supplier quote reference {quote.quote_reference!r} conflicts with existing data"
+            )
+
+        row.supplier_id = supplier.id
+        row.supplier_name = quote.supplier_name
+        row.supplier_contact_email = (
+            str(quote.supplier_contact_email) if quote.supplier_contact_email else None
+        )
+        row.quote_reference = quote.quote_reference
+        row.currency = quote.currency
+        row.valid_until = quote.valid_until
+        row.payment_terms = quote.payment_terms
+        row.incoterms = quote.incoterms
+        row.delivery_days = quote.delivery_days
+        row.total_net = quote.total_net
+        row.raw_extraction = dict(quote.raw_extraction)
+        row.updated_at = datetime.now(UTC)
+        row.lines.clear()
+        await self.session.flush()
+        for line in quote.lines:
+            row.lines.append(self._line_orm(row.id, line))
+        try:
+            await self.session.flush()
+        except IntegrityError as exc:
+            raise SupplierQuoteRepositoryError(
+                f"supplier quote {quote.quote_reference!r} could not be updated"
+            ) from exc
+        await self.session.commit()
+        loaded = await self.get(quote.id)
+        if loaded is None:
+            raise SupplierQuoteRepositoryError("supplier quote disappeared after update")
+        return loaded
+
+    async def reject(self, quote_id: UUID) -> SupplierQuote:
+        """Mark a non-accepted quote as rejected."""
+
+        row = (
+            await self.session.execute(
+                select(SupplierQuoteORM)
+                .where(SupplierQuoteORM.id == quote_id)
+                .options(selectinload(SupplierQuoteORM.lines))
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            raise SupplierQuoteRepositoryError("supplier quote not found")
+        if row.status is SupplierQuoteStatus.ACCEPTED:
+            raise SupplierQuoteRepositoryError("accepted supplier quote cannot be rejected")
+        if row.status is SupplierQuoteStatus.REJECTED:
+            loaded = await self.get(quote_id)
+            if loaded is None:
+                raise SupplierQuoteRepositoryError("supplier quote not found")
+            return loaded
+        now = datetime.now(UTC)
+        row.status = SupplierQuoteStatus.REJECTED
+        row.accepted_at = None
+        row.accepted_by = None
+        row.updated_at = now
+        for line in row.lines:
+            line.is_accepted = False
+            line.accepted_at = None
+        await self.session.commit()
+        loaded = await self.get(quote_id)
+        if loaded is None:
+            raise SupplierQuoteRepositoryError("supplier quote disappeared after rejection")
+        return loaded
+
+    async def delete(self, quote_id: UUID) -> None:
+        """Delete a non-accepted quote that is not linked to a purchase order."""
+
+        row = (
+            await self.session.execute(
+                select(SupplierQuoteORM).where(SupplierQuoteORM.id == quote_id).with_for_update()
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            raise SupplierQuoteRepositoryError("supplier quote not found")
+        if row.status is SupplierQuoteStatus.ACCEPTED:
+            raise SupplierQuoteRepositoryError("accepted supplier quote cannot be deleted")
+        linked_order = (
+            await self.session.execute(
+                select(PurchaseOrderORM.id).where(PurchaseOrderORM.supplier_quote_id == quote_id)
+            )
+        ).scalar_one_or_none()
+        if linked_order is not None:
+            raise SupplierQuoteRepositoryError("supplier quote is linked to a purchase order")
+        await self.session.delete(row)
+        await self.session.commit()
 
     async def save(self, quote: SupplierQuote) -> StoredSupplierQuote:
         """Persist a quote, returning the existing row for a repeated reference."""

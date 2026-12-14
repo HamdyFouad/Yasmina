@@ -35,9 +35,16 @@ from src.api.security import Role, create_access_token
 from src.config import Settings
 from src.integrations.clamav_client import ClamAVResult
 from src.main import create_app
-from src.models.enums import GloveSize, MaterialType, StandardizedColor, UnitOfMeasure
+from src.models.enums import (
+    GloveSize,
+    MaterialType,
+    StandardizedColor,
+    SupplierQuoteStatus,
+    UnitOfMeasure,
+)
 from src.models.schemas import CustomerOffer, SupplierQuote, SupplierQuoteLine
 from src.repositories.offer_repository import StoredOffer
+from src.repositories.supplier_quote_repository import SupplierQuoteRepositoryError
 from src.repositories.tender_repository import StoredTender
 from src.services.approval_service import generate_keypair, sign_offer
 
@@ -327,6 +334,57 @@ class FakeSupplierQuoteRepository:
     async def count_for_tender(self, tender_id) -> int:  # type: ignore[no-untyped-def]
         return len([quote for quote in self.quotes if quote.tender_id == tender_id])
 
+    async def accept(self, quote_id, *, actor):  # type: ignore[no-untyped-def]
+        quote = await self.get(quote_id)
+        if quote is None:
+            raise SupplierQuoteRepositoryError("supplier quote not found")
+        if quote.status in {SupplierQuoteStatus.REJECTED, SupplierQuoteStatus.EXPIRED}:
+            raise SupplierQuoteRepositoryError(f"supplier quote cannot be accepted from {quote.status.value}")
+        updated = quote.model_copy(
+            update={
+                "status": SupplierQuoteStatus.ACCEPTED,
+                "accepted_by": actor,
+                "lines": [line.model_copy(update={"is_accepted": True}) for line in quote.lines],
+            }
+        )
+        self.quotes = [updated if item.id == quote_id else item for item in self.quotes]
+        return updated
+
+    async def update(self, quote):  # type: ignore[no-untyped-def]
+        current = await self.get(quote.id)
+        if current is None:
+            raise SupplierQuoteRepositoryError("supplier quote not found")
+        self.quotes = [quote if item.id == quote.id else item for item in self.quotes]
+        return quote
+
+    async def reject(self, quote_id):  # type: ignore[no-untyped-def]
+        quote = await self.get(quote_id)
+        if quote is None:
+            raise SupplierQuoteRepositoryError("supplier quote not found")
+        if quote.status is SupplierQuoteStatus.ACCEPTED:
+            raise SupplierQuoteRepositoryError("accepted supplier quote cannot be rejected")
+        updated = quote.model_copy(
+            update={
+                "status": SupplierQuoteStatus.REJECTED,
+                "accepted_at": None,
+                "accepted_by": None,
+                "lines": [
+                    line.model_copy(update={"is_accepted": False, "accepted_at": None})
+                    for line in quote.lines
+                ],
+            }
+        )
+        self.quotes = [updated if item.id == quote_id else item for item in self.quotes]
+        return updated
+
+    async def delete(self, quote_id):  # type: ignore[no-untyped-def]
+        quote = await self.get(quote_id)
+        if quote is None:
+            raise SupplierQuoteRepositoryError("supplier quote not found")
+        if quote.status is SupplierQuoteStatus.ACCEPTED:
+            raise SupplierQuoteRepositoryError("accepted supplier quote cannot be deleted")
+        self.quotes = [item for item in self.quotes if item.id != quote_id]
+
 
 class CleanScanner:
     async def scan_bytes(self, data: bytes) -> ClamAVResult:
@@ -557,6 +615,170 @@ def test_manual_supplier_quote_is_listed_and_scoped(api, workspace_tmp) -> None:
         headers=auth(SALES_B_TOKEN),
     )
     assert forbidden.status_code == 403
+
+
+def test_supplier_quote_can_be_edited_rejected_and_deleted(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]
+    client, app, _ = api
+    uploaded = upload_gaeb(client, workspace_tmp)
+    item = uploaded["tender"]["items"][0]
+    created = client.post(
+        "/api/v1/supplier-quotes",
+        json={
+            "tender_id": uploaded["tender_id"],
+            "supplier_name": "Hygiene Gross GmbH",
+            "quote_reference": "ANG-EDIT-1",
+            "lines": [
+                {
+                    "line_number": 1,
+                    "description": item["short_text"],
+                    "tender_item_id": item["id"],
+                    "quantity": item["quantity"],
+                    "unit": item["unit"],
+                    "unit_price_net": "10.0000",
+                }
+            ],
+        },
+        headers=auth(SALES_TOKEN),
+    )
+    assert created.status_code == 201, created.text
+    quote_id = created.json()["quote"]["id"]
+
+    patched = client.patch(
+        f"/api/v1/supplier-quotes/{quote_id}",
+        json={
+            "supplier_contact_email": "quotes@hygiene-gross.de",
+            "quote_reference": "ANG-EDIT-1-REV",
+            "delivery_days": 5,
+            "incoterms": "DDP",
+            "payment_terms": "Net 14",
+            "lines": [
+                {
+                    "line_number": 1,
+                    "description": "Corrected nitrile gloves",
+                    "tender_item_id": item["id"],
+                    "quantity": "20.0000",
+                    "unit": item["unit"],
+                    "unit_price_net": "12.5000",
+                    "pack_size": 10,
+                    "notes": "Corrected line",
+                }
+            ],
+        },
+        headers=auth(SALES_TOKEN),
+    )
+    assert patched.status_code == 200, patched.text
+    quote = patched.json()["quote"]
+    assert quote["quote_reference"] == "ANG-EDIT-1-REV"
+    assert quote["supplier_contact_email"] == "quotes@hygiene-gross.de"
+    assert quote["delivery_days"] == 5
+    assert quote["incoterms"] == "DDP"
+    assert quote["total_net"] == "250.00"
+    assert quote["lines"][0]["description"] == "Corrected nitrile gloves"
+    assert quote["lines"][0]["unit_price_net"] == "12.5000"
+    assert app.state.test_audit.events[-1]["event_type"].value == "SUPPLIER_QUOTE_UPDATED"
+    assert "lines" in app.state.test_audit.events[-1]["payload"]["changed_fields"]
+
+    rejected = client.post(
+        f"/api/v1/supplier-quotes/{quote_id}/reject",
+        json={"reason": "Price too high"},
+        headers=auth(SALES_TOKEN),
+    )
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["quote"]["status"] == "REJECTED"
+    assert app.state.test_audit.events[-1]["event_type"].value == "SUPPLIER_QUOTE_REJECTED"
+    assert app.state.test_audit.events[-1]["payload"]["reason"] == "Price too high"
+
+    deleted = client.delete(
+        f"/api/v1/supplier-quotes/{quote_id}",
+        headers=auth(SALES_TOKEN),
+    )
+    assert deleted.status_code == 204
+    assert app.state.test_audit.events[-1]["event_type"].value == "SUPPLIER_QUOTE_DELETED"
+    listed = client.get(
+        f"/api/v1/supplier-quotes?tender_id={uploaded['tender_id']}",
+        headers=auth(SALES_TOKEN),
+    )
+    assert listed.json()["count"] == 0
+
+
+def test_accepted_supplier_quote_is_immutable(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]
+    client, _, _ = api
+    uploaded = upload_gaeb(client, workspace_tmp)
+    item = uploaded["tender"]["items"][0]
+    created = client.post(
+        "/api/v1/supplier-quotes",
+        json={
+            "tender_id": uploaded["tender_id"],
+            "supplier_name": "Hygiene Gross GmbH",
+            "quote_reference": "ANG-LOCKED-1",
+            "lines": [
+                {
+                    "line_number": 1,
+                    "description": item["short_text"],
+                    "tender_item_id": item["id"],
+                    "quantity": item["quantity"],
+                    "unit": item["unit"],
+                    "unit_price_net": "10.0000",
+                }
+            ],
+        },
+        headers=auth(SALES_TOKEN),
+    )
+    assert created.status_code == 201, created.text
+    quote_id = created.json()["quote"]["id"]
+
+    accepted = client.post(f"/api/v1/supplier-quotes/{quote_id}/accept", headers=auth(SALES_TOKEN))
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["quote"]["status"] == "ACCEPTED"
+
+    patched = client.patch(
+        f"/api/v1/supplier-quotes/{quote_id}",
+        json={"delivery_days": 1},
+        headers=auth(SALES_TOKEN),
+    )
+    assert patched.status_code == 409
+    rejected = client.post(f"/api/v1/supplier-quotes/{quote_id}/reject", headers=auth(SALES_TOKEN))
+    assert rejected.status_code == 409
+    deleted = client.delete(f"/api/v1/supplier-quotes/{quote_id}", headers=auth(SALES_TOKEN))
+    assert deleted.status_code == 409
+
+
+def test_sales_cannot_modify_another_sales_supplier_quote(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]
+    client, _, _ = api
+    uploaded = upload_gaeb(client, workspace_tmp)
+    item = uploaded["tender"]["items"][0]
+    created = client.post(
+        "/api/v1/supplier-quotes",
+        json={
+            "tender_id": uploaded["tender_id"],
+            "supplier_name": "Hygiene Gross GmbH",
+            "quote_reference": "ANG-SCOPED-1",
+            "lines": [
+                {
+                    "line_number": 1,
+                    "description": item["short_text"],
+                    "tender_item_id": item["id"],
+                    "quantity": item["quantity"],
+                    "unit": item["unit"],
+                    "unit_price_net": "10.0000",
+                }
+            ],
+        },
+        headers=auth(SALES_TOKEN),
+    )
+    assert created.status_code == 201, created.text
+    quote_id = created.json()["quote"]["id"]
+
+    patched = client.patch(
+        f"/api/v1/supplier-quotes/{quote_id}",
+        json={"delivery_days": 2},
+        headers=auth(SALES_B_TOKEN),
+    )
+    assert patched.status_code == 403
+    rejected = client.post(f"/api/v1/supplier-quotes/{quote_id}/reject", headers=auth(SALES_B_TOKEN))
+    assert rejected.status_code == 403
+    deleted = client.delete(f"/api/v1/supplier-quotes/{quote_id}", headers=auth(SALES_B_TOKEN))
+    assert deleted.status_code == 403
 
 
 def test_sales_cannot_assign_tender_owner(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]
