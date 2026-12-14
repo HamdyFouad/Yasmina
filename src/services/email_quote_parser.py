@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from src.agents.deepseek import DeepSeekClient, DeepSeekUnavailable
 from src.config import Settings
-from src.models.email_quotes import ExtractedQuoteLine, ExtractedSupplierQuote
+from src.models.email_quotes import ExtractedQuoteLine, ExtractedQuoteTier, ExtractedSupplierQuote
 from src.models.enums import EmailQuoteParseStatus
 
 __all__ = [
@@ -49,6 +49,24 @@ _HEADER_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
         ("line total", "total price", "net total", "gesamt", "summe", "total", "betrag", "amount"),
     ),
     ("minimum_order_quantity", ("moq", "mindestbestellmenge", "mindestmenge", "minimum order")),
+    (
+        "pack_size",
+        (
+            "pack size",
+            "packungsgröße",
+            "packungsgroesse",
+            "packungsinhalt",
+            "units per pack",
+            "pcs/pack",
+            "stück/pack",
+            "stueck/pack",
+            "inhalt",
+        ),
+    ),
+    (
+        "volume_tiers",
+        ("staffelpreis", "staffel", "volume price", "volume tier", "price break", "ab menge"),
+    ),
     ("lead_time", ("lieferzeit", "lead time", "delivery time", "liefertermin")),
 )
 
@@ -106,6 +124,17 @@ _QUANTITY_TOKEN_RE = re.compile(r"^\d{1,5}(?:[.,]\d+)?$")
 _UNIT_TOKEN_RE = re.compile(
     r"^(?:rolls?|packs?|pcs\.?|pieces?|units?|stk\.?|stück|karton|box(?:es)?|"
     r"palette|bags?|sacks?|liter|l|kg|m)$",
+    re.IGNORECASE,
+)
+_INCOTERM_RE = re.compile(
+    r"(?:incoterms?|lieferbedingung(?:en)?|delivery[ \t]+terms?|versandart)"
+    r"[ \t]*[:\-]?[ \t]*([A-Za-z]{3,12})",
+    re.IGNORECASE,
+)
+_INCOTERM_CODES = frozenset({"DAP", "DDP", "FCA", "EXW", "CPT", "CIP", "FOB", "CFR", "CIF", "DAT", "DDU"})
+_PACK_UNIT_RE = re.compile(r"(?:mit|mit[ \t]+|x|×)[ \t]*(\d{1,6})", re.IGNORECASE)
+_TIER_RE = re.compile(
+    r"(?:ab|from)?[ \t]*(\d+(?:[.,]\d+)?)[ \t]*[^\d:=\n]{0,24}[:=]?[ \t]*(\d{1,3}(?:[.,]\d{2}))",
     re.IGNORECASE,
 )
 
@@ -226,6 +255,63 @@ def _decimal_text(value: Decimal | None) -> str | None:
     return text or "0"
 
 
+def _parse_pack_size(value: str | None) -> int | None:
+    if not value:
+        return None
+    match = re.search(r"\d[\d.,]*", value)
+    if match is None:
+        return None
+    raw = re.sub(r"[.,]", "", match.group(0))
+    if not raw.isdigit():
+        return None
+    size = int(raw)
+    return size if 0 < size <= 1_000_000 else None
+
+
+def _pack_size_from_unit(unit: str | None) -> int | None:
+    if not unit:
+        return None
+    match = _PACK_UNIT_RE.search(unit)
+    if match is None:
+        return None
+    size = int(match.group(1))
+    return size if 0 < size <= 1_000_000 else None
+
+
+def _parse_tiers(value: str | None) -> list[ExtractedQuoteTier]:
+    if not value:
+        return []
+    tiers: list[ExtractedQuoteTier] = []
+    seen: set[str] = set()
+    for match in _TIER_RE.finditer(value):
+        minimum = _parse_decimal(match.group(1))
+        price = _parse_decimal(match.group(2))
+        if minimum is None or price is None or minimum <= 0:
+            continue
+        minimum_text = _decimal_text(minimum)
+        if minimum_text is None or minimum_text in seen:
+            continue
+        seen.add(minimum_text)
+        tiers.append(
+            ExtractedQuoteTier(
+                min_quantity=minimum_text,
+                unit_price_net=_decimal_text(price) or "0",
+            )
+        )
+    return sorted(tiers, key=lambda tier: Decimal(tier.min_quantity))
+
+
+def _incoterms(text: str) -> str | None:
+    for match in _INCOTERM_RE.finditer(text):
+        candidate = match.group(1).strip().upper()
+        if candidate in _INCOTERM_CODES:
+            return candidate
+    for code in _INCOTERM_CODES:
+        if re.search(rf"(?<![A-Za-z]){code}(?![A-Za-z])", text):
+            return code
+    return None
+
+
 def _cell_row(cells: list[str], mapping: dict[str, int], source: str) -> ExtractedQuoteLine | None:
     description = _cell(cells, mapping, "description")
     if description is None:
@@ -239,14 +325,18 @@ def _cell_row(cells: list[str], mapping: dict[str, int], source: str) -> Extract
         unit_price = total / quantity
     if total is None and unit_price is not None and quantity is not None:
         total = quantity * unit_price
+    unit = _cell(cells, mapping, "unit")
+    pack_size = _parse_pack_size(_cell(cells, mapping, "pack_size")) or _pack_size_from_unit(unit)
     return ExtractedQuoteLine(
         position_number=_cell(cells, mapping, "position"),
         description=_clean(description),
         quantity=_decimal_text(quantity),
-        unit=_cell(cells, mapping, "unit"),
+        unit=unit,
         unit_price_net=_decimal_text(unit_price),
         total_net=_decimal_text(total),
         minimum_order_quantity=_cell(cells, mapping, "minimum_order_quantity"),
+        pack_size=pack_size,
+        volume_tiers=_parse_tiers(_cell(cells, mapping, "volume_tiers")),
         lead_time_text=_cell(cells, mapping, "lead_time"),
         source=source,
     )
@@ -343,6 +433,7 @@ def _parse_line_item(line: str, source: str) -> ExtractedQuoteLine | None:
         unit=unit,
         unit_price_net=_decimal_text(prices[-2] if len(prices) >= 2 else prices[-1]),
         total_net=_decimal_text(prices[-1]) if len(prices) >= 2 else None,
+        pack_size=_pack_size_from_unit(unit),
         source=source,
     )
 
@@ -424,6 +515,7 @@ def _fragmented_rows(
                 unit=unit,
                 unit_price_net=_decimal_text(unit_price),
                 total_net=_decimal_text(total),
+                pack_size=_pack_size_from_unit(unit),
                 source=source,
             )
         )
@@ -611,6 +703,7 @@ def parse_supplier_quote(
     payment_terms = _first_match(_PAYMENT_RE, combined)
     quotation_validity = _first_match(_VALIDITY_RE, combined)
     quote_reference = _quote_reference(combined)
+    incoterms = _incoterms(combined)
 
     explicit_total = _parse_decimal(_first_match(_TOTAL_RE, combined))
     line_total = sum(
@@ -626,6 +719,7 @@ def parse_supplier_quote(
             payment_terms,
             quotation_validity,
             quote_reference,
+            incoterms,
         )
         if value
     )
@@ -646,6 +740,7 @@ def parse_supplier_quote(
         minimum_order_quantity=minimum_order_quantity,
         payment_terms=payment_terms,
         quotation_validity=quotation_validity,
+        incoterms=incoterms,
         confidence=_confidence(lines, total, metadata_count),
         source_evidence=_dedupe_evidence(evidence),
     )
@@ -676,6 +771,7 @@ def _merge_quotes(
         minimum_order_quantity=(deterministic.minimum_order_quantity or enriched.minimum_order_quantity),
         payment_terms=deterministic.payment_terms or enriched.payment_terms,
         quotation_validity=deterministic.quotation_validity or enriched.quotation_validity,
+        incoterms=deterministic.incoterms or enriched.incoterms,
         confidence=max(deterministic.confidence, min(enriched.confidence, 0.9)),
         source_evidence=evidence,
     )

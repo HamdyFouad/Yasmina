@@ -265,13 +265,13 @@ class EmailAccountRepository:
                 select(EmailMessage.account_id, func.count()).group_by(EmailMessage.account_id)
             )
         ).all()
-        return {account_id: int(count) for account_id, count in rows}
+        return {account_id: int(count) for account_id, count in rows if account_id is not None}
 
 
 @dataclass(frozen=True, slots=True)
 class EmailMessageView:
     id: UUID
-    account_id: UUID
+    account_id: UUID | None
     provider_message_id: str
     provider_thread_id: str | None
     folder_id: str | None
@@ -304,7 +304,7 @@ class EmailMessageView:
     def as_dict(self) -> dict[str, Any]:
         return {
             "id": str(self.id),
-            "account_id": str(self.account_id),
+            "account_id": str(self.account_id) if self.account_id else None,
             "provider_message_id": self.provider_message_id,
             "provider_thread_id": self.provider_thread_id,
             "folder_id": self.folder_id,
@@ -619,6 +619,69 @@ class EmailMessageRepository:
             .limit(1)
         )
         return (await self.session.execute(statement)).scalars().first()
+
+    async def link_message(
+        self,
+        message_id: UUID,
+        *,
+        tender_id: UUID,
+        supplier_id: UUID | None = None,
+    ) -> EmailMessage | None:
+        row = await self.session.get(EmailMessage, message_id)
+        if row is None:
+            return None
+        row.matched_tender_id = tender_id
+        if supplier_id is not None:
+            row.matched_supplier_id = supplier_id
+        await self.session.commit()
+        await self.session.refresh(row)
+        return row
+
+    async def create_outbound_message(
+        self,
+        *,
+        provider_message_id: str,
+        provider_thread_id: str | None = None,
+        folder_id: str | None = "sent",
+        from_email: str,
+        from_name: str | None = None,
+        to_emails: tuple[str, ...],
+        cc_emails: tuple[str, ...] = (),
+        subject: str,
+        body_text: str,
+        matched_supplier_id: UUID | None = None,
+        matched_tender_id: UUID | None = None,
+        account_id: UUID | None = None,
+    ) -> EmailMessage:
+        """Persist an outbound message even when no mailbox account is connected."""
+
+        now = datetime.now(UTC)
+        row = EmailMessage(
+            id=uuid4(),
+            account_id=account_id,
+            provider_message_id=provider_message_id,
+            provider_thread_id=provider_thread_id,
+            folder_id=folder_id,
+            direction=EmailDirection.OUTBOUND,
+            from_email=from_email,
+            from_name=from_name,
+            to_emails=list(to_emails),
+            cc_emails=list(cc_emails),
+            subject=subject,
+            snippet=body_text[:280],
+            body_text=body_text,
+            received_at=now,
+            is_unread=False,
+            has_attachments=False,
+            attachments_json=[],
+            matched_supplier_id=matched_supplier_id,
+            matched_tender_id=matched_tender_id,
+            created_at=now,
+        )
+        self.session.add(row)
+        await self.session.commit()
+        await self.session.refresh(row)
+        return row
 
     async def mark_read(self, message_id: UUID) -> EmailMessage | None:
         row = await self.session.get(EmailMessage, message_id)

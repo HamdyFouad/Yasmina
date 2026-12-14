@@ -53,7 +53,10 @@ def test_html_table_quote_extracts_lines_and_commercial_terms() -> None:
     assert "Toilettenpapier" in first.description
     assert first.unit_price_net == "25.6"
     assert first.unit == "Karton mit 64 Rollen"
+    assert first.pack_size == 64
     assert first.minimum_order_quantity == "5 Kartons"
+    assert first.volume_tiers[0].min_quantity == "30"
+    assert first.volume_tiers[0].unit_price_net == "24.32"
     assert first.lead_time_text == "5–7 Werktage"
     assert quote.quote_reference == "1778283"
     assert quote.lead_time_days == 7
@@ -63,6 +66,23 @@ def test_html_table_quote_extracts_lines_and_commercial_terms() -> None:
     assert "14.12.2026" in quote.quotation_validity
     assert quote.confidence >= 0.8
     assert quote.source_evidence
+
+
+def test_pack_size_volume_tiers_and_incoterms_are_extracted() -> None:
+    parsed = parse_supplier_quote(
+        subject="Supplier quotation",
+        body_text=(
+            "Incoterms: DAP\n"
+            "Pos. | Artikel | Menge | VE | Preis je VE | Pack size | Staffelpreis\n"
+            "1 | Toilettenpapier 3-lagig | 10 | Karton | 25,60 | 64 | Ab 30 Kartons: 24,32\n"
+        ),
+    )
+
+    assert parsed.status is EmailQuoteParseStatus.EXTRACTED
+    line = parsed.quote.line_items[0]
+    assert line.pack_size == 64
+    assert [(tier.min_quantity, tier.unit_price_net) for tier in line.volume_tiers] == [("30", "24.32")]
+    assert parsed.quote.incoterms == "DAP"
 
 
 def test_attachment_text_table_extracts_quantity_and_total() -> None:

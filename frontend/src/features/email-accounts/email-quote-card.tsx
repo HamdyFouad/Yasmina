@@ -1,13 +1,32 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { FileCheck2, Loader2, RefreshCw, Sparkles } from 'lucide-react'
+import * as React from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { FileCheck2, Link2, Loader2, RefreshCw, Sparkles } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { useAuth } from '@/features/auth/auth-context'
 import { apiErrorMessage } from '@/lib/api-error'
-import { reparseEmailMessage } from '@/lib/email-accounts-api'
+import { linkEmailMessage, reparseEmailMessage } from '@/lib/email-accounts-api'
+import { fetchTenders } from '@/lib/tenders-api'
 import { formatCurrency, titleCase } from '@/lib/utils'
 import type { EmailAttachment, EmailMessage } from '@/types/email'
 
@@ -30,6 +49,119 @@ function describeAttachment(attachment: EmailAttachment): string {
   return 'not parsed yet'
 }
 
+function LinkEmailToTenderDialog({
+  messageId,
+  onClose,
+}: {
+  messageId: string
+  onClose: () => void
+}) {
+  const queryClient = useQueryClient()
+  const [search, setSearch] = React.useState('')
+  const [tenderId, setTenderId] = React.useState('')
+  const tenders = useQuery({
+    queryKey: ['tenders', 'email-link', search],
+    queryFn: () =>
+      fetchTenders({
+        limit: 50,
+        ...(search.trim().length > 0 ? { q: search.trim() } : {}),
+      }),
+  })
+  const link = useMutation({
+    mutationFn: () => linkEmailMessage(messageId, tenderId),
+    onSuccess: async (result) => {
+      toast.success(
+        result.supplier_quote_created
+          ? 'Email linked and supplier quote created'
+          : result.status === 'extracted'
+            ? 'Email linked and supplier quote updated'
+            : 'Email linked to tender',
+        { description: result.message.matched_tender_number ?? undefined },
+      )
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['email-messages'] }),
+        queryClient.invalidateQueries({ queryKey: ['email-accounts'] }),
+        queryClient.invalidateQueries({ queryKey: ['supplier-quotes'] }),
+        queryClient.invalidateQueries({ queryKey: ['tender'] }),
+        queryClient.invalidateQueries({ queryKey: ['tenders'] }),
+        queryClient.invalidateQueries({ queryKey: ['offers'] }),
+        queryClient.invalidateQueries({ queryKey: ['notifications'] }),
+      ])
+      onClose()
+    },
+    onError: (error) => {
+      toast.error('Could not link the email to a tender', {
+        description: apiErrorMessage(error),
+      })
+    },
+  })
+  const options = tenders.data?.tenders ?? []
+
+  return (
+    <Dialog open onOpenChange={(open) => (!open ? onClose() : undefined)}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Link email to tender</DialogTitle>
+          <DialogDescription>
+            Choose the tender this supplier reply belongs to. Yasmina links the supplier and parses
+            the message (and its attachments) into a supplier quote.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3">
+          <div className="space-y-1">
+            <Label htmlFor="link-email-tender-search">Search tenders</Label>
+            <Input
+              id="link-email-tender-search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Tender number, title or client"
+              disabled={link.isPending}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="link-email-tender">Tender</Label>
+            <Select value={tenderId} onValueChange={setTenderId} disabled={link.isPending}>
+              <SelectTrigger id="link-email-tender">
+                <SelectValue
+                  placeholder={tenders.isLoading ? 'Loading tenders…' : 'Select a tender'}
+                />
+              </SelectTrigger>
+              <SelectContent>
+                {options.map((tender) => (
+                  <SelectItem key={tender.id} value={tender.id}>
+                    {tender.tender_number} – {tender.title}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {!tenders.isLoading && options.length === 0 ? (
+              <p className="text-xs text-muted-foreground">No tenders match this search.</p>
+            ) : null}
+          </div>
+          {link.isError ? (
+            <p role="alert" className="text-xs text-destructive">
+              {apiErrorMessage(link.error)}
+            </p>
+          ) : null}
+        </div>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={onClose} disabled={link.isPending}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            disabled={tenderId === '' || link.isPending}
+            onClick={() => link.mutate()}
+          >
+            {link.isPending ? <Loader2 className="animate-spin" /> : <Link2 />}
+            Link and parse quote
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 export function EmailQuoteCard({ message }: { message: EmailMessage }) {
   const queryClient = useQueryClient()
   const { hasRole } = useAuth()
@@ -37,6 +169,7 @@ export function EmailQuoteCard({ message }: { message: EmailMessage }) {
   const extracted = message.quote_parse_status === 'extracted' && quote !== null
   const canReparse = hasRole('admin', 'sales')
   const attachments = message.attachments ?? []
+  const [linkOpen, setLinkOpen] = React.useState(false)
 
   const reparse = useMutation({
     mutationFn: () => reparseEmailMessage(message.id),
@@ -88,8 +221,45 @@ export function EmailQuoteCard({ message }: { message: EmailMessage }) {
     },
   })
 
-  if (message.direction !== 'inbound' || message.matched_tender_id === null) {
+  if (message.direction !== 'inbound') {
     return null
+  }
+
+  if (message.matched_tender_id === null) {
+    return (
+      <div className="mt-3 rounded-md border border-border bg-muted/30 p-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-primary" aria-hidden="true" />
+            <p className="text-sm font-medium">Unlinked supplier reply</p>
+          </div>
+          <Badge variant="outline">No tender linked</Badge>
+        </div>
+        <p className="mt-2 text-xs text-muted-foreground">
+          This inbound message is not linked to a tender yet. Link it to parse the supplier quote
+          and file it on the tender workspace.
+        </p>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {canReparse ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setLinkOpen(true)}
+            >
+              <Link2 aria-hidden="true" />
+              Link email to tender
+            </Button>
+          ) : null}
+        </div>
+        {linkOpen ? (
+          <LinkEmailToTenderDialog
+            messageId={message.id}
+            onClose={() => setLinkOpen(false)}
+          />
+        ) : null}
+      </div>
+    )
   }
 
   return (

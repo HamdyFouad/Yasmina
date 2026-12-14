@@ -5,6 +5,7 @@ import type {
   EmailAttachment,
   EmailMessage,
   EmailMessagesResponse,
+  EmailLinkResponse,
   EmailOAuthAuthorizeResponse,
   EmailReparseResponse,
   EmailSendInput,
@@ -36,6 +37,17 @@ export async function fetchEmailSyncStatus(): Promise<EmailSyncStatusResponse> {
 export async function reparseEmailMessage(messageId: string): Promise<EmailReparseResponse> {
   const response = await api.post<EmailReparseResponse>(
     `/email-accounts/messages/${messageId}/reparse`,
+  )
+  return response.data
+}
+
+export async function linkEmailMessage(
+  messageId: string,
+  tenderId: string,
+): Promise<EmailLinkResponse> {
+  const response = await api.post<EmailLinkResponse>(
+    `/email-accounts/messages/${encodeURIComponent(messageId)}/link`,
+    { tender_id: tenderId },
   )
   return response.data
 }

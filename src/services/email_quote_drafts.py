@@ -27,6 +27,7 @@ from src.models.orm import Supplier as SupplierORM
 from src.models.schemas import (
     CustomerOffer,
     CustomerOfferLine,
+    PriceTier,
     SupplierQuote,
     SupplierQuoteLine,
     Tender,
@@ -456,6 +457,24 @@ def _supplier_quote_reference(message: EmailMessage, quote: ExtractedSupplierQuo
     return f"EMAIL-{message.id.hex[:12].upper()}"
 
 
+def _email_tiers(line: ExtractedQuoteLine) -> list[PriceTier]:
+    tiers: list[PriceTier] = []
+    parsed: list[tuple[Decimal, Decimal]] = []
+    for tier in line.volume_tiers:
+        minimum = _decimal(tier.min_quantity)
+        if minimum is None:
+            continue
+        price = _decimal(tier.unit_price_net)
+        parsed.append((minimum, price if price is not None else Decimal(0)))
+    previous = Decimal(0)
+    for minimum, price in sorted(parsed, key=lambda pair: pair[0]):
+        if minimum <= previous:
+            continue
+        tiers.append(PriceTier(min_quantity=q4(minimum), unit_price_net=q4(price)))
+        previous = minimum
+    return tiers
+
+
 def _supplier_quote_lines(
     quote: ExtractedSupplierQuote,
     tender: Tender,
@@ -503,6 +522,8 @@ def _supplier_quote_lines(
                 unit=unit,
                 unit_price_net=unit_price,
                 moq=line_moq,
+                pack_size=line.pack_size,
+                tiers=_email_tiers(line),
                 delivery_days=quote.lead_time_days,
                 notes="; ".join(line_notes_parts)[:4000] if line_notes_parts else None,
                 attributes={
@@ -588,6 +609,7 @@ async def upsert_supplier_quote_from_email(
             default_days=settings.offer_validity_days,
         ),
         payment_terms=(quote.payment_terms or None) and quote.payment_terms[:256],
+        incoterms=(quote.incoterms or None) and quote.incoterms[:32],
         delivery_days=quote.lead_time_days,
         lines=lines,
         total_net=computed_total,
@@ -600,6 +622,7 @@ async def upsert_supplier_quote_from_email(
             "confidence": quote.confidence,
             "lead_time_text": quote.lead_time_text,
             "quotation_validity": quote.quotation_validity,
+            "incoterms": quote.incoterms,
             "defaulted_quantities": defaulted_quantities,
             "source_evidence": list(quote.source_evidence[:8]),
             "source_attachments": pdf_sources[:5],

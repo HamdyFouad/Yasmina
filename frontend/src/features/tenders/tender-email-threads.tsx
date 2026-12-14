@@ -28,9 +28,11 @@ function formatTimestamp(value: string): string {
 
 function ReplyForm({
   message,
+  accountId,
   onSent,
 }: {
   message: EmailMessage
+  accountId: string
   onSent: () => void
 }) {
   const [subject, setSubject] = React.useState(
@@ -42,7 +44,7 @@ function ReplyForm({
   const [error, setError] = React.useState<string | null>(null)
   const mutation = useMutation({
     mutationFn: () =>
-      sendEmail(message.account_id, {
+      sendEmail(accountId, {
         to_emails: [message.from_email],
         subject,
         body_text: body,
@@ -164,21 +166,24 @@ export function TenderEmailThreads({ tenderId }: { tenderId: string }) {
                 </div>
                 <p className="mt-2 line-clamp-2 text-sm text-muted-foreground">{message.snippet}</p>
                 <EmailQuoteCard message={message} />
-                <details className="mt-3">
-                  <summary className="flex cursor-pointer list-none items-center gap-1 text-xs font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-                    <Reply className="h-3.5 w-3.5" aria-hidden="true" />
-                    Reply via Zoho Mail
-                  </summary>
-                  <ReplyForm
-                    message={message}
-                    onSent={() => {
-                      void queryClient.invalidateQueries({
-                        queryKey: ['email-messages', 'tender', tenderId],
-                      })
-                      void queryClient.invalidateQueries({ queryKey: ['email-messages'] })
-                    }}
-                  />
-                </details>
+                {message.account_id !== null ? (
+                  <details className="mt-3">
+                    <summary className="flex cursor-pointer list-none items-center gap-1 text-xs font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+                      <Reply className="h-3.5 w-3.5" aria-hidden="true" />
+                      Reply via Zoho Mail
+                    </summary>
+                    <ReplyForm
+                      message={message}
+                      accountId={message.account_id}
+                      onSent={() => {
+                        void queryClient.invalidateQueries({
+                          queryKey: ['email-messages', 'tender', tenderId],
+                        })
+                        void queryClient.invalidateQueries({ queryKey: ['email-messages'] })
+                      }}
+                    />
+                  </details>
+                ) : null}
               </li>
             ))}
           </ul>

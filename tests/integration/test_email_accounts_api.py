@@ -28,6 +28,7 @@ from src.services.email_accounts import (
     EmailAttachmentBlocked,
     EmailAttachmentData,
     EmailAttachmentUnavailable,
+    EmailLinkError,
     EmailNotFoundError,
     EmailSyncResult,
 )
@@ -192,6 +193,7 @@ class FakeService:
         self.sent: list[dict[str, object]] = []
         self.disconnected: list[object] = []
         self.reparsed: list[tuple[object, str]] = []
+        self.linked: list[tuple[object, object, str]] = []
         self.attachments: list[tuple[object, str, str, bool]] = []
 
     async def connect_code(self, code: str, *, actor: str, region_domain: str):
@@ -215,6 +217,10 @@ class FakeService:
 
     async def reparse_message(self, message_id, *, actor: str):
         self.reparsed.append((message_id, actor))
+        return MESSAGE, True, True
+
+    async def link_message_to_tender(self, message_id, *, tender_id, actor: str):
+        self.linked.append((message_id, tender_id, actor))
         return MESSAGE, True, True
 
     async def attachment_bytes(
@@ -250,6 +256,11 @@ class FakeService:
 class FailingSyncService(FakeService):
     async def sync_account(self, account_id, *, actor: str):
         raise EmailAccountServiceError("Mailbox sync failed: Zoho Mail API returned 403 (FORBIDDEN)")
+
+
+class RejectingLinkService(FakeService):
+    async def link_message_to_tender(self, message_id, *, tender_id, actor: str):
+        raise EmailLinkError("only inbound supplier messages can be linked to a tender")
 
 
 def make_client() -> tuple[TestClient, FakeMessageRepository, FakeService, Settings, InMemoryOAuthStateStore]:
@@ -429,6 +440,44 @@ def test_sync_status_and_manual_reparse_for_sales() -> None:
     assert reparsed.json()["draft_offer_created"] is False
     assert reparsed.json()["message"]["supplier_quote_id"] == str(MESSAGE.supplier_quote_id)
     assert service.reparsed == [(MESSAGE.id, "admin-user")]
+
+
+def test_link_unlinked_email_to_tender_for_sales_and_admin_only() -> None:
+    client, _, service, settings, _ = make_client()
+    tender_id = uuid4()
+    with client:
+        forbidden = client.post(
+            f"/api/v1/email-accounts/messages/{MESSAGE.id}/link",
+            json={"tender_id": str(tender_id)},
+            headers=auth(settings, Role.APPROVER),
+        )
+        linked = client.post(
+            f"/api/v1/email-accounts/messages/{MESSAGE.id}/link",
+            json={"tender_id": str(tender_id)},
+            headers=auth(settings, Role.SALES),
+        )
+
+    assert forbidden.status_code == 403
+    assert linked.status_code == 200, linked.text
+    body = linked.json()
+    assert body["status"] == "extracted"
+    assert body["supplier_quote_created"] is True
+    assert body["tender_id"] == str(tender_id)
+    assert body["message"]["matched_tender_number"] == "TENDER-1"
+    assert service.linked == [(MESSAGE.id, tender_id, "admin-user")]
+
+
+def test_link_email_rejects_non_inbound_messages() -> None:
+    client, _, _, settings, _ = make_client()
+    client.app.dependency_overrides[get_email_account_service] = lambda: RejectingLinkService()
+    with client:
+        response = client.post(
+            f"/api/v1/email-accounts/messages/{MESSAGE.id}/link",
+            json={"tender_id": str(uuid4())},
+            headers=auth(settings, Role.ADMIN),
+        )
+    assert response.status_code == 422
+    assert "inbound" in response.json()["detail"]
 
 
 def test_mark_supplier_reply_read_for_all_mailbox_roles() -> None:

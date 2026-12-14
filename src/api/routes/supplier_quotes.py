@@ -429,6 +429,7 @@ async def create_supplier_quote(
                 )
                 for tier in line.volume_tiers
             ],
+            attributes=dict(line.attributes),
         )
         for line in payload.lines
     ]

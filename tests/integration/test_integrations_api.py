@@ -273,6 +273,7 @@ class FakeEmailAccounts:
     def __init__(self) -> None:
         self.account = SimpleNamespace(id=uuid4(), email_address="sales@oneeuro.net")
         self.calls: list[dict[str, Any]] = []
+        self.outbound: list[dict[str, Any]] = []
 
     async def default_account(self) -> Any:
         return self.account
@@ -281,9 +282,17 @@ class FakeEmailAccounts:
         self.calls.append({"account_id": account_id, **kwargs})
         return SimpleNamespace(provider_message_id=f"zoho-{len(self.calls)}")
 
+    async def record_outbound_message(self, **kwargs: Any) -> Any:
+        self.outbound.append(kwargs)
+        return SimpleNamespace(
+            provider_message_id=f"smtp-copy-{len(self.outbound)}",
+            matched_tender_id=kwargs.get("tender_id"),
+        )
+
 
 class FakeSmtp:
     configured = True
+    sender_email = "rfq@oneeuro.net"
 
     def __init__(self, *, fail: bool = False) -> None:
         self.fail = fail
@@ -556,9 +565,47 @@ def test_smtp_rfq_dispatch_sends_each_recipient_and_records_success(
     assert second.status_code == 200
     assert second.json()["replayed"] is True
     assert len(smtp.calls) == 2
+    assert len(api.email_accounts.outbound) == 2
+    assert body["email_message_ids"] == ["smtp-copy-1", "smtp-copy-2"]
+    first_copy = api.email_accounts.outbound[0]
+    assert first_copy["to_emails"] == ("sales@example.com",)
+    assert first_copy["tender_id"] == api.tender.id
+    assert first_copy["channel"] == "smtp"
+    assert "T-1" in first_copy["subject"]
+    assert "T-1" in first_copy["body_text"]
     assert api.integrations.records["rfq-smtp-0001"].status == "succeeded"
     assert api.audit.entries[-1]["payload"]["transport"] == "smtp"
     assert api.audit.entries[-1]["payload"]["status"] == "SENT"
+    assert api.audit.entries[-1]["payload"]["email_message_ids"] == [
+        "smtp-copy-1",
+        "smtp-copy-2",
+    ]
+
+
+def test_rfq_dispatch_can_override_the_server_transport_per_request(api: Any) -> None:
+    smtp = FakeSmtp()
+    api.app.dependency_overrides[get_smtp_notifier] = lambda: smtp
+    payload = {
+        "tender_id": str(api.tender.id),
+        "suppliers": [{"name": "Hygiene Gross GmbH", "email": "sales@example.com"}],
+        "transport": "smtp",
+    }
+
+    response = api.client.post(
+        "/api/v1/integrations/rfq/dispatch",
+        json=payload,
+        headers=_dispatch_headers("rfq-transport-override"),
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["transport"] == "smtp"
+    assert body["dispatch_status"] == "SENT"
+    assert len(smtp.calls) == 1
+    assert api.n8n.calls == []
+    assert len(api.email_accounts.outbound) == 1
+    assert api.integrations.records["rfq-transport-override"].operation == "smtp.rfq.dispatch"
+    assert api.audit.entries[-1]["payload"]["transport"] == "smtp"
 
 
 def test_zoho_oauth_rfq_dispatch_sends_each_supplier_and_links_tender(

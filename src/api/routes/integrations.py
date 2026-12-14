@@ -138,7 +138,7 @@ async def dispatch_rfq(
     """Dispatch an RFQ through n8n, direct SMTP, or the connected Zoho mailbox."""
 
     key = _require_idempotency_key(idempotency_key)
-    transport = settings.rfq_dispatch_transport
+    transport = settings.rfq_dispatch_transport if payload.transport == "auto" else payload.transport
     if transport == "n8n":
         if not n8n.configured:
             raise HTTPException(
@@ -234,6 +234,7 @@ async def dispatch_rfq(
             ) from exc
         response = {
             "status": "dispatched",
+            "transport": "n8n",
             "event_id": event_id,
             "idempotency_key": key,
             "webhook_status": result.status_code,
@@ -242,6 +243,13 @@ async def dispatch_rfq(
         }
     elif transport == "smtp":
         failures: list[str] = []
+        logged_message_ids: list[str] = []
+        sender_email = (
+            getattr(smtp, "sender_email", None)
+            or settings.smtp_from_email
+            or settings.smtp_username
+            or "smtp@localhost"
+        )
         for supplier in payload.suppliers:
             try:
                 await smtp.send_rfq(
@@ -254,6 +262,35 @@ async def dispatch_rfq(
                 )
             except SmtpError as exc:
                 failures.append(f"{supplier.email}: {exc}")
+                continue
+            try:
+                rfq_message = build_rfq_email(
+                    settings=settings,
+                    tender=stored.tender,
+                    recipient=str(supplier.email),
+                    supplier_name=supplier.name,
+                    contact_name=supplier.contact_name,
+                    sender_email=sender_email,
+                    response_deadline=payload.response_deadline,
+                    notes=payload.notes,
+                )
+                logged = await email_accounts.record_outbound_message(
+                    from_email=sender_email,
+                    from_name=settings.smtp_from_name,
+                    to_emails=(str(supplier.email),),
+                    subject=str(rfq_message["Subject"]),
+                    body_text=rfq_message.get_content(),
+                    tender_id=stored.tender.id,
+                    actor=principal.sub,
+                    channel="smtp",
+                )
+                logged_message_ids.append(str(logged.provider_message_id))
+            except Exception as exc:  # the SMTP delivery already succeeded
+                logger.warning(
+                    "SMTP RFQ to %s sent but outbound message copy could not be stored: %s",
+                    supplier.email,
+                    exc,
+                )
         if failures:
             detail = "SMTP RFQ dispatch failed for " + "; ".join(failures[:10])
             if len(failures) > 10:
@@ -272,6 +309,7 @@ async def dispatch_rfq(
             "idempotency_key": key,
             "recipient_count": len(payload.suppliers),
             "recipients": [str(supplier.email) for supplier in payload.suppliers],
+            "email_message_ids": logged_message_ids,
             "replayed": False,
         }
         audit_payload.update(
@@ -279,6 +317,7 @@ async def dispatch_rfq(
                 "transport": "smtp",
                 "status": "SENT",
                 "recipients": response["recipients"],
+                "email_message_ids": logged_message_ids,
             }
         )
     else:

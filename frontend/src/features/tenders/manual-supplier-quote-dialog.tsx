@@ -14,12 +14,19 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { apiErrorMessage } from '@/lib/api-error'
 import { unitLabel } from '@/lib/labels'
 import { createSupplierQuote } from '@/lib/sourcing-api'
 import { formatQuantity } from '@/lib/utils'
-import type { ManualSupplierQuoteRequest, Tender } from '@/types/domain'
+import type { ManualSupplierQuoteRequest, Tender, UnitOfMeasure } from '@/types/domain'
 
 export interface ManualSupplierQuotePrefill {
   tenderItemId: string
@@ -30,6 +37,53 @@ export interface ManualSupplierQuotePrefill {
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const UNITS: UnitOfMeasure[] = [
+  'STUECK',
+  'PACK',
+  'KARTON',
+  'PALETTE',
+  'ROLLE',
+  'KILOGRAMM',
+  'LITER',
+  'METER',
+  'QUADRATMETER',
+  'NOT_APPLICABLE',
+]
+
+interface LineExtras {
+  moq: string
+  pack: string
+  tiers: string
+  unit: UnitOfMeasure
+  unitsPerPack: string
+  packsPerCarton: string
+  unitsPerPalette: string
+  deliveryDays: string
+  notes: string
+}
+
+function defaultExtras(unit: UnitOfMeasure): LineExtras {
+  return {
+    moq: '',
+    pack: '',
+    tiers: '',
+    unit,
+    unitsPerPack: '',
+    packsPerCarton: '',
+    unitsPerPalette: '',
+    deliveryDays: '',
+    notes: '',
+  }
+}
+
+function parsePositiveInt(raw: string): number | null {
+  const normalized = raw.trim()
+  if (!/^\d+$/.test(normalized)) {
+    return null
+  }
+  const value = Number.parseInt(normalized, 10)
+  return value > 0 && value <= 1_000_000 ? value : null
+}
 
 interface QuoteForm {
   supplierName: string
@@ -154,25 +208,32 @@ export function ManualSupplierQuoteDialog({
       ]),
     ),
   )
-  const [extras, setExtras] = React.useState<
-    Record<string, { moq: string; pack: string; tiers: string }>
-  >(() =>
+  const [extras, setExtras] = React.useState<Record<string, LineExtras>>(() =>
     Object.fromEntries(
       tender.items.map((item) => [
         item.id,
         {
-          moq: '',
+          ...defaultExtras(item.unit),
           pack:
             prefill != null &&
             item.id === prefill.tenderItemId &&
             prefill.packSize != null
               ? prefill.packSize.toString()
               : '',
-          tiers: '',
         },
       ]),
     ),
   )
+
+  const updateExtra = (itemId: string, patch: Partial<LineExtras>): void => {
+    setExtras((current) => ({
+      ...current,
+      [itemId]: {
+        ...(current[itemId] ?? defaultExtras('STUECK')),
+        ...patch,
+      },
+    }))
+  }
 
   const errors: FieldErrors = {
     costs: Object.fromEntries(
@@ -273,9 +334,19 @@ export function ManualSupplierQuoteDialog({
       if (cost === null) {
         throw new Error('validated cost missing')
       }
-      const extra = extras[item.id] ?? { moq: '', pack: '', tiers: '' }
+      const extra = extras[item.id] ?? defaultExtras(item.unit)
       const moq = Number.parseFloat(extra.moq.replace(',', '.'))
       const pack = Number.parseInt(extra.pack, 10)
+      const unitsPerPack = parsePositiveInt(extra.unitsPerPack)
+      const packsPerCarton = parsePositiveInt(extra.packsPerCarton)
+      const unitsPerPalette = parsePositiveInt(extra.unitsPerPalette)
+      const deliveryDays =
+        extra.deliveryDays.trim().length > 0 ? parseDays(extra.deliveryDays) : null
+      const packagingAttributes: Record<string, number> = {
+        ...(unitsPerPack !== null ? { units_per_pack: unitsPerPack } : {}),
+        ...(packsPerCarton !== null ? { packs_per_carton: packsPerCarton } : {}),
+        ...(unitsPerPalette !== null ? { units_per_palette: unitsPerPalette } : {}),
+      }
       const tiers = extra.tiers
         .split(/[,;]+/)
         .map((part) => part.trim())
@@ -296,11 +367,16 @@ export function ManualSupplierQuoteDialog({
             : item.short_text,
         tender_item_id: item.id,
         quantity: item.quantity,
-        unit: item.unit,
+        unit: extra.unit,
         unit_price_net: cost,
         ...(Number.isFinite(moq) && moq > 0 ? { moq: String(moq) } : {}),
         ...(Number.isFinite(pack) && pack > 0 ? { pack_size: pack } : {}),
+        ...(deliveryDays !== null ? { delivery_days: deliveryDays } : {}),
+        ...(extra.notes.trim().length > 0 ? { notes: extra.notes.trim() } : {}),
         ...(tiers.length > 0 ? { volume_tiers: tiers } : {}),
+        ...(Object.keys(packagingAttributes).length > 0
+          ? { attributes: packagingAttributes }
+          : {}),
       }
     })
     create.mutate({
@@ -501,7 +577,7 @@ export function ManualSupplierQuoteDialog({
               from the quoted quantities.
             </p>
             <div className="max-h-64 overflow-auto rounded-md border border-border">
-              <table className="w-full min-w-[860px] border-collapse text-left text-sm">
+              <table className="w-full min-w-[1480px] border-collapse text-left text-sm">
                 <caption className="sr-only">Tender positions with supplier unit prices</caption>
                 <thead className="sticky top-0 bg-card">
                   <tr className="border-b border-border">
@@ -515,6 +591,9 @@ export function ManualSupplierQuoteDialog({
                       Quantity
                     </th>
                     <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
+                      Supplier unit
+                    </th>
+                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
                       Unit price net
                     </th>
                     <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
@@ -526,12 +605,28 @@ export function ManualSupplierQuoteDialog({
                     <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
                       Volume tiers
                     </th>
+                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
+                      Units/pack
+                    </th>
+                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
+                      Packs/carton
+                    </th>
+                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
+                      Units/palette
+                    </th>
+                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
+                      Delivery days
+                    </th>
+                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
+                      Notes
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
                   {tender.items.map((item) => {
                     const error = costError(item.id)
                     const inputId = `quote-cost-${item.id}`
+                    const extra = extras[item.id] ?? defaultExtras(item.unit)
                     return (
                       <tr key={item.id} className="border-b border-border last:border-0">
                         <td className="px-3 py-2 align-top font-mono text-xs">
@@ -540,6 +635,29 @@ export function ManualSupplierQuoteDialog({
                         <td className="px-3 py-2 align-top">{item.short_text}</td>
                         <td className="whitespace-nowrap px-3 py-2 align-top text-xs">
                           {formatQuantity(item.quantity)} {unitLabel(item.unit)}
+                        </td>
+                        <td className="px-3 py-2 align-top">
+                          <Select
+                            value={extra.unit}
+                            onValueChange={(value) =>
+                              updateExtra(item.id, { unit: value as UnitOfMeasure })
+                            }
+                            disabled={create.isPending}
+                          >
+                            <SelectTrigger
+                              aria-label={`Supplier unit for position ${item.position_number}`}
+                              className="w-28"
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {UNITS.map((unit) => (
+                                <SelectItem key={unit} value={unit}>
+                                  {unitLabel(unit)}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
                         </td>
                         <td className="px-3 py-2 align-top">
                           <Label htmlFor={inputId} className="sr-only">
@@ -580,15 +698,9 @@ export function ManualSupplierQuoteDialog({
                             className="w-24"
                             inputMode="decimal"
                             placeholder="optional"
-                            value={extras[item.id]?.moq ?? ''}
+                            value={extra.moq}
                             onChange={(event) =>
-                              setExtras((current) => ({
-                                ...current,
-                                [item.id]: {
-                                  ...(current[item.id] ?? { moq: '', pack: '', tiers: '' }),
-                                  moq: event.target.value,
-                                },
-                              }))
+                              updateExtra(item.id, { moq: event.target.value })
                             }
                             disabled={create.isPending}
                           />
@@ -599,15 +711,9 @@ export function ManualSupplierQuoteDialog({
                             className="w-24"
                             inputMode="numeric"
                             placeholder="optional"
-                            value={extras[item.id]?.pack ?? ''}
+                            value={extra.pack}
                             onChange={(event) =>
-                              setExtras((current) => ({
-                                ...current,
-                                [item.id]: {
-                                  ...(current[item.id] ?? { moq: '', pack: '', tiers: '' }),
-                                  pack: event.target.value,
-                                },
-                              }))
+                              updateExtra(item.id, { pack: event.target.value })
                             }
                             disabled={create.isPending}
                           />
@@ -617,15 +723,73 @@ export function ManualSupplierQuoteDialog({
                             aria-label={`Volume tiers for position ${item.position_number}`}
                             className="w-48"
                             placeholder="10=25.60, 50=24.00"
-                            value={extras[item.id]?.tiers ?? ''}
+                            value={extra.tiers}
                             onChange={(event) =>
-                              setExtras((current) => ({
-                                ...current,
-                                [item.id]: {
-                                  ...(current[item.id] ?? { moq: '', pack: '', tiers: '' }),
-                                  tiers: event.target.value,
-                                },
-                              }))
+                              updateExtra(item.id, { tiers: event.target.value })
+                            }
+                            disabled={create.isPending}
+                          />
+                        </td>
+                        <td className="px-3 py-2 align-top">
+                          <Input
+                            aria-label={`Units per pack for position ${item.position_number}`}
+                            className="w-24"
+                            inputMode="numeric"
+                            placeholder="optional"
+                            value={extra.unitsPerPack}
+                            onChange={(event) =>
+                              updateExtra(item.id, { unitsPerPack: event.target.value })
+                            }
+                            disabled={create.isPending}
+                          />
+                        </td>
+                        <td className="px-3 py-2 align-top">
+                          <Input
+                            aria-label={`Packs per carton for position ${item.position_number}`}
+                            className="w-24"
+                            inputMode="numeric"
+                            placeholder="optional"
+                            value={extra.packsPerCarton}
+                            onChange={(event) =>
+                              updateExtra(item.id, { packsPerCarton: event.target.value })
+                            }
+                            disabled={create.isPending}
+                          />
+                        </td>
+                        <td className="px-3 py-2 align-top">
+                          <Input
+                            aria-label={`Units per palette for position ${item.position_number}`}
+                            className="w-24"
+                            inputMode="numeric"
+                            placeholder="optional"
+                            value={extra.unitsPerPalette}
+                            onChange={(event) =>
+                              updateExtra(item.id, { unitsPerPalette: event.target.value })
+                            }
+                            disabled={create.isPending}
+                          />
+                        </td>
+                        <td className="px-3 py-2 align-top">
+                          <Input
+                            aria-label={`Delivery days for position ${item.position_number}`}
+                            className="w-20"
+                            inputMode="numeric"
+                            placeholder="optional"
+                            value={extra.deliveryDays}
+                            onChange={(event) =>
+                              updateExtra(item.id, { deliveryDays: event.target.value })
+                            }
+                            disabled={create.isPending}
+                          />
+                        </td>
+                        <td className="px-3 py-2 align-top">
+                          <Input
+                            aria-label={`Notes for position ${item.position_number}`}
+                            className="w-48"
+                            placeholder="optional"
+                            value={extra.notes}
+                            onChange={(event) =>
+                              updateExtra(item.id, { notes: event.target.value })
                             }
                             disabled={create.isPending}
                           />

@@ -124,7 +124,8 @@ Rules:
 - Keep quantities and prices as decimal strings with a dot decimal separator.
 - Capture each table/position row as a line item. Preserve the source position
   number when present.
-- Extract MOQ, lead time, payment terms and quotation validity when stated.
+- Extract MOQ, lead time, payment terms, quotation validity, incoterms, pack size
+  and volume price tiers (minimum quantity + unit price) when stated.
 - Set confidence between 0 and 1 based on how completely the quote was parsed.
 - Add short verbatim source evidence snippets. Never invent values or arithmetic."""
 

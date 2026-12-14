@@ -22,6 +22,7 @@ from src.models.enums import (
     AuditEventType,
     Currency,
     EmailAccountStatus,
+    EmailDirection,
     ProcurementProcedure,
     SupplierQuoteStatus,
     TenderSourceFormat,
@@ -531,6 +532,133 @@ async def test_email_sync_creates_one_draft_offer_for_extracted_quote() -> None:
                 await EmailAccountRepository(session).delete(account_id)
                 await session.execute(delete(SupplierQuote).where(SupplierQuote.tender_id == tender_id))
                 await session.execute(delete(CustomerOffer).where(CustomerOffer.tender_id == tender_id))
+                await session.execute(delete(Tender).where(Tender.id == tender_id))
+                await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
+                await session.commit()
+        await dispose_engine()
+
+
+async def test_unlinked_inbound_message_can_be_linked_and_parsed_with_pack_tiers() -> None:
+    suffix = datetime.now(UTC).strftime("%H%M%S%f")
+    config = settings()
+    factory = get_session_factory(config)
+    supplier_id = uuid4()
+    tender_id = uuid4()
+    account_id = None
+    try:
+        async with factory() as session:
+            supplier = Supplier(
+                id=supplier_id,
+                name=f"LINK-SUP-{suffix}",
+                email="supplier@example.de",
+                country_code="DE",
+            )
+            tender = Tender(
+                id=tender_id,
+                tender_number=f"TENDER-LINK-{suffix}",
+                title="Hygiene paper",
+                client_name="Stadt Muster",
+                procedure=ProcurementProcedure.OPEN_PROCEDURE,
+                source_format=TenderSourceFormat.PORTAL,
+                submission_deadline=datetime.now(UTC) + timedelta(days=10),
+                currency=Currency.EUR,
+                status=TenderStatus.PUBLISHED,
+                vat_rate=Decimal("0.1900"),
+                cpv_codes=["33760000"],
+                metadata_json={},
+            )
+            item = TenderItem(
+                tender_id=tender_id,
+                position_number="1",
+                short_text="Toilettenpapier 3-lagig",
+                quantity=Decimal("10.0000"),
+                unit=UnitOfMeasure.KARTON,
+            )
+            session.add_all([supplier, tender, item])
+            await session.commit()
+
+            cipher = EmailTokenCipher.from_settings(config)
+            accounts = EmailAccountRepository(session)
+            account = await accounts.upsert_connected(
+                email_address="sales@oneeuro.net",
+                display_name="Sales",
+                provider_account_id=None,
+                scopes=("ZohoMail.accounts.READ", "ZohoMail.messages.ALL"),
+                encrypted_access_token=cipher.encrypt("access-1"),
+                encrypted_refresh_token=cipher.encrypt("refresh-1"),
+                token_expires_at=datetime.now(UTC) + timedelta(hours=1),
+                connected_by="admin",
+            )
+            account_id = account.id
+            service = EmailAccountService(
+                session,
+                config,
+                oauth=FakeOAuth(),  # type: ignore[arg-type]
+                mail=FakeMail(tender.tender_number),  # type: ignore[arg-type]
+                cipher=cipher,
+            )
+            body = (
+                "Incoterms: DAP\n"
+                "Zahlungsbedingungen: 14 Tage netto.\n"
+                "Pos. | Artikel | Menge | VE | Preis je VE | Pack size | Staffelpreis\n"
+                "1 | Toilettenpapier 3-lagig | 10 | Karton | 25,60 | 64 | "
+                "Ab 30 Kartons: 24,32\n"
+            )
+            row = await service.messages.upsert_message(
+                account_id=account.id,
+                provider_message_id=f"unlinked-{suffix}",
+                provider_thread_id=None,
+                folder_id="inbox",
+                direction=EmailDirection.INBOUND,
+                from_email="supplier@example.de",
+                from_name="Supplier",
+                to_emails=("sales@oneeuro.net",),
+                cc_emails=(),
+                subject="Supplier offer without tender number",
+                snippet=body[:280],
+                body_text=body,
+                received_at=datetime.now(UTC),
+                is_unread=True,
+                has_attachments=False,
+                matched_supplier_id=None,
+                matched_tender_id=None,
+            )
+
+            view, created, extracted = await service.link_message_to_tender(
+                row.id,
+                tender_id=tender_id,
+                actor="test",
+            )
+
+            assert extracted is True
+            assert created is True
+            assert view.matched_tender_id == tender_id
+            assert view.matched_supplier_id == supplier_id
+            assert view.supplier_quote_id is not None
+            assert view.matched_tender_number == tender.tender_number
+            stored_quote = await SupplierQuoteRepository(session).get(view.supplier_quote_id)
+            assert stored_quote is not None
+            assert stored_quote.tender_id == tender_id
+            assert stored_quote.incoterms == "DAP"
+            assert stored_quote.payment_terms == "14 Tage netto."
+            line = stored_quote.lines[0]
+            assert line.pack_size == 64
+            assert line.unit is UnitOfMeasure.KARTON
+            assert line.unit_price_net == Decimal("25.6000")
+            assert line.tiers[0].min_quantity == Decimal("30.0000")
+            assert line.tiers[0].unit_price_net == Decimal("24.3200")
+
+            await accounts.delete(account.id)
+            account_id = None
+            await session.execute(delete(SupplierQuote).where(SupplierQuote.tender_id == tender_id))
+            await session.execute(delete(Tender).where(Tender.id == tender_id))
+            await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
+            await session.commit()
+    finally:
+        if account_id is not None:
+            async with factory() as session:
+                await EmailAccountRepository(session).delete(account_id)
+                await session.execute(delete(SupplierQuote).where(SupplierQuote.tender_id == tender_id))
                 await session.execute(delete(Tender).where(Tender.id == tender_id))
                 await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
                 await session.commit()

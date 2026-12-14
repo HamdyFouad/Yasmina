@@ -960,6 +960,7 @@ export interface ManualSupplierQuoteLineRequest {
   delivery_days?: number | null
   notes?: string | null
   volume_tiers?: { min_quantity: string; unit_price_net: string }[]
+  attributes?: Record<string, string | number>
 }
 
 export interface ManualSupplierQuoteRequest {
@@ -1039,11 +1040,14 @@ export interface RfqSupplier {
   contact_name?: string | null
 }
 
+export type RfqTransport = 'auto' | 'n8n' | 'smtp' | 'zoho_oauth'
+
 export interface RfqDispatchRequest {
   tender_id: string
   suppliers: RfqSupplier[]
   response_deadline?: string | null
   notes?: string | null
+  transport?: RfqTransport
 }
 
 export interface RfqDispatchResponse {
@@ -1057,6 +1061,7 @@ export interface RfqDispatchResponse {
   recipient_count?: number
   recipients?: string[]
   provider_message_ids?: string[]
+  email_message_ids?: string[]
   replayed: boolean
   audit_recorded?: boolean
 }

@@ -63,6 +63,7 @@ __all__ = [
     "EmailAttachmentBlocked",
     "EmailAttachmentData",
     "EmailAttachmentUnavailable",
+    "EmailLinkError",
     "EmailNotFoundError",
     "EmailReauthRequired",
     "EmailSyncResult",
@@ -92,6 +93,10 @@ class EmailAttachmentUnavailable(EmailAccountServiceError):
 
 class EmailAttachmentBlocked(EmailAccountServiceError):
     """Raised when an attachment fails the malware scan."""
+
+
+class EmailLinkError(EmailAccountServiceError):
+    """Raised when an email message cannot be linked to a tender."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -897,6 +902,8 @@ class EmailAccountService:
         row = await self.messages.get(message_id)
         if row is None:
             raise EmailNotFoundError("email message not found")
+        if row.account_id is None:
+            raise EmailNotFoundError("email message is not linked to a connected account")
         account = await self.accounts.get(row.account_id)
         if account is None:
             raise EmailNotFoundError("connected email account not found")
@@ -988,6 +995,86 @@ class EmailAccountService:
         view = views[0] if views else self._fallback_view(row)
         return view, created, parsed.status is EmailQuoteParseStatus.EXTRACTED
 
+    async def link_message_to_tender(
+        self,
+        message_id: UUID,
+        *,
+        tender_id: UUID,
+        actor: str,
+    ) -> tuple[EmailMessageView, bool, bool]:
+        """Attach an inbound supplier e-mail to a tender and parse its quote."""
+
+        row = await self.messages.get(message_id)
+        if row is None:
+            raise EmailNotFoundError("email message not found")
+        if row.direction is not EmailDirection.INBOUND:
+            raise EmailLinkError("only inbound supplier messages can be linked to a tender")
+        tender = await self.session.get(Tender, tender_id)
+        if tender is None:
+            raise EmailNotFoundError("tender not found")
+        supplier_id = await EmailLinker(self.session).supplier_for((row.from_email,))
+        linked = await self.messages.link_message(
+            message_id,
+            tender_id=tender_id,
+            supplier_id=supplier_id,
+        )
+        if linked is None:
+            raise EmailNotFoundError("email message not found")
+        await self.audit.append(
+            event_type=AuditEventType.EMAIL_LINKED_TO_TENDER,
+            actor=actor,
+            entity_type="email_message",
+            entity_id=str(row.id),
+            payload={
+                "tender_id": str(tender_id),
+                "supplier_id": str(supplier_id) if supplier_id else None,
+            },
+        )
+        return await self.reparse_message(message_id, actor=actor)
+
+    async def record_outbound_message(
+        self,
+        *,
+        from_email: str,
+        from_name: str | None,
+        to_emails: tuple[str, ...],
+        subject: str,
+        body_text: str,
+        tender_id: UUID,
+        actor: str,
+        channel: str,
+    ) -> EmailMessageView:
+        """Persist an outbound message copy (for example an SMTP RFQ) to the tender thread."""
+
+        supplier_id = await EmailLinker(self.session).supplier_for(to_emails)
+        row = await self.messages.create_outbound_message(
+            provider_message_id=f"{channel}-{uuid4()}",
+            provider_thread_id=None,
+            folder_id=channel,
+            from_email=from_email,
+            from_name=from_name,
+            to_emails=to_emails,
+            subject=subject,
+            body_text=body_text,
+            matched_supplier_id=supplier_id,
+            matched_tender_id=tender_id,
+        )
+        await self._audit(
+            AuditEventType.EMAIL_SENT,
+            actor=actor,
+            entity_id=str(row.id),
+            payload={
+                "channel": channel,
+                "from": from_email,
+                "to": list(to_emails),
+                "subject": subject[:500],
+                "tender_id": str(tender_id),
+                "message_id": row.provider_message_id,
+            },
+        )
+        views = await self.messages.list_messages(message_id=row.id, limit=1)
+        return views[0] if views else self._fallback_view(row)
+
     @staticmethod
     def _cursor(raw: str | None) -> datetime | None:
         if not raw:
@@ -1036,6 +1123,8 @@ class EmailAccountService:
         row = await self.messages.get(message_id)
         if row is None:
             raise EmailNotFoundError("email message not found")
+        if row.account_id is None:
+            raise EmailNotFoundError("email message is not linked to a connected account")
         account = await self.accounts.get(row.account_id)
         if account is None:
             raise EmailNotFoundError("connected email account not found")

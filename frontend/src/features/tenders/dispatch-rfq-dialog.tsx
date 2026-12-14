@@ -28,9 +28,22 @@ import { apiErrorMessage, isApiError } from '@/lib/api-error'
 import { fetchSupplierFacets, fetchSuppliers } from '@/lib/master-data-api'
 import { categoryLabel } from '@/lib/supplier-categories'
 import { dispatchRfq } from '@/lib/sourcing-api'
-import type { RfqDispatchRequest, RfqDispatchResponse, RfqSupplier, Tender } from '@/types/domain'
+import type {
+  RfqDispatchRequest,
+  RfqDispatchResponse,
+  RfqSupplier,
+  RfqTransport,
+  Tender,
+} from '@/types/domain'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+const TRANSPORT_OPTIONS: { value: RfqTransport; label: string }[] = [
+  { value: 'auto', label: 'Automatic (server setting)' },
+  { value: 'n8n', label: 'n8n signed webhook' },
+  { value: 'smtp', label: 'SMTP e-mail' },
+  { value: 'zoho_oauth', label: 'Zoho Mail OAuth' },
+]
 
 interface SupplierDraft extends RfqSupplier {
   key: string
@@ -199,6 +212,7 @@ export function DispatchRfqDialog({
   })
   const [responseDeadline, setResponseDeadline] = React.useState('')
   const [notes, setNotes] = React.useState('')
+  const [transport, setTransport] = React.useState<RfqTransport>('auto')
   const [attempted, setAttempted] = React.useState(false)
   const [result, setResult] = React.useState<RfqDispatchResponse | null>(null)
   const firstSupplierRef = React.useRef<HTMLInputElement>(null)
@@ -215,9 +229,10 @@ export function DispatchRfqDialog({
       })),
       response_deadline: responseDeadline,
       notes: notes.trim(),
+      transport,
     })
     return `rfq-${tender.id.slice(0, 8)}-${stableHash(canonical)}`
-  }, [tender.id, suppliers, responseDeadline, notes])
+  }, [tender.id, suppliers, responseDeadline, notes, transport])
 
   const dispatch = useMutation({
     mutationFn: (payload: RfqDispatchRequest) => dispatchRfq(payload, idempotencyKey),
@@ -299,6 +314,7 @@ export function DispatchRfqDialog({
         ? { response_deadline: `${responseDeadline}T00:00:00Z` }
         : {}),
       ...(notes.trim().length > 0 ? { notes: notes.trim() } : {}),
+      transport,
     })
   }
 
@@ -310,10 +326,10 @@ export function DispatchRfqDialog({
         <DialogHeader>
           <DialogTitle>Dispatch RFQ for {tender.tender_number}</DialogTitle>
           <DialogDescription>
-            Send the RFQ by direct e-mail through SMTP or the connected Zoho mailbox, or through the
-            signed n8n envelope, depending on the server&apos;s RFQ_DISPATCH_TRANSPORT setting. The
-            same dispatch key is reused if you retry after a failure; pending reservations expire
-            after the configured TTL.
+            Send the RFQ through the server&apos;s default channel or choose SMTP e-mail, the
+            connected Zoho mailbox, or the signed n8n envelope for this dispatch. The same dispatch
+            key is reused if you retry after a failure; pending reservations expire after the
+            configured TTL.
           </DialogDescription>
         </DialogHeader>
 
@@ -562,6 +578,27 @@ export function DispatchRfqDialog({
             </fieldset>
 
             <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label htmlFor="rfq-transport">Delivery channel</Label>
+                <p id="rfq-transport-hint" className="text-xs text-muted-foreground">
+                  Override the server default transport for this RFQ dispatch.
+                </p>
+                <Select
+                  value={transport}
+                  onValueChange={(value) => setTransport(value as RfqTransport)}
+                >
+                  <SelectTrigger id="rfq-transport" aria-describedby="rfq-transport-hint">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {TRANSPORT_OPTIONS.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
               <div className="space-y-1">
                 <Label htmlFor="rfq-deadline">Response deadline</Label>
                 <p id="rfq-deadline-hint" className="text-xs text-muted-foreground">

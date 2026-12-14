@@ -80,6 +80,8 @@ export interface EmailQuoteLine {
   unit_price_net: string | null
   total_net: string | null
   minimum_order_quantity: string | null
+  pack_size?: number | null
+  volume_tiers?: { min_quantity: string; unit_price_net: string }[]
   lead_time_text: string | null
   source: string
 }
@@ -93,6 +95,7 @@ export interface ParsedSupplierQuote {
   minimum_order_quantity: string | null
   payment_terms: string | null
   quotation_validity: string | null
+  incoterms?: string | null
   currency: string
   confidence: number
   source_evidence: string[]
@@ -100,7 +103,7 @@ export interface ParsedSupplierQuote {
 
 export interface EmailMessage {
   id: string
-  account_id: string
+  account_id: string | null
   provider_message_id: string
   provider_thread_id: string | null
   folder_id: string | null
@@ -169,6 +172,10 @@ export interface EmailReparseResponse {
   supplier_quote_created?: boolean
   supplier_quote_id?: string | null
   message: EmailMessage
+}
+
+export interface EmailLinkResponse extends EmailReparseResponse {
+  tender_id: string
 }
 
 export interface EmailSendInput {

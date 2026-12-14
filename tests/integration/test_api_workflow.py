@@ -585,6 +585,7 @@ def test_manual_supplier_quote_is_listed_and_scoped(api, workspace_tmp) -> None:
                 "quantity": item["quantity"],
                 "unit": item["unit"],
                 "unit_price_net": "10.0000",
+                "attributes": {"units_per_pack": 10, "packs_per_carton": 5},
             }
         ],
     }
@@ -599,6 +600,7 @@ def test_manual_supplier_quote_is_listed_and_scoped(api, workspace_tmp) -> None:
     assert quote["source"] == "DASHBOARD"
     assert quote["line_count"] == 1
     assert quote["total_net"] == "100.00"
+    assert quote["lines"][0]["attributes"] == {"units_per_pack": 10, "packs_per_carton": 5}
 
     listed = client.get(
         f"/api/v1/supplier-quotes?tender_id={uploaded['tender_id']}",

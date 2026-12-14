@@ -38,6 +38,7 @@ __all__ = [
     "CompanyProfilePayload",
     "ConvertPrivateToTenderPayload",
     "CustomerPayload",
+    "EmailLinkPayload",
     "EmailSendPayload",
     "InvoiceBuyerPayload",
     "InvoiceCancelPayload",
@@ -539,6 +540,7 @@ class RFQDispatchPayload(BaseModel):
     suppliers: list[RFQSupplier] = Field(min_length=1, max_length=200)
     response_deadline: AwareDatetime | None = None
     notes: str | None = Field(default=None, max_length=4000)
+    transport: Literal["auto", "n8n", "smtp", "zoho_oauth"] = "auto"
 
 
 class SupplierQuoteCallbackPayload(BaseModel):
@@ -662,6 +664,7 @@ class ManualSupplierQuoteLinePayload(BaseModel):
     delivery_days: int | None = Field(default=None, ge=0, le=365)
     notes: str | None = Field(default=None, max_length=4000)
     volume_tiers: list[ManualSupplierQuoteTierPayload] = Field(default_factory=list, max_length=50)
+    attributes: dict[str, Any] = Field(default_factory=dict)
 
 
 class ManualSupplierQuotePayload(BaseModel):
@@ -895,6 +898,12 @@ class EmailSendPayload(BaseModel):
     body_text: str = Field(min_length=1, max_length=200_000)
     reply_to_message_id: UUID | None = None
     tender_id: UUID | None = None
+
+
+class EmailLinkPayload(BaseModel):
+    """Attach an unlinked inbound supplier e-mail to a tender."""
+
+    tender_id: UUID
 
 
 class ApprovalPayload(BaseModel):
