@@ -177,6 +177,7 @@ def test_candidate_from_orm_reads_supplier_metadata() -> None:
         unit = UnitOfMeasure.KARTON
         pack_size = 100
         unit_price_net = Decimal("10.5000")
+        attributes = {"moq": "5"}
         embedding = None
 
     result = candidate_from_orm(Article())
@@ -185,3 +186,4 @@ def test_candidate_from_orm_reads_supplier_metadata() -> None:
     assert result.supplier_name == "Hygiene Gross GmbH"
     assert result.unit_price_net == Decimal("10.5000")
     assert result.pack_size == 100
+    assert result.moq == Decimal("5")

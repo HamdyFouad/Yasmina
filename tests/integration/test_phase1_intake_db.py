@@ -319,6 +319,8 @@ async def test_supplier_quote_update_reject_and_delete_lifecycle() -> None:
                     "quote_reference": "LIFECYCLE-Q-1-REV",
                     "delivery_days": 2,
                     "payment_terms": "Net 14",
+                    "currency": Currency.USD,
+                    "notes": "Call-off notes",
                     "total_net": Decimal("200.00"),
                     "lines": [
                         quote.lines[0].model_copy(
@@ -337,14 +339,17 @@ async def test_supplier_quote_update_reject_and_delete_lifecycle() -> None:
             assert persisted.quote_reference == "LIFECYCLE-Q-1-REV"
             assert persisted.delivery_days == 2
             assert persisted.payment_terms == "Net 14"
+            assert persisted.currency is Currency.USD
+            assert persisted.notes == "Call-off notes"
             assert persisted.total_net == Decimal("200.00")
             assert persisted.lines[0].quantity == Decimal("20")
             assert persisted.lines[0].unit_price_net == Decimal("10.0000")
             assert persisted.lines[0].pack_size == 12
 
-            rejected = await repository.reject(quote_id)
+            rejected = await repository.reject(quote_id, reason="Too expensive")
             assert rejected.status is SupplierQuoteStatus.REJECTED
             assert rejected.accepted_at is None
+            assert rejected.raw_extraction["rejection_reason"] == "Too expensive"
             assert all(not line.is_accepted for line in rejected.lines)
 
             session.expire_all()

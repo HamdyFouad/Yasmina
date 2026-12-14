@@ -154,6 +154,7 @@ class CatalogArticleCreatePayload(BaseModel):
     unit: UnitOfMeasure | None = None
     unit_price_net: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4)
     pack_size: int | None = Field(default=None, gt=0, le=1_000_000)
+    moq: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4)
     attributes: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -714,6 +715,8 @@ class SupplierQuoteUpdatePayload(BaseModel):
     payment_terms: str | None = Field(default=None, max_length=256)
     incoterms: str | None = Field(default=None, max_length=32)
     delivery_days: int | None = Field(default=None, ge=0, le=365)
+    currency: Currency | None = None
+    notes: str | None = Field(default=None, max_length=4000)
     lines: list[SupplierQuoteUpdateLinePayload] | None = Field(default=None, min_length=1, max_length=500)
 
     @model_validator(mode="after")

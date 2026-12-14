@@ -66,8 +66,27 @@ function sourceLabel(quote: SupplierQuote): string {
 }
 
 function DeliveryMeta({ quote }: { quote: SupplierQuote }) {
+  const rejectionReason =
+    typeof quote.raw_extraction.rejection_reason === 'string'
+      ? quote.raw_extraction.rejection_reason
+      : null
   return (
-    <dl className="grid gap-3 text-sm sm:grid-cols-2">
+    <div className="space-y-3">
+      {quote.notes ? (
+        <div className="rounded-md border border-border bg-muted/30 p-3 text-sm">
+          <p className="text-[11px] uppercase tracking-wide text-muted-foreground">Quote notes</p>
+          <p className="mt-0.5 whitespace-pre-wrap">{quote.notes}</p>
+        </div>
+      ) : null}
+      {quote.status === 'REJECTED' && rejectionReason ? (
+        <div className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm">
+          <p className="text-[11px] uppercase tracking-wide text-muted-foreground">
+            Rejection reason
+          </p>
+          <p className="mt-0.5 whitespace-pre-wrap">{rejectionReason}</p>
+        </div>
+      ) : null}
+      <dl className="grid gap-3 text-sm sm:grid-cols-2">
       <div>
         <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">Status</dt>
         <dd className="mt-0.5">
@@ -121,6 +140,7 @@ function DeliveryMeta({ quote }: { quote: SupplierQuote }) {
         <dd className="mt-0.5">{formatDateTime(quote.updated_at)}</dd>
       </div>
     </dl>
+    </div>
   )
 }
 

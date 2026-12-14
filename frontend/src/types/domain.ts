@@ -615,6 +615,7 @@ export interface SupplierQuote {
   payment_terms: string | null
   incoterms: string | null
   delivery_days: number | null
+  notes: string | null
   lines: SupplierQuoteLine[]
   total_net: string | null
   accepted_at: string | null
@@ -997,6 +998,8 @@ export interface SupplierQuoteUpdateRequest {
   payment_terms?: string | null
   incoterms?: string | null
   delivery_days?: number | null
+  currency?: Currency | null
+  notes?: string | null
   lines?: SupplierQuoteUpdateLineRequest[]
 }
 
@@ -1192,6 +1195,7 @@ export interface MatchCandidate {
   unit: UnitOfMeasure | null
   unit_price_net: string | null
   pack_size: number | null
+  moq: string | null
   score: number
   lexical_score: number
   semantic_score: number | null

@@ -6,10 +6,14 @@ import csv
 import io
 import json
 import logging
+from io import BytesIO
 from pathlib import Path
 from typing import Any
+from zipfile import BadZipFile
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from openpyxl import load_workbook
+from openpyxl.utils.exceptions import InvalidFileException
 
 from src.admin import CatalogSeedError, parse_catalog_rows
 from src.api.deps import (
@@ -82,8 +86,37 @@ async def _embed_catalog_items(items: list[CatalogSeedItem], settings: Settings)
 
 def _rows_from_upload(filename: str, data: bytes) -> list[dict[str, Any]]:
     suffix = Path(filename).suffix.lower()
-    if suffix not in {".csv", ".tsv", ".json"}:
-        raise CatalogSeedError("catalogue file must end in .json, .csv or .tsv")
+    if suffix not in {".csv", ".tsv", ".json", ".xlsx"}:
+        raise CatalogSeedError("catalogue file must end in .csv, .tsv, .json or .xlsx")
+    if suffix == ".xlsx":
+        try:
+            workbook = load_workbook(
+                BytesIO(data),
+                read_only=True,
+                data_only=True,
+                keep_links=False,
+            )
+        except (BadZipFile, InvalidFileException, KeyError, OSError, ValueError) as exc:
+            raise CatalogSeedError("cannot read XLSX catalogue: invalid workbook") from exc
+        try:
+            sheet = workbook.active
+            iterator = sheet.iter_rows(values_only=True)
+            headers = next(iterator, None)
+            if headers is None:
+                raise CatalogSeedError("XLSX catalogue is empty")
+            normalized = [str(header).strip() if header is not None else "" for header in headers]
+            rows: list[dict[str, Any]] = []
+            for raw_row in iterator:
+                if raw_row is None or all(value is None or str(value).strip() == "" for value in raw_row):
+                    continue
+                row: dict[str, Any] = {}
+                for header, value in zip(normalized, raw_row, strict=False):
+                    if header:
+                        row[header] = value
+                rows.append(row)
+            return rows
+        finally:
+            workbook.close()
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
@@ -147,6 +180,9 @@ async def create_article(
 ) -> dict[str, Any]:
     """Create one catalogue article from the admin dashboard."""
 
+    attributes = dict(payload.attributes)
+    if payload.moq is not None:
+        attributes["moq"] = format(payload.moq, "f")
     item = CatalogSeedItem(
         supplier_name=payload.supplier_name.strip(),
         article_number=payload.article_number.strip(),
@@ -157,7 +193,7 @@ async def create_article(
         unit=payload.unit,
         unit_price_net=payload.unit_price_net,
         pack_size=payload.pack_size,
-        attributes=dict(payload.attributes),
+        attributes=attributes,
     )
     try:
         model = await _embed_catalog_items([item], settings)
@@ -198,7 +234,7 @@ async def import_catalog(
     audit: AuditService = Depends(get_audit_service),
     principal: Principal = Depends(require_roles(Role.ADMIN)),
 ) -> dict[str, Any]:
-    """Import a CSV, TSV or JSON catalogue file with embeddings and merge semantics."""
+    """Import a CSV, TSV, JSON or XLSX catalogue file with embeddings and merge semantics."""
 
     filename = file.filename or "catalogue.csv"
     try:

@@ -5,10 +5,12 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
+from io import BytesIO
 from typing import Any
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from openpyxl import Workbook
 
 from src.api.deps import get_audit_service, get_catalog_repository, get_session
 from src.api.security import Role, create_access_token
@@ -318,6 +320,7 @@ def test_admin_lists_and_creates_catalogue_articles() -> None:
                 "description": "Nitrilhandschuhe blau Gr. L",
                 "unit_price_net": "12.5000",
                 "pack_size": 50,
+                "moq": "5.0000",
                 "unit": "KARTON",
             },
             headers=auth(settings, Role.ADMIN),
@@ -342,6 +345,7 @@ def test_admin_lists_and_creates_catalogue_articles() -> None:
     assert article["has_embedding"] is True
     item = repository.created_items[0]
     assert item.article_number == "ART-200"
+    assert item.attributes["moq"] == "5.0000"
     assert item.embedding is not None
     assert len(item.embedding) == 1024
     assert item.embedding_model == "hashing-1024"
@@ -388,8 +392,61 @@ def test_catalogue_import_rejects_unknown_file_extension() -> None:
     with client:
         response = client.post(
             "/api/v1/admin/catalog/import",
-            files={"file": ("catalog.xlsx", b"not a catalogue", "application/octet-stream")},
+            files={"file": ("catalog.xml", b"not a catalogue", "application/xml")},
             headers=auth(settings, Role.ADMIN),
         )
 
     assert response.status_code == 422
+
+
+def test_admin_imports_catalogue_xlsx_with_embeddings() -> None:
+    client, repository, settings = make_client()
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["supplier", "article_number", "description", "unit_price_net", "pack_size", "moq"])
+    sheet.append(["Acme Hygiene", "XLSX-1", "Papierhandtücher weiß", 8.25, 20, 5])
+    stream = BytesIO()
+    workbook.save(stream)
+    with client:
+        response = client.post(
+            "/api/v1/admin/catalog/import",
+            files={
+                "file": (
+                    "catalog.xlsx",
+                    stream.getvalue(),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+            headers=auth(settings, Role.ADMIN),
+        )
+
+    assert response.status_code == 201, response.text
+    imported = response.json()["imported"]
+    assert imported["articles"] == 1
+    assert imported["created"] == 1
+    items, _ = repository.seed_calls[0]
+    assert items[0].supplier_name == "Acme Hygiene"
+    assert items[0].article_number == "XLSX-1"
+    assert items[0].unit_price_net == Decimal("8.25")
+    assert items[0].pack_size == 20
+    assert str(items[0].attributes["moq"]) == "5"
+    assert items[0].embedding is not None
+
+
+def test_catalogue_import_rejects_corrupt_xlsx() -> None:
+    client, _, settings = make_client()
+    with client:
+        response = client.post(
+            "/api/v1/admin/catalog/import",
+            files={
+                "file": (
+                    "catalog.xlsx",
+                    b"not a workbook",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+            headers=auth(settings, Role.ADMIN),
+        )
+
+    assert response.status_code == 422
+    assert "XLSX" in response.json()["detail"]

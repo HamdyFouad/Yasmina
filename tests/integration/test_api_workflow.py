@@ -275,6 +275,7 @@ def make_candidate_rows() -> list[SimpleNamespace]:
             unit=UnitOfMeasure.STUECK,
             pack_size=1000,
             unit_price_net=Decimal("10.00"),
+            attributes={"moq": "5.0000"},
             embedding=[0.0] * 1024,
         )
     ]
@@ -359,17 +360,21 @@ class FakeSupplierQuoteRepository:
         self.quotes = [quote if item.id == quote.id else item for item in self.quotes]
         return quote
 
-    async def reject(self, quote_id):  # type: ignore[no-untyped-def]
+    async def reject(self, quote_id, *, reason: str | None = None):  # type: ignore[no-untyped-def]
         quote = await self.get(quote_id)
         if quote is None:
             raise SupplierQuoteRepositoryError("supplier quote not found")
         if quote.status is SupplierQuoteStatus.ACCEPTED:
             raise SupplierQuoteRepositoryError("accepted supplier quote cannot be rejected")
+        raw_extraction = dict(quote.raw_extraction)
+        if reason is not None and reason.strip():
+            raw_extraction["rejection_reason"] = reason.strip()
         updated = quote.model_copy(
             update={
                 "status": SupplierQuoteStatus.REJECTED,
                 "accepted_at": None,
                 "accepted_by": None,
+                "raw_extraction": raw_extraction,
                 "lines": [
                     line.model_copy(update={"is_accepted": False, "accepted_at": None})
                     for line in quote.lines
@@ -655,6 +660,8 @@ def test_supplier_quote_can_be_edited_rejected_and_deleted(api, workspace_tmp) -
             "delivery_days": 5,
             "incoterms": "DDP",
             "payment_terms": "Net 14",
+            "currency": "USD",
+            "notes": "Call-off notes for purchasing",
             "lines": [
                 {
                     "line_number": 1,
@@ -676,6 +683,8 @@ def test_supplier_quote_can_be_edited_rejected_and_deleted(api, workspace_tmp) -
     assert quote["supplier_contact_email"] == "quotes@hygiene-gross.de"
     assert quote["delivery_days"] == 5
     assert quote["incoterms"] == "DDP"
+    assert quote["currency"] == "USD"
+    assert quote["notes"] == "Call-off notes for purchasing"
     assert quote["total_net"] == "250.00"
     assert quote["lines"][0]["description"] == "Corrected nitrile gloves"
     assert quote["lines"][0]["unit_price_net"] == "12.5000"
@@ -689,6 +698,7 @@ def test_supplier_quote_can_be_edited_rejected_and_deleted(api, workspace_tmp) -
     )
     assert rejected.status_code == 200, rejected.text
     assert rejected.json()["quote"]["status"] == "REJECTED"
+    assert rejected.json()["quote"]["raw_extraction"]["rejection_reason"] == "Price too high"
     assert app.state.test_audit.events[-1]["event_type"].value == "SUPPLIER_QUOTE_REJECTED"
     assert app.state.test_audit.events[-1]["payload"]["reason"] == "Price too high"
 
@@ -850,6 +860,7 @@ def test_match_computes_position_embeddings_and_returns_commercial_fields(api, w
     assert candidate["supplier_name"] == "Hygiene Gross GmbH"
     assert candidate["unit_price_net"] == "10.00"
     assert candidate["pack_size"] == 1000
+    assert candidate["moq"] == "5.0000"
     assert candidate["unit"] == "STUECK"
     assert candidate["semantic_score"] is not None
     assert fake_session.statement is not None

@@ -105,6 +105,7 @@ test('catalogue matching shows commercial fields and prefills a quote from a mat
               unit: 'KARTON',
               unit_price_net: '21.0000',
               pack_size: 100,
+              moq: '5.0000',
               score: 0.93,
               lexical_score: 0.82,
               semantic_score: 0.95,
@@ -140,6 +141,7 @@ test('catalogue matching shows commercial fields and prefills a quote from a mat
   await expect(sheet.getByText('Hygiene Gross GmbH')).toBeVisible()
   await expect(sheet.getByText('Article price 21,00 €')).toBeVisible()
   await expect(sheet.getByText('Pack 100')).toBeVisible()
+  await expect(sheet.getByText('MOQ 5.0000')).toBeVisible()
 
   await sheet.getByRole('button', { name: 'Use match for position 1' }).click()
   const quoteDialog = page.getByRole('dialog', { name: 'Add supplier quote' })
@@ -151,6 +153,7 @@ test('catalogue matching shows commercial fields and prefills a quote from a mat
     '21.0000',
   )
   await expect(quoteDialog.getByLabel('Pack size for position 1')).toHaveValue('100')
+  await expect(quoteDialog.getByLabel('MOQ for position 1')).toHaveValue('5.0000')
   await quoteDialog.getByRole('button', { name: 'Cancel' }).click()
 })
 

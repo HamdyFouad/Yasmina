@@ -308,9 +308,9 @@ function CatalogImportDialog({ onClose }: { onClose: () => void }) {
       setFile(null)
       return
     }
-    if (!/\.(csv|tsv|json)$/i.test(selected.name)) {
+    if (!/\.(csv|tsv|json|xlsx)$/i.test(selected.name)) {
       setFile(null)
-      setFileError('Choose a .csv, .tsv or .json catalogue file.')
+      setFileError('Choose a .csv, .tsv, .json or .xlsx catalogue file.')
       return
     }
     setFile(selected)
@@ -336,9 +336,9 @@ function CatalogImportDialog({ onClose }: { onClose: () => void }) {
           <DialogHeader>
             <DialogTitle>Import catalogue</DialogTitle>
             <DialogDescription>
-              Upload a CSV, TSV or JSON catalogue. Rows merge by supplier and article number;
-              pinned fields stay protected unless explicitly overwritten, and embeddings are
-              generated automatically.
+              Upload a CSV, TSV, JSON or XLSX catalogue. Rows merge by supplier and article
+              number; pinned fields stay protected unless explicitly overwritten, and embeddings
+              are generated automatically.
             </DialogDescription>
           </DialogHeader>
 
@@ -348,7 +348,7 @@ function CatalogImportDialog({ onClose }: { onClose: () => void }) {
               <span aria-hidden="true"> *</span>
             </Label>
             <p id={`${fileId}-hint`} className="text-xs text-muted-foreground">
-              Accepted formats: .csv, .tsv, .json. Maximum size 5 MB. Required columns:
+              Accepted formats: .csv, .tsv, .json, .xlsx. Maximum size 5 MB. Required columns:
               supplier, article_number and description.
             </p>
             <Input
@@ -356,7 +356,7 @@ function CatalogImportDialog({ onClose }: { onClose: () => void }) {
               ref={fileRef}
               name="file"
               type="file"
-              accept=".csv,.tsv,.json,text/csv,application/json"
+              accept=".csv,.tsv,.json,.xlsx,text/csv,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
               aria-describedby={`${fileId}-hint`}
               aria-invalid={fileError !== null ? true : undefined}
               disabled={importMutation.isPending}

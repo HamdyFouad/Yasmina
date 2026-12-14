@@ -77,6 +77,7 @@ function buildQuote() {
     payment_terms: '14 Tage netto',
     incoterms: 'DDP',
     delivery_days: 5,
+    notes: 'Initial header note',
     lines: [
       {
         id: QUOTE_LINE_ID,
@@ -188,6 +189,10 @@ test('supplier quote drawer edits, rejects and deletes a quote line-by-line', as
         ...(patchedBody.supplier_contact_email as string | null
           ? { supplier_contact_email: patchedBody.supplier_contact_email as string }
           : {}),
+        ...(patchedBody.currency ? { currency: patchedBody.currency as string } : {}),
+        ...(patchedBody.notes !== undefined
+          ? { notes: patchedBody.notes as string | null }
+          : {}),
         lines: lines.map((line) => ({
           ...quote.lines[0],
           line_number: line.line_number,
@@ -224,20 +229,25 @@ test('supplier quote drawer edits, rejects and deletes a quote line-by-line', as
     .click()
   const quoteSheet = page.getByRole('dialog', { name: /Supplier quote/ })
   await expect(quoteSheet).toBeVisible()
+  await expect(quoteSheet.getByText('Initial header note')).toBeVisible()
   await expect(quoteSheet.getByText('Initial quote')).toBeVisible()
   await expect(quoteSheet.getByText('1.850,00 €').first()).toBeVisible()
 
   await quoteSheet.getByRole('button', { name: 'Edit quote' }).click()
   const editDialog = page.getByRole('dialog', { name: 'Edit supplier quote' })
   await expect(editDialog).toBeVisible()
+  await editDialog.getByLabel('Quote notes').fill('Updated header note')
   await editDialog.getByLabel('Unit price for position 1').fill('21.0000')
   await editDialog.getByLabel('Notes for position 1').fill('Corrected unit price')
   await editDialog.getByRole('button', { name: 'Save changes' }).click()
   await expect.poll(() => patchedBody).not.toBeNull()
+  expect((patchedBody as { currency: string }).currency).toBe('EUR')
+  expect((patchedBody as { notes: string }).notes).toBe('Updated header note')
   expect((patchedBody as { lines: { unit_price_net: string }[] }).lines[0]?.unit_price_net).toBe(
     '21.0000',
   )
   await expect(quoteSheet.getByText('2.100,00 €').first()).toBeVisible()
+  await expect(quoteSheet.getByText('Updated header note')).toBeVisible()
   await expect(quoteSheet.getByText('Corrected unit price')).toBeVisible()
 
   await quoteSheet.getByRole('button', { name: 'Reject quote' }).click()

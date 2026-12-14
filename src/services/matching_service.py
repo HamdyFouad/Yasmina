@@ -13,7 +13,7 @@ import math
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from difflib import SequenceMatcher
 from typing import Any
 
@@ -90,6 +90,7 @@ class CatalogCandidate:
     unit: UnitOfMeasure | None = None
     pack_size: int | None = None
     unit_price_net: Decimal | None = None
+    moq: Decimal | None = None
     embedding: tuple[float, ...] | None = None
 
 
@@ -199,6 +200,24 @@ def _compatible(item: TenderItem, candidate: CatalogCandidate) -> tuple[bool, li
     return True, reasons
 
 
+def _optional_decimal(value: Any) -> Decimal | None:
+    """Best-effort decimal parser for catalogue attribute values."""
+
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, Decimal):
+        parsed = value
+    else:
+        text = str(value).strip().replace(",", ".")
+        if not text:
+            return None
+        try:
+            parsed = Decimal(text)
+        except InvalidOperation:
+            return None
+    return parsed if parsed.is_finite() and parsed >= 0 else None
+
+
 def candidate_from_orm(article: Any) -> CatalogCandidate:
     """Adapt a ``CatalogArticle`` ORM row (or any attribute-compatible object)."""
 
@@ -206,6 +225,10 @@ def candidate_from_orm(article: Any) -> CatalogCandidate:
     supplier = getattr(article, "supplier", None)
     supplier_id = getattr(article, "supplier_id", None) or getattr(supplier, "id", None)
     supplier_name = getattr(article, "supplier_name", None) or getattr(supplier, "name", None)
+    attributes = getattr(article, "attributes", None)
+    raw_moq = getattr(article, "moq", None)
+    if raw_moq is None and isinstance(attributes, dict):
+        raw_moq = attributes.get("moq", attributes.get("minimum_order_quantity"))
     return CatalogCandidate(
         id=str(getattr(article, "id", "")),
         article_number=str(getattr(article, "article_number", "")),
@@ -218,6 +241,7 @@ def candidate_from_orm(article: Any) -> CatalogCandidate:
         unit=getattr(article, "unit", None),
         pack_size=getattr(article, "pack_size", None),
         unit_price_net=getattr(article, "unit_price_net", None),
+        moq=_optional_decimal(raw_moq),
         embedding=tuple(float(value) for value in embedding) if embedding is not None else None,
     )
 

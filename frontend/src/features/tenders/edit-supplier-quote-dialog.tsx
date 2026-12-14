@@ -26,6 +26,7 @@ import { apiErrorMessage } from '@/lib/api-error'
 import { unitLabel } from '@/lib/labels'
 import { updateSupplierQuote } from '@/lib/sourcing-api'
 import type {
+  Currency,
   SupplierQuote,
   SupplierQuoteLine,
   SupplierQuoteUpdateRequest,
@@ -35,6 +36,7 @@ import type {
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const DECIMAL_RE = /^\d+(?:[.,]\d{1,4})?$/
 const INTEGER_RE = /^\d+$/
+const CURRENCIES: Currency[] = ['EUR', 'USD', 'CHF']
 const UNITS: UnitOfMeasure[] = [
   'STUECK',
   'PACK',
@@ -150,6 +152,8 @@ export function EditSupplierQuoteDialog({
   const [deliveryDays, setDeliveryDays] = React.useState(quote.delivery_days?.toString() ?? '')
   const [incoterms, setIncoterms] = React.useState(quote.incoterms ?? '')
   const [paymentTerms, setPaymentTerms] = React.useState(quote.payment_terms ?? '')
+  const [currency, setCurrency] = React.useState<Currency>(quote.currency)
+  const [headerNotes, setHeaderNotes] = React.useState(quote.notes ?? '')
   const [lines, setLines] = React.useState<LineForm[]>(() => quote.lines.map(lineToForm))
   const [formError, setFormError] = React.useState<string | null>(null)
 
@@ -283,6 +287,8 @@ export function EditSupplierQuoteDialog({
       payment_terms: paymentTerms.trim().length > 0 ? paymentTerms.trim() : null,
       incoterms: incoterms.trim().length > 0 ? incoterms.trim() : null,
       delivery_days: parsedDeliveryDays,
+      currency,
+      notes: headerNotes.trim().length > 0 ? headerNotes.trim() : null,
       lines: payloadLines,
     })
   }
@@ -366,6 +372,25 @@ export function EditSupplierQuoteDialog({
                 disabled={update.isPending}
               />
             </div>
+            <div className="space-y-1">
+              <Label htmlFor="edit-quote-currency">Currency</Label>
+              <Select
+                value={currency}
+                onValueChange={(value) => setCurrency(value as Currency)}
+                disabled={update.isPending}
+              >
+                <SelectTrigger id="edit-quote-currency">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {CURRENCIES.map((entry) => (
+                    <SelectItem key={entry} value={entry}>
+                      {entry}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
             <div className="space-y-1 sm:col-span-2">
               <Label htmlFor="edit-quote-payment-terms">Payment terms</Label>
               <Textarea
@@ -373,6 +398,16 @@ export function EditSupplierQuoteDialog({
                 rows={2}
                 value={paymentTerms}
                 onChange={(event) => setPaymentTerms(event.target.value)}
+                disabled={update.isPending}
+              />
+            </div>
+            <div className="space-y-1 sm:col-span-2">
+              <Label htmlFor="edit-quote-notes">Quote notes</Label>
+              <Textarea
+                id="edit-quote-notes"
+                rows={2}
+                value={headerNotes}
+                onChange={(event) => setHeaderNotes(event.target.value)}
                 disabled={update.isPending}
               />
             </div>

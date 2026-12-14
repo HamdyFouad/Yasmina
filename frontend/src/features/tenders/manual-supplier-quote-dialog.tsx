@@ -34,6 +34,7 @@ export interface ManualSupplierQuotePrefill {
   description: string
   unitPriceNet: string | null
   packSize: number | null
+  moq: string | null
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -214,6 +215,12 @@ export function ManualSupplierQuoteDialog({
         item.id,
         {
           ...defaultExtras(item.unit),
+          moq:
+            prefill != null &&
+            item.id === prefill.tenderItemId &&
+            prefill.moq != null
+              ? prefill.moq
+              : '',
           pack:
             prefill != null &&
             item.id === prefill.tenderItemId &&

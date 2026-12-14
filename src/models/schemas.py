@@ -305,6 +305,7 @@ class SupplierQuote(YasminaSchema):
     payment_terms: Annotated[str, Field(max_length=256)] | None = None
     incoterms: Annotated[str, Field(max_length=32)] | None = None
     delivery_days: Annotated[int, Field(ge=0, le=365)] | None = None
+    notes: Annotated[str, Field(max_length=4000)] | None = None
 
     lines: list[SupplierQuoteLine] = Field(min_length=1)
     total_net: Money2 | None = None

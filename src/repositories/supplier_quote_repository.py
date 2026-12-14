@@ -62,6 +62,7 @@ def quote_to_schema(orm: SupplierQuoteORM) -> SupplierQuote:
         payment_terms=orm.payment_terms,
         incoterms=orm.incoterms,
         delivery_days=orm.delivery_days,
+        notes=orm.notes,
         lines=[
             SupplierQuoteLine(
                 id=line.id,
@@ -197,6 +198,7 @@ class SupplierQuoteRepository:
             payment_terms=quote.payment_terms,
             incoterms=quote.incoterms,
             delivery_days=quote.delivery_days,
+            notes=quote.notes,
             accepted_at=quote.accepted_at,
             accepted_by=quote.accepted_by,
             total_net=quote.total_net,
@@ -336,6 +338,7 @@ class SupplierQuoteRepository:
         row.payment_terms = quote.payment_terms
         row.incoterms = quote.incoterms
         row.delivery_days = quote.delivery_days
+        row.notes = quote.notes
         row.total_net = quote.total_net
         row.raw_extraction = dict(quote.raw_extraction)
         row.updated_at = datetime.now(UTC)
@@ -355,8 +358,8 @@ class SupplierQuoteRepository:
             raise SupplierQuoteRepositoryError("supplier quote disappeared after update")
         return loaded
 
-    async def reject(self, quote_id: UUID) -> SupplierQuote:
-        """Mark a non-accepted quote as rejected."""
+    async def reject(self, quote_id: UUID, *, reason: str | None = None) -> SupplierQuote:
+        """Mark a non-accepted quote as rejected, recording an optional reason."""
 
         row = (
             await self.session.execute(
@@ -371,6 +374,11 @@ class SupplierQuoteRepository:
         if row.status is SupplierQuoteStatus.ACCEPTED:
             raise SupplierQuoteRepositoryError("accepted supplier quote cannot be rejected")
         if row.status is SupplierQuoteStatus.REJECTED:
+            if reason is not None and reason.strip():
+                raw = dict(row.raw_extraction or {})
+                raw["rejection_reason"] = reason.strip()
+                row.raw_extraction = raw
+                await self.session.commit()
             loaded = await self.get(quote_id)
             if loaded is None:
                 raise SupplierQuoteRepositoryError("supplier quote not found")
@@ -379,6 +387,12 @@ class SupplierQuoteRepository:
         row.status = SupplierQuoteStatus.REJECTED
         row.accepted_at = None
         row.accepted_by = None
+        raw = dict(row.raw_extraction or {})
+        if reason is not None and reason.strip():
+            raw["rejection_reason"] = reason.strip()
+        else:
+            raw.pop("rejection_reason", None)
+        row.raw_extraction = raw
         row.updated_at = now
         for line in row.lines:
             line.is_accepted = False
@@ -499,6 +513,8 @@ class SupplierQuoteRepository:
             existing.payment_terms = quote.payment_terms
             existing.incoterms = quote.incoterms
             existing.delivery_days = quote.delivery_days
+            if quote.notes is not None:
+                existing.notes = quote.notes
             existing.total_net = quote.total_net
             existing.source_document = quote.source_document
             existing.raw_extraction = dict(quote.raw_extraction)

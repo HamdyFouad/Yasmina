@@ -195,7 +195,7 @@ async def update_supplier_quote(
 
     updates = payload.model_dump(exclude_unset=True)
     updates.pop("lines", None)
-    for required_field in ("supplier_name", "quote_reference"):
+    for required_field in ("supplier_name", "quote_reference", "currency"):
         if required_field in updates and updates[required_field] is None:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -330,8 +330,9 @@ async def reject_supplier_quote(
     if existing.status is SupplierQuoteStatus.REJECTED:
         return {"quote": _quote_payload(existing)}
     previous_status = existing.status.value
+    reason = payload.reason if payload is not None else None
     try:
-        quote = await repository.reject(quote_id)
+        quote = await repository.reject(quote_id, reason=reason)
     except SupplierQuoteRepositoryError as exc:
         raise _repository_http_error(exc) from exc
     await audit.append(
@@ -343,7 +344,7 @@ async def reject_supplier_quote(
             "tender_id": str(quote.tender_id) if quote.tender_id else None,
             "quote_reference": quote.quote_reference,
             "previous_status": previous_status,
-            "reason": payload.reason if payload is not None else None,
+            "reason": reason,
         },
     )
     return {"quote": _quote_payload(quote)}

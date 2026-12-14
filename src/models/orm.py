@@ -686,6 +686,7 @@ class SupplierQuote(Base, TimestampMixin):
     payment_terms: Mapped[str | None] = mapped_column(String(256), nullable=True)
     incoterms: Mapped[str | None] = mapped_column(String(32), nullable=True)
     delivery_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    notes: Mapped[str | None] = mapped_column(String(4000), nullable=True)
 
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     accepted_by: Mapped[str | None] = mapped_column(String(128), nullable=True)

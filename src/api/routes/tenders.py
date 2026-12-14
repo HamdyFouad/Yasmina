@@ -151,6 +151,7 @@ def _match_payload(result: MatchResult) -> dict[str, Any]:
             format(candidate.unit_price_net, "f") if candidate.unit_price_net is not None else None
         ),
         "pack_size": candidate.pack_size,
+        "moq": format(candidate.moq, "f") if candidate.moq is not None else None,
         "score": result.score,
         "lexical_score": result.lexical_score,
         "semantic_score": result.semantic_score,

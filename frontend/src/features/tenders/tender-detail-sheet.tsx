@@ -642,7 +642,9 @@ function TenderDetailBody({
                                 {candidate.supplier_name}
                               </div>
                             ) : null}
-                            {candidate.unit_price_net !== null || candidate.pack_size !== null ? (
+                            {candidate.unit_price_net !== null ||
+                            candidate.pack_size !== null ||
+                            candidate.moq !== null ? (
                               <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
                                 {candidate.unit_price_net !== null ? (
                                   <span>
@@ -651,6 +653,9 @@ function TenderDetailBody({
                                 ) : null}
                                 {candidate.pack_size !== null ? (
                                   <span>Pack {candidate.pack_size}</span>
+                                ) : null}
+                                {candidate.moq !== null ? (
+                                  <span>MOQ {candidate.moq}</span>
                                 ) : null}
                               </div>
                             ) : null}
@@ -672,6 +677,7 @@ function TenderDetailBody({
                                     description: candidate.description,
                                     unitPriceNet: candidate.unit_price_net,
                                     packSize: candidate.pack_size,
+                                    moq: candidate.moq,
                                   })
                                 }
                               >

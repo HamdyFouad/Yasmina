@@ -103,6 +103,7 @@ def test_initial_migration_renders_offline(monkeypatch) -> None:  # type: ignore
     assert "ALTER TABLE email_messages ADD COLUMN supplier_quote_id" in sql
     assert "fk_email_messages_supplier_quote_id" in sql
     assert "ALTER TABLE email_messages ALTER COLUMN account_id DROP NOT NULL" in sql
+    assert "ALTER TABLE supplier_quotes ADD COLUMN notes" in sql
     assert "uq_awarded_contracts_portal_notice" in sql
     assert "uq_private_opportunities_source_url" in sql
     assert "ALTER TABLE suppliers ADD COLUMN relationship_type" in sql
