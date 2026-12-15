@@ -32,6 +32,7 @@ from src.main import create_app
 from src.models.enums import (
     AuditEventType,
     CustomerOfferStatus,
+    InvoiceStatus,
     TenderStatus,
     UnitOfMeasure,
 )
@@ -390,13 +391,14 @@ def api() -> Any:
     tenders = FakeTenderRepository()
     email_service = FakeEmailAccountService()
     smtp = FakeSmtpNotifier()
+    invoices = FakeInvoiceRepository()
 
     async def fake_session() -> Any:
         yield session
 
     app.dependency_overrides[get_session] = fake_session
     app.dependency_overrides[get_offer_repository] = lambda: repository
-    app.dependency_overrides[get_invoice_repository] = lambda: FakeInvoiceRepository()
+    app.dependency_overrides[get_invoice_repository] = lambda: invoices
     app.dependency_overrides[get_object_storage] = lambda: storage
     app.dependency_overrides[get_erpnext_client] = lambda: erpnext
     app.dependency_overrides[get_audit_service] = lambda: audit
@@ -418,6 +420,7 @@ def api() -> Any:
             tenders=tenders,
             email_service=email_service,
             smtp=smtp,
+            invoices=invoices,
         )
 
 
@@ -1276,3 +1279,35 @@ def test_status_changes_reject_invalid_transitions(api: Any) -> None:
         headers=auth(SALES_A),
     )
     assert invalid.status_code == 422
+
+
+def test_offer_views_expose_the_active_invoice_state(api: Any) -> None:
+    offer = approved_offer(offer_number="AN-2026-1100")
+    api.repository.offers[offer.offer_number] = offer
+    invoice_id = uuid4()
+    record = SimpleNamespace(
+        id=invoice_id,
+        status=InvoiceStatus.ISSUED,
+        invoice=SimpleNamespace(invoice_number="INV-2026-0100"),
+    )
+    api.invoices.records[offer.id] = record
+
+    listing = api.client.get("/api/v1/offers", headers=auth(SALES_A))
+    assert listing.status_code == 200, listing.text
+    listed = listing.json()["offers"][0]
+    assert listed["active_invoice_id"] == str(invoice_id)
+    assert listed["active_invoice_number"] == "INV-2026-0100"
+    assert listed["active_invoice_status"] == "ISSUED"
+
+    detail = api.client.get(f"/api/v1/offers/{offer.id}", headers=auth(APPROVER))
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["offer"]["active_invoice_id"] == str(invoice_id)
+
+    record.status = InvoiceStatus.CANCELLED
+    cancelled = api.client.get(f"/api/v1/offers/{offer.id}", headers=auth(APPROVER))
+    assert cancelled.json()["offer"]["active_invoice_id"] is None
+    assert cancelled.json()["offer"]["active_invoice_number"] is None
+
+    record.status = InvoiceStatus.CREDITED
+    credited_list = api.client.get("/api/v1/offers", headers=auth(SALES_A))
+    assert credited_list.json()["offers"][0]["active_invoice_id"] is None

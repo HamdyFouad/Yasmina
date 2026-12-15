@@ -14,6 +14,7 @@ import {
   ReceiptText,
   RefreshCw,
 } from 'lucide-react'
+import { useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { EmptyState } from '@/components/empty-state'
@@ -313,6 +314,8 @@ function DunningDialog({ onClose }: { onClose: () => void }) {
 export function InvoicesPage() {
   const { hasRole } = useAuth()
   const captionId = React.useId()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const linkedInvoiceId = searchParams.get('invoice')
   const [status, setStatus] = React.useState<InvoiceStatus | null>(null)
   const [page, setPage] = React.useState(0)
   const [downloading, setDownloading] = React.useState<string | null>(null)
@@ -340,6 +343,9 @@ export function InvoicesPage() {
 
   const total = invoices.data?.count ?? 0
   const rows = invoices.data?.invoices ?? []
+  const linkedInvoice = rows.find((invoice) => invoice.id === linkedInvoiceId) ?? null
+  const detailInvoiceId = detailInvoice?.id ?? linkedInvoiceId
+  const detailInvoiceNumber = detailInvoice?.number ?? linkedInvoice?.invoice_number ?? null
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE))
   const rangeStart = total === 0 ? 0 : offset + 1
   const rangeEnd = offset + rows.length
@@ -765,11 +771,16 @@ export function InvoicesPage() {
       {dunningOpen ? <DunningDialog onClose={() => setDunningOpen(false)} /> : null}
 
       <InvoiceDetailSheet
-        invoiceId={detailInvoice?.id ?? null}
-        invoiceNumber={detailInvoice?.number ?? null}
+        invoiceId={detailInvoiceId}
+        invoiceNumber={detailInvoiceNumber}
         onOpenChange={(open) => {
           if (!open) {
             setDetailInvoice(null)
+            if (linkedInvoiceId !== null) {
+              const next = new URLSearchParams(searchParams)
+              next.delete('invoice')
+              setSearchParams(next, { replace: true })
+            }
           }
         }}
       />

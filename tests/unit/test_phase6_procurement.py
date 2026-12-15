@@ -358,6 +358,25 @@ def test_erpnext_standalone_invoice_payment_references_and_credit_note_payload()
     assert credit["return_against"] == "INV-2026-0001"
     assert "GS-2026-0001" in credit["remarks"]
     assert credit["items"][0]["rate"] == "10.00"
+    assert credit["items"][0]["qty"] == -1
+    assert credit["items"][0]["amount"] == "-10.00"
+
+    resolved_payment = payment_entry_payload(
+        stored,
+        amount=Decimal("59.50"),
+        reference="BANK-1",
+        company="Yasmina GmbH",
+        sales_invoice_name="SINV-2026-0001",
+    )
+    assert resolved_payment["references"][0]["reference_name"] == "SINV-2026-0001"
+    resolved_credit = credit_note_payload(
+        note,  # type: ignore[arg-type]
+        stored,
+        company="Yasmina GmbH",
+        selling_price_list="Standard Selling",
+        sales_invoice_name="SINV-2026-0001",
+    )
+    assert resolved_credit["return_against"] == "SINV-2026-0001"
 
 
 class _FakeZoho:

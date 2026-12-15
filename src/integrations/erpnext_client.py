@@ -389,6 +389,7 @@ def credit_note_payload(
     company: str,
     selling_price_list: str,
     sales_invoice_series: str = "SINV-.YYYY.-",
+    sales_invoice_name: str | None = None,
 ) -> dict[str, Any]:
     """Map a Yasmina credit note (Gutschrift) to an ERPNext return Sales Invoice."""
 
@@ -396,7 +397,7 @@ def credit_note_payload(
     items: list[dict[str, Any]] = []
     for index, line in enumerate(note.lines, start=1):
         description = str(line.get("description") or f"Credit note {note.credit_note_number}")
-        net_amount = Decimal(str(line.get("net_amount") or "0"))
+        net_amount = abs(Decimal(str(line.get("net_amount") or "0")))
         items.append(
             {
                 "item_code": (
@@ -404,10 +405,10 @@ def credit_note_payload(
                 ),
                 "item_name": description[:140],
                 "description": description,
-                "qty": 1,
+                "qty": -1,
                 "uom": "Nos",
                 "rate": _decimal(net_amount),
-                "amount": _decimal(net_amount),
+                "amount": _decimal(-net_amount),
             }
         )
     return {
@@ -423,7 +424,7 @@ def credit_note_payload(
         "price_list_currency": invoice.currency.value,
         "plc_conversion_rate": 1,
         "is_return": 1,
-        "return_against": invoice.invoice_number,
+        "return_against": sales_invoice_name or invoice.invoice_number,
         "items": items,
         "remarks": (f"Yasmina credit note {note.credit_note_number} for invoice {invoice.invoice_number}"),
         "po_no": invoice.order_reference,
@@ -480,6 +481,7 @@ def payment_entry_payload(
     payment_entry_series: str = "ACC-PAY-.YYYY.-",
     paid_from: str | None = None,
     paid_to: str | None = None,
+    sales_invoice_name: str | None = None,
 ) -> dict[str, Any]:
     """Map a recorded customer payment to an ERPNext Payment Entry."""
 
@@ -499,7 +501,7 @@ def payment_entry_payload(
         "references": [
             {
                 "reference_doctype": "Sales Invoice",
-                "reference_name": invoice.invoice_number,
+                "reference_name": sales_invoice_name or invoice.invoice_number,
                 "allocated_amount": _decimal(q2(amount)),
             }
         ],
@@ -950,6 +952,8 @@ class ERPNextClient:
         self,
         note: StoredCreditNote,
         original: StoredInvoice,
+        *,
+        sales_invoice_name: str | None = None,
     ) -> ERPSyncResult:
         """Create (or return) the ERPNext return Sales Invoice for a credit note."""
 
@@ -964,6 +968,7 @@ class ERPNextClient:
             company=self.settings.erpnext_company,
             selling_price_list=self.settings.erpnext_selling_price_list,
             sales_invoice_series=self.settings.erpnext_sales_invoice_series,
+            sales_invoice_name=sales_invoice_name,
         )
         for item in payload["items"]:
             await self.sync_item(
@@ -1019,6 +1024,7 @@ class ERPNextClient:
         *,
         amount: Decimal,
         reference: str | None = None,
+        sales_invoice_name: str | None = None,
     ) -> ERPSyncResult:
         """Create (or return) an ERPNext customer Payment Entry."""
 
@@ -1030,6 +1036,7 @@ class ERPNextClient:
             payment_entry_series=self.settings.erpnext_payment_entry_series,
             paid_from=self.settings.erpnext_payment_paid_from,
             paid_to=self.settings.erpnext_payment_paid_to,
+            sales_invoice_name=sales_invoice_name,
         )
         return await self._upsert_document(
             "Payment Entry",

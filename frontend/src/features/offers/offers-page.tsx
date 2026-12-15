@@ -22,7 +22,7 @@ import {
   Trophy,
   XCircle,
 } from 'lucide-react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { EmptyState } from '@/components/empty-state'
@@ -293,6 +293,21 @@ function OfferDetailSheet({ offerId, onClose }: { offerId: string; onClose: () =
                 </SummaryItem>
                 <SummaryItem label="ERPNext quotation">
                   {data.offer.erpnext_quotation_name ?? 'Not queued'}
+                </SummaryItem>
+                <SummaryItem label="Invoice">
+                  {data.offer.active_invoice_id != null ? (
+                    <span className="flex items-center gap-1">
+                      <Link
+                        className="font-mono text-xs underline underline-offset-2"
+                        to={`/invoices?invoice=${encodeURIComponent(data.offer.active_invoice_id)}`}
+                      >
+                        {data.offer.active_invoice_number ?? 'Open invoice'}
+                      </Link>
+                      <StatusBadge status={data.offer.active_invoice_status ?? 'ISSUED'} />
+                    </span>
+                  ) : (
+                    'Not invoiced'
+                  )}
                 </SummaryItem>
                 <SummaryItem label="Signature">
                   {data.offer.ed25519_approval_signature !== null ? (
@@ -903,10 +918,28 @@ export function OffersPage() {
                               </Button>
                             </>
                           ) : null}
-                          {canWrite &&
-                          (offer.status === 'APPROVED' ||
-                            offer.status === 'SENT' ||
-                            offer.status === 'ACCEPTED') ? (
+                          {offer.active_invoice_id != null ? (
+                            <>
+                              <span className="inline-flex items-center gap-1 text-xs">
+                                {offer.active_invoice_number ? (
+                                  <span className="font-mono">{offer.active_invoice_number}</span>
+                                ) : null}
+                                <StatusBadge status={offer.active_invoice_status ?? 'ISSUED'} />
+                              </span>
+                              <Button asChild variant="outline" size="sm">
+                                <Link
+                                  to={`/invoices?invoice=${encodeURIComponent(offer.active_invoice_id)}`}
+                                  aria-label={`Open invoice ${offer.active_invoice_number ?? offer.offer_number}`}
+                                >
+                                  <FileText aria-hidden="true" />
+                                  Open Invoice
+                                </Link>
+                              </Button>
+                            </>
+                          ) : canWrite &&
+                            (offer.status === 'APPROVED' ||
+                              offer.status === 'SENT' ||
+                              offer.status === 'ACCEPTED') ? (
                             <Button
                               type="button"
                               variant="outline"

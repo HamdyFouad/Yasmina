@@ -39,7 +39,7 @@ from src.integrations.minio_client import (
     ObjectStorageError,
     object_name_for_invoice,
 )
-from src.integrations.smtp_notifier import SmtpNotifier
+from src.integrations.smtp_notifier import SmtpError, SmtpNotifier
 from src.models.enums import AuditEventType, CustomerOfferStatus, InvoiceStatus
 from src.repositories.credit_note_repository import (
     CreditNoteRepository,
@@ -554,51 +554,81 @@ async def email_invoice(
         ) from exc
 
     channel: str | None = None
-    if email_service.configured:
-        try:
-            account = await email_service.default_account()
-            await email_service.send_message(
-                account.id,
-                to_emails=(recipient,),
-                subject=f"Rechnung {invoice.invoice.invoice_number}",
-                body_text=(
-                    f"Sehr geehrte Damen und Herren,\n\n"
-                    f"anbei erhalten Sie die Rechnung {invoice.invoice.invoice_number}.\n"
-                    f"Please find invoice {invoice.invoice.invoice_number} attached."
-                ),
-                actor=principal.sub,
-                tender_id=offer.offer.tender_id if offer is not None else None,
-                attachments=(
-                    OutboundAttachment(
-                        filename=f"{invoice.invoice.invoice_number}.pdf",
-                        content_type="application/pdf",
-                        data=pdf,
+    cc_emails = tuple(str(item) for item in payload.cc_emails)
+    subject = (payload.subject or "").strip() or f"Rechnung {invoice.invoice.invoice_number}"
+    default_body = (
+        f"Sehr geehrte Damen und Herren,\n\n"
+        f"anbei erhalten Sie die Rechnung {invoice.invoice.invoice_number}.\n"
+        f"Please find invoice {invoice.invoice.invoice_number} attached."
+    )
+    message_text = (payload.message or "").strip() or None
+    body_text = message_text or default_body
+    if payload.channel in {"auto", "zoho"}:
+        if email_service.configured:
+            try:
+                account = await email_service.default_account()
+                await email_service.send_message(
+                    account.id,
+                    to_emails=(recipient,),
+                    cc_emails=cc_emails,
+                    subject=subject,
+                    body_text=body_text,
+                    actor=principal.sub,
+                    tender_id=getattr(offer.offer, "tender_id", None) if offer is not None else None,
+                    attachments=(
+                        OutboundAttachment(
+                            filename=f"{invoice.invoice.invoice_number}.pdf",
+                            content_type="application/pdf",
+                            data=pdf,
+                        ),
+                        OutboundAttachment(
+                            filename=f"{invoice.invoice.invoice_number}.xml",
+                            content_type="application/xml",
+                            data=xml,
+                        ),
                     ),
-                    OutboundAttachment(
-                        filename=f"{invoice.invoice.invoice_number}.xml",
-                        content_type="application/xml",
-                        data=xml,
-                    ),
-                ),
+                )
+                channel = "zoho"
+            except (EmailNotFoundError, EmailAccountServiceError) as exc:
+                if payload.channel == "zoho":
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail=f"Zoho Mail is unavailable: {exc}",
+                    ) from exc
+        elif payload.channel == "zoho":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Zoho Mail is unavailable: no connected Zoho Mail account is configured",
             )
-            channel = "zoho"
-        except (EmailNotFoundError, EmailAccountServiceError):
-            channel = None
 
     if channel is None:
+        if payload.channel == "zoho":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Zoho Mail is unavailable: no connected Zoho Mail account is configured",
+            )
         notifier = SmtpNotifier(settings)
         if not notifier.configured:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="no connected Zoho Mail account and SMTP is not configured",
             )
-        delivered = await notifier.send_invoice(
-            recipient,
-            invoice_number=invoice.invoice.invoice_number,
-            pdf=pdf,
-            xml=xml,
-            buyer_name=invoice.invoice.buyer.name,
-        )
+        try:
+            delivered = await notifier.send_invoice(
+                recipient,
+                invoice_number=invoice.invoice.invoice_number,
+                pdf=pdf,
+                xml=xml,
+                buyer_name=invoice.invoice.buyer.name,
+                subject=subject,
+                message_text=message_text,
+                cc_emails=cc_emails,
+            )
+        except SmtpError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"SMTP delivery failed: {exc}",
+            ) from exc
         if not delivered:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
@@ -618,6 +648,8 @@ async def email_invoice(
         "delivery": {
             "recipient": recipient,
             "channel": channel,
+            "cc_emails": list(cc_emails),
+            "subject": subject,
             "artifacts": list(object_names.values()),
         },
     }

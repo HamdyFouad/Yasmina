@@ -157,3 +157,30 @@ async def test_smtp_invoice_delivery_attaches_pdf_and_xml() -> None:
         "INV-2026-0001.xml",
     ]
     assert kwargs["start_tls"] is True
+
+
+async def test_smtp_invoice_delivery_applies_subject_body_and_cc() -> None:
+    sender = FakeSender()
+    notifier = SmtpNotifier(make_settings(), sender=sender)
+
+    assert await notifier.send_invoice(
+        "buyer@example.test",
+        invoice_number="INV-2026-0001",
+        pdf=b"%PDF-1.7 invoice",
+        xml=b"<Invoice/>",
+        buyer_name="Stadt Muster",
+        subject="Ihre Rechnung",
+        message_text="Bitte prüfen Sie die Rechnung.",
+        cc_emails=("controller@example.test", " accounting@example.test "),
+    )
+
+    message, _ = sender.calls[0]
+    assert message["Subject"] == "Ihre Rechnung"  # type: ignore[index]
+    assert message["Cc"] == "controller@example.test, accounting@example.test"  # type: ignore[index]
+    content = next(
+        part.get_content()
+        for part in message.walk()  # type: ignore[attr-defined]
+        if part.get_content_type() == "text/plain"
+    )
+    assert "Bitte prüfen Sie die Rechnung." in content
+    assert "ZUGFeRD PDF" in content

@@ -451,12 +451,12 @@ class ReportingRepository:
                 ),
             )
             .select_from(InvoiceORM)
-            .join(CustomerOfferORM, CustomerOfferORM.id == InvoiceORM.offer_id)
+            .outerjoin(CustomerOfferORM, CustomerOfferORM.id == InvoiceORM.offer_id)
             .where(InvoiceORM.status != InvoiceStatus.CANCELLED)
             .group_by(bucket)
         )
         if owner is not None:
-            statement = statement.where(CustomerOfferORM.owner == owner)
+            statement = statement.where(func.coalesce(CustomerOfferORM.owner, InvoiceORM.owner) == owner)
         rows = (await self.session.execute(statement)).all()
         by_label = {str(row[0]): (int(row[1]), q2(row[2]), q2(row[3]), q2(row[4])) for row in rows}
         buckets = tuple(
@@ -472,18 +472,22 @@ class ReportingRepository:
         paid_statement = (
             select(func.coalesce(func.sum(InvoiceORM.total_gross), 0))
             .select_from(InvoiceORM)
-            .join(CustomerOfferORM, CustomerOfferORM.id == InvoiceORM.offer_id)
+            .outerjoin(CustomerOfferORM, CustomerOfferORM.id == InvoiceORM.offer_id)
             .where(InvoiceORM.status == InvoiceStatus.PAID)
         )
         overdue_statement = (
             select(func.coalesce(func.sum(InvoiceORM.total_gross), 0))
             .select_from(InvoiceORM)
-            .join(CustomerOfferORM, CustomerOfferORM.id == InvoiceORM.offer_id)
+            .outerjoin(CustomerOfferORM, CustomerOfferORM.id == InvoiceORM.offer_id)
             .where(InvoiceORM.status == InvoiceStatus.OVERDUE)
         )
         if owner is not None:
-            paid_statement = paid_statement.where(CustomerOfferORM.owner == owner)
-            overdue_statement = overdue_statement.where(CustomerOfferORM.owner == owner)
+            paid_statement = paid_statement.where(
+                func.coalesce(CustomerOfferORM.owner, InvoiceORM.owner) == owner
+            )
+            overdue_statement = overdue_statement.where(
+                func.coalesce(CustomerOfferORM.owner, InvoiceORM.owner) == owner
+            )
         paid_total = _decimal((await self.session.execute(paid_statement)).scalar_one())
         overdue_total = _decimal((await self.session.execute(overdue_statement)).scalar_one())
         return AgingReport(

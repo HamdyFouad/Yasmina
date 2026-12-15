@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from src.api.deps import (
     get_audit_service,
     get_credit_note_repository,
+    get_email_account_service,
     get_invoice_repository,
     get_object_storage,
     get_offer_repository,
@@ -224,17 +225,33 @@ class FakeAudit:
         self.events.append(kwargs)
 
 
+class FakeEmailAccountService:
+    def __init__(self, *, configured: bool = True) -> None:
+        self.configured = configured
+        self.account_id = uuid4()
+        self.messages: list[dict[str, Any]] = []
+
+    async def default_account(self) -> Any:
+        return SimpleNamespace(id=self.account_id)
+
+    async def send_message(self, account_id: UUID, **kwargs: Any) -> Any:
+        self.messages.append({"account_id": account_id, **kwargs})
+        return SimpleNamespace(id=uuid4())
+
+
 def make_client(
     *,
     offer_owner: str = "sales-a",
     storage_present: bool = True,
     subject: str = "admin-user",
     roles: list[Role] | None = None,
+    email_service: Any | None = None,
 ) -> tuple[TestClient, FakeInvoiceRepository, FakeCreditNoteRepository, str]:
     settings = make_settings()
     invoices = FakeInvoiceRepository()
     credits = FakeCreditNoteRepository()
     audit = FakeAudit()
+    email_accounts = email_service or FakeEmailAccountService(configured=False)
     app = create_app(settings, run_startup_checks=False)
     app.dependency_overrides[get_session] = lambda: FakeSession()
     app.dependency_overrides[get_invoice_repository] = lambda: invoices
@@ -243,6 +260,7 @@ def make_client(
     app.dependency_overrides[get_object_storage] = lambda: FakeStorage(present=storage_present)
     app.dependency_overrides[get_audit_service] = lambda: audit
     app.dependency_overrides[get_quotation_sync_repository] = FakeQuotationSyncRepository
+    app.dependency_overrides[get_email_account_service] = lambda: email_accounts
     token = create_access_token(settings, subject, roles or [Role.ADMIN])
     return TestClient(app), invoices, credits, token
 
@@ -417,6 +435,83 @@ def test_invoice_email_endpoint_delivers_buyer_documents(monkeypatch) -> None:  
             headers=auth(token),
         )
         assert missing.status_code == 404
+
+
+def test_invoice_email_supports_channel_subject_body_and_cc(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    sent: list[dict[str, Any]] = []
+
+    class FakeSmtp:
+        configured = True
+
+        def __init__(self, settings: Any) -> None:
+            self.settings = settings
+
+        async def send_invoice(self, recipient: str, **kwargs: Any) -> bool:
+            sent.append({"recipient": recipient, **kwargs})
+            return True
+
+    monkeypatch.setattr("src.api.routes.invoices.SmtpNotifier", FakeSmtp)
+    client, invoices, _, token = make_client()
+    with client:
+        response = client.post(
+            f"/api/v1/invoices/{invoices.invoice_id}/email",
+            json={
+                "channel": "smtp",
+                "cc_emails": ["cc1@example.com", "cc2@example.com"],
+                "subject": "Ihre Rechnung INV-2026-0001",
+                "message": "Bitte beachten Sie die neue Bankverbindung.",
+            },
+            headers=auth(token),
+        )
+        assert response.status_code == 200, response.text
+        delivery = response.json()["delivery"]
+        assert delivery["channel"] == "smtp"
+        assert delivery["cc_emails"] == ["cc1@example.com", "cc2@example.com"]
+        assert delivery["subject"] == "Ihre Rechnung INV-2026-0001"
+        assert sent[0]["subject"] == "Ihre Rechnung INV-2026-0001"
+        assert sent[0]["message_text"] == "Bitte beachten Sie die neue Bankverbindung."
+        assert sent[0]["cc_emails"] == ("cc1@example.com", "cc2@example.com")
+
+        alias = client.post(
+            f"/api/v1/invoices/{invoices.invoice_id}/email",
+            json={"channel": "smtp", "body": "Body alias text", "subject": "Alias"},
+            headers=auth(token),
+        )
+        assert alias.status_code == 200, alias.text
+        assert sent[1]["message_text"] == "Body alias text"
+
+
+def test_invoice_email_explicit_zoho_channel_uses_cc_and_subject() -> None:
+    email_service = FakeEmailAccountService(configured=True)
+    client, invoices, _, token = make_client(email_service=email_service)
+    with client:
+        response = client.post(
+            f"/api/v1/invoices/{invoices.invoice_id}/email",
+            json={
+                "channel": "zoho",
+                "cc_emails": ["controller@example.com"],
+                "subject": "Rechnung per Zoho",
+                "message": "Anbei die Rechnung.",
+            },
+            headers=auth(token),
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["delivery"]["channel"] == "zoho"
+        assert email_service.messages[0]["subject"] == "Rechnung per Zoho"
+        assert email_service.messages[0]["body_text"] == "Anbei die Rechnung."
+        assert email_service.messages[0]["cc_emails"] == ("controller@example.com",)
+
+    unavailable_client, unavailable_invoices, _, unavailable_token = make_client(
+        email_service=FakeEmailAccountService(configured=False)
+    )
+    with unavailable_client:
+        unavailable = unavailable_client.post(
+            f"/api/v1/invoices/{unavailable_invoices.invoice_id}/email",
+            json={"channel": "zoho"},
+            headers=auth(unavailable_token),
+        )
+        assert unavailable.status_code == 503
+        assert "Zoho Mail is unavailable" in unavailable.text
 
 
 def test_manual_dunning_check_supports_dry_run_and_admin_rbac() -> None:

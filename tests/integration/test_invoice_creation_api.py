@@ -341,6 +341,19 @@ def test_delayed_invoice_uses_the_issuance_date_not_the_approval_date(api: Any) 
     assert issued != NOW.date()
 
 
+def test_explicit_invoice_issue_date_is_respected(api: Any) -> None:
+    request = invoice_body(offer_id=api.offer.id, due_date="2099-04-15")
+    request["issue_date"] = "2099-02-15"
+    response = api.client.post(
+        "/api/v1/invoices",
+        json=request,
+        headers=SALES_A,
+    )
+
+    assert response.status_code == 201, response.text
+    assert api.invoices.created[0].invoice.issue_date == date(2099, 2, 15)
+
+
 def test_create_invoice_rejects_drafts_and_duplicate_active_invoices(api: Any) -> None:
     draft = make_offer(status=CustomerOfferStatus.DRAFT)
     api.offers.offers.append(draft)

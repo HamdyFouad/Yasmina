@@ -407,6 +407,40 @@ async def test_create_purchase_invoice_is_idempotent_by_bill_and_supplier() -> N
     assert (result.name, result.created) == ("PINV-OLD", False)
 
 
+async def test_create_credit_note_sends_negative_lines_and_parent_docname() -> None:
+    note = SimpleNamespace(
+        id=uuid4(),
+        invoice_id=uuid4(),
+        credit_note_number="GS-2026-0001",
+        issue_date=date(2026, 2, 1),
+        lines=(
+            {
+                "description": "Korrektur zu Rechnung INV-2026-0001",
+                "net_amount": "10.00",
+                "vat_rate": "0.19",
+                "tax_amount": "1.90",
+                "gross_amount": "11.90",
+            },
+        ),
+    )
+    store = FakeERPNextStore()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(store.handler)) as http:
+        client = ERPNextClient(make_settings(), client=http, sleep=_noop_sleep)
+        result = await client.create_credit_note(
+            note,  # type: ignore[arg-type]
+            make_stored_invoice(),
+            sales_invoice_name="SINV-2026-0044",
+        )
+
+    assert result.created is True
+    written = next(body for doctype, body in store.writes if doctype == "Sales Invoice")
+    assert written["is_return"] == 1
+    assert written["return_against"] == "SINV-2026-0044"
+    assert written["items"][0]["qty"] == -1
+    assert written["items"][0]["rate"] == "10.00"
+    assert written["items"][0]["amount"] == "-10.00"
+
+
 async def test_create_payment_entry_is_idempotent_by_reference_and_party() -> None:
     store = FakeERPNextStore(
         existing={"Payment Entry": [{"name": "PE-OLD", "reference_no": "TRX-77", "party": "Stadt Muster"}]}
@@ -462,6 +496,22 @@ class FakeJobs:
 
     async def complete(self, job_id: UUID, *, quotation_name: str) -> None:
         self.completed.append((job_id, quotation_name))
+
+    parent_job: Any | None = None
+
+    async def get_by_document(
+        self,
+        doctype: str,
+        reference_type: str,
+        reference_id: UUID,
+    ) -> Any | None:
+        if (
+            self.parent_job is not None
+            and doctype == "Sales Invoice"
+            and reference_type == "customer_invoice"
+        ):
+            return self.parent_job
+        return None
 
     async def skip(self, job_id: UUID, reason: str | None = None) -> None:
         self.skipped.append((job_id, reason))
@@ -528,8 +578,24 @@ class FakeClient:
     async def create_purchase_invoice(self, invoice: Any) -> Any:
         return self._record("Purchase Invoice", invoice)
 
-    async def create_payment_entry(self, stored: Any, *, amount: Any, reference: Any) -> Any:
-        return self._record("Payment Entry", (stored, amount, reference))
+    async def create_payment_entry(
+        self,
+        stored: Any,
+        *,
+        amount: Any,
+        reference: Any,
+        sales_invoice_name: str | None = None,
+    ) -> Any:
+        return self._record("Payment Entry", (stored, amount, reference, sales_invoice_name))
+
+    async def create_credit_note(
+        self,
+        note: Any,
+        original: Any,
+        *,
+        sales_invoice_name: str | None = None,
+    ) -> Any:
+        return self._record("Sales Invoice", (note, original, sales_invoice_name))
 
     def _record(self, doctype: str, argument: Any) -> Any:
         if self.error is not None:
@@ -547,6 +613,14 @@ class FakeInvoices:
 
     async def get_by_id(self, invoice_id: UUID) -> StoredInvoice | None:
         return self.stored
+
+
+class FakeCreditNotes:
+    def __init__(self, note: Any) -> None:
+        self.note = note
+
+    async def get(self, credit_note_id: UUID) -> Any | None:
+        return self.note if self.note.id == credit_note_id else None
 
 
 class FakeProcurement:
@@ -724,9 +798,90 @@ async def test_payment_entry_job_uses_payload_amount() -> None:
 
     assert summary["status"] == "succeeded"
     assert client.calls[0][0] == "Payment Entry"
-    _, amount, reference = client.calls[0][1]
+    _, amount, reference, sales_invoice_name = client.calls[0][1]
     assert amount == Decimal("50.00")
     assert reference == "TRX-9"
+    assert sales_invoice_name == stored.invoice.invoice_number
+
+
+async def test_payment_entry_job_uses_the_synced_sales_invoice_docname() -> None:
+    stored = make_stored_invoice(paid_amount=Decimal("136.85"))
+    job = make_job(
+        doctype="Payment Entry",
+        reference_type="customer_invoice",
+        reference_id=stored.id,
+        reference=stored.invoice.invoice_number,
+        payload={"amount": "50.00", "reference": "TRX-10"},
+    )
+    jobs = FakeJobs()
+    jobs.parent_job = SimpleNamespace(quotation_name="SINV-2026-0042", status="succeeded")
+    client = FakeClient()
+
+    summary = await _process_one(
+        job,
+        jobs=jobs,  # type: ignore[arg-type]
+        offers=FakeOffers(None),  # type: ignore[arg-type]
+        audit=FakeAudit(),  # type: ignore[arg-type]
+        client=client,  # type: ignore[arg-type]
+        settings=make_settings(),
+        invoices=FakeInvoices(stored),  # type: ignore[arg-type]
+    )
+
+    assert summary["status"] == "succeeded"
+    _, amount, reference, sales_invoice_name = client.calls[0][1]
+    assert amount == Decimal("50.00")
+    assert reference == "TRX-10"
+    assert sales_invoice_name == "SINV-2026-0042"
+
+
+async def test_credit_note_job_resolves_parent_docname_and_audits_distinctly() -> None:
+    stored = make_stored_invoice()
+    note = SimpleNamespace(
+        id=uuid4(),
+        invoice_id=stored.id,
+        credit_note_number="GS-2026-0001",
+        issue_date=date(2026, 2, 1),
+        lines=(
+            {
+                "description": "Korrektur zu Rechnung INV-2026-0001",
+                "net_amount": "10.00",
+                "vat_rate": "0.19",
+                "tax_amount": "1.90",
+                "gross_amount": "11.90",
+            },
+        ),
+    )
+    job = make_job(
+        doctype="Sales Invoice",
+        reference_type="credit_note",
+        reference_id=note.id,
+        reference="GS-2026-0001",
+    )
+    jobs = FakeJobs()
+    jobs.parent_job = SimpleNamespace(quotation_name="SINV-2026-0043", status="succeeded")
+    audit = FakeAudit()
+    client = FakeClient()
+
+    summary = await _process_one(
+        job,
+        jobs=jobs,  # type: ignore[arg-type]
+        offers=FakeOffers(None),  # type: ignore[arg-type]
+        audit=audit,  # type: ignore[arg-type]
+        client=client,  # type: ignore[arg-type]
+        settings=make_settings(),
+        invoices=FakeInvoices(stored),  # type: ignore[arg-type]
+        credit_notes=FakeCreditNotes(note),  # type: ignore[arg-type]
+    )
+
+    assert summary["status"] == "succeeded"
+    assert audit.events[0]["event_type"].value == "ERP_CREDIT_NOTE_CREATED"
+    assert audit.events[0]["entity_type"] == "credit_note"
+    assert audit.events[0]["payload"]["document_kind"] == "credit_note"
+    assert audit.events[0]["payload"]["reference_type"] == "credit_note"
+    calls = client.calls[0][1]
+    assert calls[0] is note
+    assert calls[1] is stored
+    assert calls[2] == "SINV-2026-0043"
 
 
 async def test_unsupported_doctype_is_skipped() -> None:

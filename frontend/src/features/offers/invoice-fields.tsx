@@ -20,6 +20,7 @@ export interface InvoiceFormValues {
   email: string
   buyerReference: string
   dueDate: string
+  issueDate: string
   iban: string
   paymentTerms: string
 }
@@ -36,6 +37,7 @@ export const INVOICE_FIELD_ORDER: InvoiceField[] = [
   'email',
   'buyerReference',
   'dueDate',
+  'issueDate',
   'iban',
   'paymentTerms',
 ]
@@ -65,6 +67,7 @@ export function emptyInvoiceForm(email: string | null = null): InvoiceFormValues
     email: email ?? '',
     buyerReference: '',
     dueDate: isoDateAfterDays(14),
+    issueDate: '',
     iban: '',
     paymentTerms: '',
   }
@@ -118,6 +121,12 @@ export function validateInvoiceForm(values: InvoiceFormValues): InvoiceErrors {
   } else if (Number.isNaN(Date.parse(`${values.dueDate}T00:00:00`))) {
     errors.dueDate = 'Choose a valid due date.'
   }
+  if (
+    values.issueDate.trim().length > 0 &&
+    Number.isNaN(Date.parse(`${values.issueDate.trim()}T00:00:00`))
+  ) {
+    errors.issueDate = 'Choose a valid issue date or leave it empty.'
+  }
   if (values.iban.replace(/\s+/g, '').length > 34) {
     errors.iban = 'The IBAN must be 34 characters or fewer.'
   }
@@ -143,6 +152,7 @@ export function toInvoicePayload(values: InvoiceFormValues): InvoiceRequestPaylo
     },
     buyer_reference: values.buyerReference.trim(),
     due_date: values.dueDate,
+    ...(values.issueDate.trim() ? { issue_date: values.issueDate.trim() } : {}),
     ...(iban ? { iban } : {}),
     ...(paymentTerms ? { payment_terms: paymentTerms } : {}),
   }
@@ -440,6 +450,21 @@ export function InvoiceFields({
                   {...bind('dueDate')}
                   type="date"
                   required
+                  aria-describedby={describedBy}
+                  aria-invalid={invalid}
+                />
+              )}
+            </FieldShell>
+            <FieldShell
+              id="invoice-issueDate"
+              label="Issue date (optional)"
+              hint="Defaults to the current issuance date when left empty."
+              error={fieldError('issueDate')}
+            >
+              {({ describedBy, invalid }) => (
+                <Input
+                  {...bind('issueDate')}
+                  type="date"
                   aria-describedby={describedBy}
                   aria-invalid={invalid}
                 />

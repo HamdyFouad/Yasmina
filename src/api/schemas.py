@@ -952,6 +952,7 @@ class InvoiceRequestPayload(BaseModel):
     buyer_reference: str | None = Field(default=None, min_length=5, max_length=46)
     due_date: date
     delivery_date: date | None = None
+    issue_date: date | None = None
     iban: str | None = Field(default=None, max_length=34)
     payment_terms: str | None = Field(default=None, max_length=512)
 
@@ -1008,6 +1009,17 @@ class InvoiceCancelPayload(BaseModel):
 
 class InvoiceEmailPayload(BaseModel):
     recipient: EmailStr | None = None
+    channel: Literal["auto", "zoho", "smtp"] = "auto"
+    cc_emails: list[EmailStr] = Field(default_factory=list, max_length=20)
+    subject: str | None = Field(default=None, max_length=256)
+    message: str | None = Field(default=None, max_length=8000)
+    body: str | None = Field(default=None, max_length=8000)
+
+    @model_validator(mode="after")
+    def _coalesce_body(self) -> InvoiceEmailPayload:
+        if self.message is None and self.body is not None:
+            self.message = self.body
+        return self
 
 
 class EmailSendPayload(BaseModel):

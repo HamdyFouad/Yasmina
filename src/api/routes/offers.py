@@ -16,6 +16,7 @@ from src.api.deps import (
     get_app_settings,
     get_audit_service,
     get_email_account_service,
+    get_invoice_repository,
     get_object_storage,
     get_offer_repository,
     get_quotation_sync_repository,
@@ -23,6 +24,7 @@ from src.api.deps import (
     get_tender_repository,
     require_roles,
 )
+from src.api.invoices import apply_active_invoice_state
 from src.api.schemas import (
     OfferCreatePayload,
     OfferRejectPayload,
@@ -46,6 +48,7 @@ from src.models.enums import (
 )
 from src.models.schemas import CustomerOffer, CustomerOfferLine, q2, q4
 from src.parsers.gaeb_parser import GaebExportError, write_x84
+from src.repositories.invoice_repository import InvoiceRepository
 from src.repositories.offer_repository import (
     OfferRepository,
     OfferRepositoryConflict,
@@ -104,6 +107,7 @@ async def list_offers(
     tender_id: UUID | None = Query(default=None),
     owner_filter: str | None = Query(default=None, alias="owner", min_length=1, max_length=128),
     repository: OfferRepository = Depends(get_offer_repository),
+    invoices: InvoiceRepository = Depends(get_invoice_repository),
     principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN, Role.APPROVER)),
 ) -> dict[str, Any]:
     """List offers; pure sales users only see offers they own.
@@ -122,8 +126,9 @@ async def list_offers(
         tender_id=tender_id,
     )
     total = await repository.count(owner=owner, status=offer_status, tender_id=tender_id)
+    enriched = [apply_active_invoice_state(offer, await invoices.get_by_offer(offer.id)) for offer in offers]
     return {
-        "offers": [offer.model_dump(mode="json") for offer in offers],
+        "offers": [offer.model_dump(mode="json") for offer in enriched],
         "count": total,
         "limit": limit,
         "offset": offset,
@@ -290,6 +295,7 @@ async def create_offer(
 async def get_offer(
     offer_id: UUID,
     repository: OfferRepository = Depends(get_offer_repository),
+    invoices: InvoiceRepository = Depends(get_invoice_repository),
     principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN, Role.APPROVER)),
 ) -> dict[str, Any]:
     """Read one offer; pure sales users may only read their own offers.
@@ -306,9 +312,10 @@ async def get_offer(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="sales users may only read their own offers",
         )
+    offer = apply_active_invoice_state(stored.offer, await invoices.get_by_offer(offer_id))
     return {
-        "offer": stored.offer.model_dump(mode="json"),
-        "vat_breakdown": _vat_breakdown(stored.offer),
+        "offer": offer.model_dump(mode="json"),
+        "vat_breakdown": _vat_breakdown(offer),
     }
 
 

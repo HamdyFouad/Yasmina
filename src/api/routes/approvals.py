@@ -20,7 +20,11 @@ from src.api.deps import (
     get_tender_repository,
     require_roles,
 )
-from src.api.invoices import InvoiceWiringError, generate_invoice_artifacts
+from src.api.invoices import (
+    InvoiceWiringError,
+    apply_active_invoice_state,
+    generate_invoice_artifacts,
+)
 from src.api.schemas import ApprovalPayload, VerifyPayload, parse_customer_offer
 from src.api.security import Principal, Role
 from src.config import Settings
@@ -352,6 +356,7 @@ async def approve_offer_endpoint(
         }
 
     invoice_sync: dict[str, Any] | None = None
+    stored_invoice = None
     if persisted.invoice_artifacts:
         stored_invoice = await invoices.get_by_offer(persisted.id)
         if stored_invoice is not None:
@@ -364,6 +369,7 @@ async def approve_offer_endpoint(
                 reference=stored_invoice.invoice.invoice_number,
                 offer_id=persisted.id,
             )
+    persisted = apply_active_invoice_state(persisted, stored_invoice)
 
     try:
         await audit.append(

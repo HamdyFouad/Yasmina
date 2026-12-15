@@ -104,6 +104,9 @@ class SmtpNotifier:
         pdf: bytes,
         xml: bytes,
         buyer_name: str | None = None,
+        subject: str | None = None,
+        message_text: str | None = None,
+        cc_emails: tuple[str, ...] = (),
     ) -> bool:
         """Send the ZUGFeRD PDF and XRechnung XML to the buyer."""
 
@@ -115,14 +118,20 @@ class SmtpNotifier:
         message = EmailMessage()
         message["From"] = formataddr((self.settings.smtp_from_name, self.sender_email))
         message["To"] = recipient.strip()
-        message["Subject"] = f"Yasmina invoice {invoice_number}"
+        cleaned_cc = tuple(item.strip() for item in cc_emails if item.strip())
+        if cleaned_cc:
+            message["Cc"] = ", ".join(cleaned_cc)
+        message["Subject"] = subject or f"Yasmina invoice {invoice_number}"
         greeting = f"Hello {buyer_name}," if buyer_name else "Hello,"
-        message.set_content(
+        body = (
             f"{greeting}\n\n"
             f"Please find invoice {invoice_number} attached as a ZUGFeRD PDF and "
             "XRechnung XML document.\n\n"
-            "This message was sent by Yasmina.\n"
         )
+        if message_text and message_text.strip():
+            body += f"{message_text.strip()}\n\n"
+        body += "This message was sent by Yasmina.\n"
+        message.set_content(body)
         message.add_attachment(
             pdf,
             maintype="application",

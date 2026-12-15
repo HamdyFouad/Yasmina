@@ -427,6 +427,9 @@ class CustomerOffer(YasminaSchema):
     owner: Annotated[str, Field(min_length=1, max_length=128)] | None = None
     erpnext_quotation_name: Annotated[str, Field(max_length=140)] | None = None
     invoice_artifacts: dict[str, Any] = Field(default_factory=dict)
+    active_invoice_id: UUID | None = None
+    active_invoice_number: Annotated[str, Field(max_length=64)] | None = None
+    active_invoice_status: Annotated[str, Field(max_length=32)] | None = None
     gaeb_export_path: Annotated[str, Field(max_length=512)] | None = None
 
     notes: Annotated[str, Field(max_length=8000)] | None = None

@@ -344,19 +344,25 @@ async def _process_document(
         return _summary(job, "succeeded", document_name=existing)
 
     created = await create()
+    is_credit_note = job.doctype == "Sales Invoice" and job.reference_type == "credit_note"
+    event_type = AuditEventType.ERP_CREDIT_NOTE_CREATED if is_credit_note else _AUDIT_EVENTS[job.doctype]
+    payload: dict[str, Any] = {
+        "reference": job.offer_number,
+        "doctype": job.doctype,
+        "document_name": created.name,
+        "created": created.created,
+        "job_id": str(job.id),
+        "attempt": job.attempts,
+        "reference_type": job.reference_type,
+    }
+    if is_credit_note:
+        payload["document_kind"] = "credit_note"
     await audit.append(
-        event_type=_AUDIT_EVENTS[job.doctype],
+        event_type=event_type,
         actor="quotation_sync_worker",
         entity_type=job.reference_type,
         entity_id=str(job.reference_id),
-        payload={
-            "reference": job.offer_number,
-            "doctype": job.doctype,
-            "document_name": created.name,
-            "created": created.created,
-            "job_id": str(job.id),
-            "attempt": job.attempts,
-        },
+        payload=payload,
         commit=False,
     )
     await jobs.complete(job.id, quotation_name=created.name)
@@ -418,7 +424,16 @@ async def _resolve_document(
         if original_invoice is None:
             await jobs.skip(job.id, "invoice behind credit note disappeared")
             return None
-        return job.document_name, lambda: client.create_credit_note(note, original_invoice)
+        sales_invoice_name = await _sales_invoice_document_name(
+            jobs,
+            original_invoice.id,
+            original_invoice.invoice.invoice_number,
+        )
+        return job.document_name, lambda: client.create_credit_note(
+            note,
+            original_invoice,
+            sales_invoice_name=sales_invoice_name,
+        )
 
     if job.doctype in {"Sales Invoice", "Payment Entry"}:
         if invoices is None:
@@ -440,12 +455,37 @@ async def _resolve_document(
             )
         amount = _payment_amount(job, stored_invoice)
         reference = str(job.payload.get("reference") or "") or None
+        sales_invoice_name = await _sales_invoice_document_name(
+            jobs,
+            stored_invoice.id,
+            stored_invoice.invoice.invoice_number,
+        )
         return job.document_name, lambda: client.create_payment_entry(
-            stored_invoice, amount=amount, reference=reference
+            stored_invoice,
+            amount=amount,
+            reference=reference,
+            sales_invoice_name=sales_invoice_name,
         )
 
     await jobs.skip(job.id, f"unsupported ERPNext document type {job.doctype}")
     return None
+
+
+async def _sales_invoice_document_name(
+    jobs: QuotationSyncJobRepository,
+    invoice_id: UUID,
+    fallback: str,
+) -> str:
+    """Resolve the ERPNext Sales Invoice docname from the parent outbox job."""
+
+    getter = getattr(jobs, "get_by_document", None)
+    if getter is None:
+        return fallback
+    parent_job = await getter("Sales Invoice", "customer_invoice", invoice_id)
+    if parent_job is None:
+        return fallback
+    document_name = getattr(parent_job, "quotation_name", None) or getattr(parent_job, "document_name", None)
+    return str(document_name) if document_name else fallback
 
 
 def _payment_amount(job: QuotationSyncJobView, stored: StoredInvoice) -> Decimal:

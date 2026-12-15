@@ -378,6 +378,9 @@ export interface CustomerOffer {
   owner: string | null
   erpnext_quotation_name: string | null
   invoice_artifacts: Record<string, unknown>
+  active_invoice_id?: string | null
+  active_invoice_number?: string | null
+  active_invoice_status?: string | null
   gaeb_export_path: string | null
   notes: string | null
   created_at: string
@@ -437,6 +440,7 @@ export interface InvoiceCreateRequest {
   buyer_reference?: string | null
   due_date: string
   delivery_date?: string | null
+  issue_date?: string | null
   iban?: string | null
   payment_terms?: string | null
   offer_id?: string | null
@@ -1234,10 +1238,18 @@ export interface InvoiceCancelResponse {
 
 export interface InvoiceEmailRequest {
   recipient?: string
+  channel?: 'auto' | 'zoho' | 'smtp'
+  cc_emails?: string[]
+  subject?: string
+  message?: string
+  body?: string
 }
 
 export interface InvoiceEmailDelivery {
   recipient: string
+  channel?: string | null
+  cc_emails?: string[]
+  subject?: string
   artifacts: string[]
 }
 
@@ -1744,6 +1756,7 @@ export interface InvoiceRequestPayload {
   buyer_reference: string
   due_date: string
   delivery_date?: string | null
+  issue_date?: string | null
   iban?: string | null
   payment_terms?: string | null
 }

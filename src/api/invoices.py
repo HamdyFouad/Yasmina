@@ -27,6 +27,7 @@ from src.repositories.invoice_repository import (
 
 __all__ = [
     "InvoiceWiringError",
+    "apply_active_invoice_state",
     "build_invoice",
     "build_standalone_invoice",
     "create_invoice_from_offer",
@@ -46,6 +47,28 @@ _INVOICE_COMPANY_FIELDS: tuple[tuple[str, str], ...] = (
 
 class InvoiceWiringError(ValueError):
     """Raised when an approved offer cannot be converted into an e-invoice."""
+
+
+def apply_active_invoice_state(
+    offer: CustomerOffer,
+    invoice: StoredInvoice | None,
+) -> CustomerOffer:
+    """Expose the active invoice (if any) on an offer response without persisting it."""
+
+    if invoice is None:
+        return offer
+    status = getattr(invoice, "status", None)
+    status_value = str(getattr(status, "value", status)) if status is not None else None
+    if status_value in {InvoiceStatus.CANCELLED.value, InvoiceStatus.CREDITED.value}:
+        return offer
+    invoice_number = getattr(getattr(invoice, "invoice", None), "invoice_number", None)
+    return offer.model_copy(
+        update={
+            "active_invoice_id": getattr(invoice, "id", None),
+            "active_invoice_number": invoice_number,
+            "active_invoice_status": status_value,
+        }
+    )
 
 
 def missing_invoice_company_fields(settings: Settings) -> list[str]:
@@ -115,6 +138,8 @@ def build_invoice(
 ) -> Invoice:
     if issue_date is not None:
         resolved_issue_date = issue_date
+    elif request.issue_date is not None:
+        resolved_issue_date = request.issue_date
     elif offer.approved_at is None:
         resolved_issue_date = datetime.now(UTC).date()
     else:
@@ -212,7 +237,7 @@ def build_standalone_invoice(
     )
     return Invoice(
         invoice_number="PENDING",
-        issue_date=issue_date or datetime.now(UTC).date(),
+        issue_date=issue_date or request.issue_date or datetime.now(UTC).date(),
         due_date=request.due_date,
         delivery_date=request.delivery_date,
         currency=request.currency,
@@ -349,7 +374,7 @@ async def create_invoice_from_offer(
         offer,
         settings,
         request,
-        issue_date=datetime.now(UTC).date(),
+        issue_date=request.issue_date or datetime.now(UTC).date(),
     )
     try:
         stored = await invoice_repository.create(

@@ -93,10 +93,12 @@ def invoice(
     total_net: Decimal,
     paid_amount: Decimal,
     due_date: date,
+    owner: str | None = None,
 ) -> Invoice:
     vat = (total_net * Decimal("0.19")).quantize(Decimal("0.01"))
     return Invoice(
         offer_id=offer_id,
+        owner=owner,
         invoice_number=f"INV-2026-{number:04d}",
         invoice_year=2026,
         sequence_number=number,
@@ -216,6 +218,68 @@ async def test_reporting_aggregates_pipeline_margin_and_aging() -> None:
                 delete(CustomerOffer).where(CustomerOffer.id.in_((accepted_id, rejected_id)))
             )
             await session.execute(delete(Tender).where(Tender.id == tender_id))
+            await session.commit()
+    finally:
+        await dispose_engine()
+
+
+async def test_reporting_aging_includes_standalone_invoices_and_owner_scope() -> None:
+    factory = get_session_factory(settings())
+    today = date.today()
+    suffix = datetime.now(UTC).strftime("%H%M%S")
+    sequence = 9000 + (int(suffix) % 900)
+    standalone_owner = f"standalone-{suffix}"
+    other_owner = f"other-{suffix}"
+    try:
+        async with factory() as session:
+            standalone = invoice(
+                offer_id=None,
+                number=sequence,
+                status=InvoiceStatus.OVERDUE,
+                total_net=Decimal("200.00"),
+                paid_amount=Decimal("0.00"),
+                due_date=today - timedelta(days=10),
+                owner=standalone_owner,
+            )
+            other = invoice(
+                offer_id=None,
+                number=sequence + 1,
+                status=InvoiceStatus.PAID,
+                total_net=Decimal("100.00"),
+                paid_amount=Decimal("119.00"),
+                due_date=today - timedelta(days=5),
+                owner=other_owner,
+            )
+            session.add_all([standalone, other])
+            await session.flush()
+            invoice_ids = (standalone.id, other.id)
+            await session.commit()
+
+        async with factory() as session:
+            repository = ReportingRepository(session)
+            own_aging = await repository.aging(owner=standalone_owner, today=today)
+            own_summary = await repository.summary(owner=standalone_owner)
+            other_aging = await repository.aging(owner=other_owner, today=today)
+            everyone_aging = await repository.aging(today=today)
+
+            assert own_aging.invoice_count == 1
+            assert own_aging.overdue_total == Decimal("238.00")
+            assert own_aging.outstanding_total == Decimal("238.00")
+            assert own_aging.paid_total == Decimal("0.00")
+            assert own_summary.gross_invoiced == Decimal("238.00")
+            assert own_summary.outstanding == Decimal("238.00")
+            assert own_summary.overdue_amount == Decimal("238.00")
+
+            assert other_aging.invoice_count == 1
+            assert other_aging.paid_total == Decimal("119.00")
+            assert other_aging.overdue_total == Decimal("0.00")
+            assert other_aging.outstanding_total == Decimal("0.00")
+            assert everyone_aging.invoice_count >= 2
+            assert everyone_aging.paid_total >= Decimal("119.00")
+            assert everyone_aging.overdue_total >= Decimal("238.00")
+
+        async with factory() as session:
+            await session.execute(delete(Invoice).where(Invoice.id.in_(invoice_ids)))
             await session.commit()
     finally:
         await dispose_engine()
