@@ -190,6 +190,11 @@ export function TenderImportantLinksAndDocuments({
   const fileInput = React.useRef<HTMLInputElement>(null)
   const [downloadingId, setDownloadingId] = React.useState<string | null>(null)
   const [viewing, setViewing] = React.useState<TenderDocumentRecord | null>(null)
+  const [viewerSession, setViewerSession] = React.useState(0)
+  const openViewer = (document: TenderDocumentRecord): void => {
+    setViewerSession((current) => current + 1)
+    setViewing(document)
+  }
   const [zipping, setZipping] = React.useState(false)
   const [uploadErrors, setUploadErrors] = React.useState<string[]>([])
   const documents = React.useMemo(() => tender.documents ?? [], [tender.documents])
@@ -447,7 +452,7 @@ export function TenderImportantLinksAndDocuments({
                 documents={announcement}
                 canEdit={canEdit}
                 onDownload={(document) => void downloadOne(document)}
-                onView={setViewing}
+                onView={openViewer}
                 downloadingId={downloadingId}
                 viewingId={viewing?.id ?? null}
               />
@@ -457,7 +462,7 @@ export function TenderImportantLinksAndDocuments({
                 documents={further}
                 canEdit={canEdit}
                 onDownload={(document) => void downloadOne(document)}
-                onView={setViewing}
+                onView={openViewer}
                 downloadingId={downloadingId}
                 viewingId={viewing?.id ?? null}
               />
@@ -477,7 +482,7 @@ export function TenderImportantLinksAndDocuments({
       </Card>
 
       <TenderDocumentViewer
-        key={viewing?.id ?? 'closed'}
+        key={`viewer-${viewerSession}`}
         tenderId={tender.id}
         document={viewing}
         onClose={() => setViewing(null)}
