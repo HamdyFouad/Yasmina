@@ -626,6 +626,90 @@ def test_manual_supplier_quote_is_listed_and_scoped(api, workspace_tmp) -> None:
     assert forbidden.status_code == 403
 
 
+def test_supplier_quote_packaging_conversion_attributes_can_be_edited_and_cleared(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]
+    client, _, _ = api
+    uploaded = upload_gaeb(client, workspace_tmp)
+    item = uploaded["tender"]["items"][0]
+    created = client.post(
+        "/api/v1/supplier-quotes",
+        json={
+            "tender_id": uploaded["tender_id"],
+            "supplier_name": "Hygiene Gross GmbH",
+            "quote_reference": "ANG-PACK-1",
+            "lines": [
+                {
+                    "line_number": 1,
+                    "description": item["short_text"],
+                    "tender_item_id": item["id"],
+                    "quantity": "12.0000",
+                    "unit": "PACK",
+                    "unit_price_net": "2.5000",
+                    "attributes": {
+                        "units_per_pack": 10,
+                        "packs_per_carton": 5,
+                        "units_per_palette": 500,
+                        "meters_per_roll": 250,
+                        "units_per_carton": 50,
+                    },
+                }
+            ],
+        },
+        headers=auth(SALES_TOKEN),
+    )
+    assert created.status_code == 201, created.text
+    quote = created.json()["quote"]
+    assert quote["total_net"] == "30.00"
+    assert quote["lines"][0]["quantity"] == "12.0000"
+    assert quote["lines"][0]["attributes"] == {
+        "units_per_pack": 10,
+        "packs_per_carton": 5,
+        "units_per_palette": 500,
+        "meters_per_roll": 250,
+        "units_per_carton": 50,
+    }
+
+    def patch_line(attributes: dict[str, object] | None, quote_reference: str = "ANG-PACK-1"):
+        line: dict[str, object] = {
+            "line_number": 1,
+            "description": item["short_text"],
+            "tender_item_id": item["id"],
+            "quantity": "12.0000",
+            "unit": "PACK",
+            "unit_price_net": "2.5000",
+        }
+        if attributes is not None:
+            line["attributes"] = attributes
+        return client.patch(
+            f"/api/v1/supplier-quotes/{quote['id']}",
+            json={"quote_reference": quote_reference, "lines": [line]},
+            headers=auth(SALES_TOKEN),
+        )
+
+    edited = patch_line({"units_per_pack": 12, "meters_per_roll": 300})
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["quote"]["lines"][0]["attributes"] == {
+        "units_per_carton": 50,
+        "units_per_pack": 12,
+        "meters_per_roll": 300,
+    }
+
+    preserved = patch_line(None)
+    assert preserved.status_code == 200, preserved.text
+    assert preserved.json()["quote"]["lines"][0]["attributes"] == {
+        "units_per_carton": 50,
+        "units_per_pack": 12,
+        "meters_per_roll": 300,
+    }
+
+    cleared = patch_line({})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["quote"]["lines"][0]["attributes"] == {"units_per_carton": 50}
+
+    invalid = patch_line({"units_per_pack": 2.5})
+    assert invalid.status_code == 422
+    assert "whole number" in invalid.text
+
+
 def test_supplier_quote_can_be_edited_rejected_and_deleted(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]
     client, app, _ = api
     uploaded = upload_gaeb(client, workspace_tmp)
@@ -880,6 +964,72 @@ def test_pricing_route(api, workspace_tmp) -> None:  # type: ignore[no-untyped-d
 
     assert response.status_code == 200, response.text
     assert response.json()["offer"]["total_net"] == "115.00"
+    preview = response.json()["line_previews"][0]
+    assert preview["position_number"] == uploaded["tender"]["items"][0]["position_number"]
+    assert preview["billed_quantity"] == "10.0000"
+    assert preview["applied_tier_quantity"] is None
+
+
+def test_pricing_route_gross_margin_discount_and_moq_tier_preview(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]
+    client, _, _ = api
+    uploaded = upload_gaeb(client, workspace_tmp)
+    item_id = uploaded["tender"]["items"][0]["id"]
+    quote = {
+        "supplier_name": "Hygiene Gross GmbH",
+        "quote_reference": "ANG-GROSS-1",
+        "lines": [
+            {
+                "line_number": 1,
+                "description": "Nitrilhandschuhe blau Gr. M",
+                "tender_item_id": item_id,
+                "quantity": "10.0000",
+                "unit": "STUECK",
+                "unit_price_net": "10.0000",
+                "moq": "50.0000",
+                "tiers": [
+                    {"min_quantity": "50.0000", "unit_price_net": "9.0000"},
+                    {"min_quantity": "100.0000", "unit_price_net": "8.0000"},
+                ],
+            }
+        ],
+    }
+    request_body = {
+        **offer_request_payload(),
+        "margin_rate": "0.20",
+        "margin_mode": "gross",
+        "discount_rate": "0.10",
+        "round_to_moq": True,
+        "line_overrides": [
+            {
+                "tender_item_id": item_id,
+                "discount_rate": "0.10",
+            }
+        ],
+    }
+
+    response = client.post(
+        f"/api/v1/tenders/{uploaded['tender_id']}/price",
+        json={"supplier_quotes": [quote], "offer_request": request_body},
+        headers=auth(SALES_TOKEN),
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    offer = body["offer"]
+    assert offer["lines"][0]["margin_mode"] == "gross"
+    assert offer["lines"][0]["discount_rate"] == "0.1900"
+    assert offer["lines"][0]["quantity"] == "50.0000"
+    assert offer["lines"][0]["unit_price_net"] == "9.1125"
+    assert offer["total_net"] == "455.63"
+    preview = body["line_previews"][0]
+    assert preview["requested_quantity"] == "10.0000"
+    assert preview["billed_quantity"] == "50.0000"
+    assert preview["applied_tier_quantity"] == "50.0000"
+    assert preview["cost_unit_price_net"] == "9.0000"
+    assert preview["unit_price_net"] == "9.1125"
+    assert preview["margin_mode"] == "gross"
+    assert preview["discount_rate"] == "0.1900"
+    assert preview["moq"] == "50.0000"
 
 
 def test_approval_rbac_and_verification(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]

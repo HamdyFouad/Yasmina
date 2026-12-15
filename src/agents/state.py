@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any, Protocol, TypedDict
 from uuid import UUID
 
+from src.models.enums import MarginMode
 from src.models.schemas import CustomerOffer, SupplierQuote, Tender
 from src.services.approval_service import ApprovalService
 from src.services.matching_service import CatalogCandidate, HybridMatchingService, MatchResult
@@ -57,17 +58,20 @@ class AgentState(TypedDict, total=False):
     gaeb_document: Any
     export_path: str | None
     exported_path: str | None
+    pricing_previews: list[dict[str, Any]]
 
 
 @dataclass(frozen=True, slots=True)
 class LinePricingOverride:
-    """Optional per-position margin/VAT/quantity override for offer pricing."""
+    """Optional per-position margin/VAT/quantity/discount override for offer pricing."""
 
     tender_item_id: UUID | None = None
     position_number: str | None = None
     margin_rate: Decimal | None = None
     vat_rate: Decimal | None = None
     quantity: Decimal | None = None
+    margin_mode: MarginMode | None = None
+    discount_rate: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +88,8 @@ class OfferRequest:
     pallet_unit_net: Decimal = Decimal("0.00")
     pallet_count: int = 0
     round_to_moq: bool = False
+    margin_mode: MarginMode = MarginMode.MARKUP
+    discount_rate: Decimal = Decimal("0.0000")
     line_overrides: tuple[LinePricingOverride, ...] = ()
 
 
@@ -118,6 +124,7 @@ def initial_state(
         "warnings": [],
         "gaeb_document": gaeb_document,
         "export_path": export_path,
+        "pricing_previews": [],
     }
     if offer is not None:
         state["offer"] = offer

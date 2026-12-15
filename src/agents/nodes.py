@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from src.agents.state import AgentContext, AgentState, AgentStatus
 from src.models.enums import (
     CustomerOfferStatus,
+    MarginMode,
     StandardizedColor,
 )
 from src.models.schemas import (
@@ -21,6 +22,7 @@ from src.models.schemas import (
     Tender,
     TenderItem,
     q2,
+    q4,
 )
 from src.parsers.gaeb_parser import write_x84
 from src.parsers.normalizers import (
@@ -28,7 +30,7 @@ from src.parsers.normalizers import (
     normalize_glove_size,
     normalize_material,
 )
-from src.services.pricing_service import select_tier_price
+from src.services.pricing_service import combine_discount_rates, select_tier_price
 from src.services.unit_converter import UnitConversionError
 
 __all__ = [
@@ -283,6 +285,7 @@ def price_offer(state: AgentState, context: AgentContext) -> dict[str, Any]:
     }
 
     offer_lines: list[CustomerOfferLine] = []
+    pricing_previews: list[dict[str, Any]] = []
     for item in tender.items:
         candidates = lines_by_item.get(item.id, [])
         if not candidates:
@@ -307,6 +310,13 @@ def price_offer(state: AgentState, context: AgentContext) -> dict[str, Any]:
         )
         line_vat = override.vat_rate if override and override.vat_rate is not None else request.vat_rate
         line_quantity = override.quantity if override and override.quantity is not None else item.quantity
+        line_mode = (
+            override.margin_mode if override and override.margin_mode is not None else request.margin_mode
+        )
+        line_discount = (
+            override.discount_rate if override and override.discount_rate is not None else Decimal("0.0000")
+        )
+        combined_discount = combine_discount_rates(line_discount, request.discount_rate)
         best_line = _best_quote_line(eligible, item, quantity=line_quantity)
         if best_line is None:
             errors.append(f"no usable quote line for position {item.position_number}")
@@ -317,6 +327,8 @@ def price_offer(state: AgentState, context: AgentContext) -> dict[str, Any]:
             quantity=line_quantity,
             margin_rate=line_margin,
             round_to_moq=request.round_to_moq,
+            margin_mode=line_mode,
+            discount_rate=combined_discount,
         )
         offer_lines.append(
             CustomerOfferLine(
@@ -328,10 +340,33 @@ def price_offer(state: AgentState, context: AgentContext) -> dict[str, Any]:
                 unit=best_line.unit,
                 cost_unit_price_net=priced.cost_unit_price_net,
                 margin_rate=priced.margin_rate,
+                margin_mode=priced.margin_mode,
+                discount_rate=priced.discount_rate,
                 unit_price_net=priced.unit_price_net,
                 total_net=priced.total_net,
                 vat_rate=line_vat,
             )
+        )
+        pricing_previews.append(
+            {
+                "position_number": item.position_number,
+                "description": item.short_text,
+                "tender_item_id": str(item.id),
+                "supplier_quote_line_id": str(best_line.id),
+                "requested_quantity": str(q4(priced.requested_quantity)),
+                "billed_quantity": str(q4(priced.billed_quantity)),
+                "applied_tier_quantity": (
+                    str(q4(priced.applied_tier_quantity))
+                    if priced.applied_tier_quantity is not None
+                    else None
+                ),
+                "cost_unit_price_net": str(q4(priced.cost_unit_price_net)),
+                "unit_price_net": str(q4(priced.unit_price_net)),
+                "moq": str(q4(priced.moq)) if priced.moq is not None else None,
+                "pack_size": priced.pack_size,
+                "margin_mode": priced.margin_mode.value,
+                "discount_rate": str(priced.discount_rate),
+            }
         )
 
     if errors or not offer_lines:
@@ -352,6 +387,8 @@ def price_offer(state: AgentState, context: AgentContext) -> dict[str, Any]:
                 unit=charge.unit,
                 cost_unit_price_net=charge.unit_price_net,
                 margin_rate=Decimal("0.0000"),
+                margin_mode=MarginMode.MARKUP,
+                discount_rate=Decimal("0.0000"),
                 unit_price_net=charge.unit_price_net,
                 total_net=charge.total_net,
                 vat_rate=request.vat_rate,
@@ -387,7 +424,12 @@ def price_offer(state: AgentState, context: AgentContext) -> dict[str, Any]:
         errors.append(f"draft offer failed validation: {exc}")
         return {"status": AgentStatus.FAILED, "errors": errors, "warnings": warnings}
 
-    return {"offer": offer, "errors": errors, "warnings": warnings}
+    return {
+        "offer": offer,
+        "errors": errors,
+        "warnings": warnings,
+        "pricing_previews": pricing_previews,
+    }
 
 
 def approval_gate(state: AgentState, context: AgentContext) -> dict[str, Any]:

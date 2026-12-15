@@ -34,6 +34,7 @@ from src.models.enums import (
     Currency,
     CustomerOfferStatus,
     GloveSize,
+    MarginMode,
     MaterialType,
     ProcurementProcedure,
     StandardizedColor,
@@ -46,6 +47,8 @@ from src.models.enums import (
 __all__ = [
     "CustomerOffer",
     "CustomerOfferLine",
+    "DiscountRate",
+    "MarginMode",
     "PriceTier",
     "SupplierQuote",
     "SupplierQuoteLine",
@@ -72,6 +75,7 @@ Money2 = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=2)]
 Quantity = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=4)]
 VatRate = Annotated[Decimal, Field(ge=0, le=1, max_digits=6, decimal_places=4)]
 MarginRate = Annotated[Decimal, Field(ge=0, le=5, max_digits=6, decimal_places=4)]
+DiscountRate = Annotated[Decimal, Field(ge=0, le=1, max_digits=6, decimal_places=4)]
 
 ShortText = Annotated[str, Field(min_length=1, max_length=512)]
 Reference = Annotated[str, Field(min_length=1, max_length=128)]
@@ -363,17 +367,32 @@ class CustomerOfferLine(YasminaSchema):
 
     cost_unit_price_net: Money
     margin_rate: MarginRate
+    margin_mode: MarginMode = MarginMode.MARKUP
+    discount_rate: DiscountRate = Decimal("0.0000")
     unit_price_net: Money
     total_net: Money2
     vat_rate: VatRate = Decimal("0.19")
 
     @model_validator(mode="after")
     def _validate_selling_price(self) -> Self:
-        expected_unit = q4(self.cost_unit_price_net * (Decimal(1) + self.margin_rate))
-        if self.unit_price_net != expected_unit:
-            raise ValueError(
-                f"unit_price_net {self.unit_price_net} does not equal cost*(1+margin) = {expected_unit}"
-            )
+        if self.margin_mode is MarginMode.GROSS:
+            if self.margin_rate >= Decimal("1"):
+                raise ValueError("gross margin_rate must be less than 1")
+            base_unit = q4(self.cost_unit_price_net / (Decimal(1) - self.margin_rate))
+            expected_unit = q4(base_unit * (Decimal(1) - self.discount_rate))
+            if self.unit_price_net != expected_unit:
+                raise ValueError(
+                    f"unit_price_net {self.unit_price_net} does not equal "
+                    f"cost/(1-margin)*(1-discount) = {expected_unit}"
+                )
+        else:
+            base_unit = q4(self.cost_unit_price_net * (Decimal(1) + self.margin_rate))
+            expected_unit = q4(base_unit * (Decimal(1) - self.discount_rate))
+            if self.unit_price_net != expected_unit:
+                formula = "cost*(1+margin)" if self.discount_rate == 0 else "cost*(1+margin)*(1-discount)"
+                raise ValueError(
+                    f"unit_price_net {self.unit_price_net} does not equal {formula} = {expected_unit}"
+                )
         expected_total = q2(self.quantity * self.unit_price_net)
         if self.total_net != expected_total:
             raise ValueError(

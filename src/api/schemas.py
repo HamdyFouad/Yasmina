@@ -23,12 +23,14 @@ from src.models.enums import (
     CompanyStage,
     Currency,
     GloveSize,
+    MarginMode,
     MaterialType,
     PurchaseOrderStatus,
     StandardizedColor,
     UnitOfMeasure,
 )
 from src.models.schemas import CustomerOffer, SupplierQuote
+from src.services.quote_packaging import normalize_packaging_attributes
 from src.services.supplier_categories import normalize_categories
 
 __all__ = [
@@ -55,6 +57,7 @@ __all__ = [
     "MatchPayload",
     "MfaCodePayload",
     "MfaDisablePayload",
+    "OfferLineCreatePayload",
     "OfferRequestPayload",
     "PasswordChangePayload",
     "PasswordResetPayload",
@@ -182,11 +185,13 @@ class CatalogOverridePayload(BaseModel):
 
 
 class OfferLinePricingPayload(BaseModel):
-    """Per-position margin/VAT/quantity override for the pricing preview."""
+    """Per-position margin/mode/discount/VAT/quantity override for pricing."""
 
     tender_item_id: UUID | None = None
     position_number: str | None = Field(default=None, max_length=64)
     margin_rate: Decimal | None = Field(default=None, ge=0, le=5, max_digits=6, decimal_places=4)
+    margin_mode: MarginMode | None = None
+    discount_rate: Decimal | None = Field(default=None, ge=0, le=1, max_digits=6, decimal_places=4)
     vat_rate: Decimal | None = Field(default=None, ge=0, le=1, max_digits=6, decimal_places=4)
     quantity: Decimal | None = Field(default=None, gt=0, max_digits=18, decimal_places=4)
 
@@ -194,8 +199,17 @@ class OfferLinePricingPayload(BaseModel):
     def _validate_selector_and_values(self) -> OfferLinePricingPayload:
         if self.tender_item_id is None and not (self.position_number or "").strip():
             raise ValueError("each line override needs tender_item_id or position_number")
-        if self.margin_rate is None and self.vat_rate is None and self.quantity is None:
-            raise ValueError("each line override needs margin_rate, vat_rate or quantity")
+        if (
+            self.margin_rate is None
+            and self.margin_mode is None
+            and self.discount_rate is None
+            and self.vat_rate is None
+            and self.quantity is None
+        ):
+            raise ValueError(
+                "each line override needs margin_rate, vat_rate or quantity "
+                "(and optionally margin_mode or discount_rate)"
+            )
         return self
 
 
@@ -204,6 +218,8 @@ class OfferRequestPayload(BaseModel):
     offer_number: str = Field(min_length=1, max_length=128)
     valid_until: date
     margin_rate: Decimal = Field(default=Decimal("0.15"), ge=0, le=5, max_digits=6, decimal_places=4)
+    margin_mode: MarginMode = MarginMode.MARKUP
+    discount_rate: Decimal = Field(default=Decimal("0.0000"), ge=0, le=1, max_digits=6, decimal_places=4)
     vat_rate: Decimal = Field(default=Decimal("0.19"), ge=0, le=1, max_digits=6, decimal_places=4)
     customer_contact_email: EmailStr | None = None
     freight_flat_net: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=18, decimal_places=2)
@@ -228,6 +244,8 @@ class OfferRequestPayload(BaseModel):
             offer_number=self.offer_number,
             valid_until=self.valid_until,
             margin_rate=self.margin_rate,
+            margin_mode=self.margin_mode,
+            discount_rate=self.discount_rate,
             vat_rate=self.vat_rate,
             customer_contact_email=str(self.customer_contact_email) if self.customer_contact_email else None,
             freight_flat_net=self.freight_flat_net,
@@ -241,6 +259,8 @@ class OfferRequestPayload(BaseModel):
                     margin_rate=override.margin_rate,
                     vat_rate=override.vat_rate,
                     quantity=override.quantity,
+                    margin_mode=override.margin_mode,
+                    discount_rate=override.discount_rate,
                 )
                 for override in self.line_overrides
             ),
@@ -681,6 +701,11 @@ class ManualSupplierQuoteLinePayload(BaseModel):
     volume_tiers: list[ManualSupplierQuoteTierPayload] = Field(default_factory=list, max_length=50)
     attributes: dict[str, Any] = Field(default_factory=dict)
 
+    @field_validator("attributes")
+    @classmethod
+    def _validate_attributes(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return normalize_packaging_attributes(value)
+
 
 class ManualSupplierQuotePayload(BaseModel):
     """Dashboard-created supplier quote bound to a tender."""
@@ -717,6 +742,14 @@ class SupplierQuoteUpdateLinePayload(BaseModel):
     delivery_days: int | None = Field(default=None, ge=0, le=365)
     notes: str | None = Field(default=None, max_length=4000)
     volume_tiers: list[ManualSupplierQuoteTierPayload] = Field(default_factory=list, max_length=50)
+    attributes: dict[str, Any] | None = None
+
+    @field_validator("attributes")
+    @classmethod
+    def _validate_attributes(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        return normalize_packaging_attributes(value)
 
 
 class SupplierQuoteUpdatePayload(BaseModel):
@@ -754,6 +787,8 @@ class OfferLineUpdatePayload(BaseModel):
     line_id: UUID | None = None
     position_number: str | None = Field(default=None, max_length=64)
     margin_rate: Decimal | None = Field(default=None, ge=0, le=5, max_digits=6, decimal_places=4)
+    margin_mode: MarginMode | None = None
+    discount_rate: Decimal | None = Field(default=None, ge=0, le=1, max_digits=6, decimal_places=4)
     vat_rate: Decimal | None = Field(default=None, ge=0, le=1, max_digits=6, decimal_places=4)
     unit_price_net: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4)
     quantity: Decimal | None = Field(default=None, gt=0, max_digits=18, decimal_places=4)
@@ -763,6 +798,20 @@ class OfferLineUpdatePayload(BaseModel):
         if self.line_id is None and not (self.position_number or "").strip():
             raise ValueError("each line update needs line_id or position_number")
         return self
+
+
+class OfferLineCreatePayload(BaseModel):
+    """New line added while editing a DRAFT offer."""
+
+    position_number: str = Field(min_length=1, max_length=64)
+    description: str = Field(min_length=1, max_length=512)
+    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
+    unit: UnitOfMeasure = UnitOfMeasure.STUECK
+    cost_unit_price_net: Decimal = Field(ge=0, max_digits=18, decimal_places=4)
+    margin_rate: Decimal | None = Field(default=None, ge=0, le=5, max_digits=6, decimal_places=4)
+    margin_mode: MarginMode = MarginMode.MARKUP
+    discount_rate: Decimal = Field(default=Decimal("0.0000"), ge=0, le=1, max_digits=6, decimal_places=4)
+    vat_rate: Decimal | None = Field(default=None, ge=0, le=1, max_digits=6, decimal_places=4)
 
 
 class OfferUpdatePayload(BaseModel):
@@ -775,6 +824,16 @@ class OfferUpdatePayload(BaseModel):
     pallet_unit_net: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=2)
     pallet_count: int | None = Field(default=None, ge=0, le=10_000)
     lines: list[OfferLineUpdatePayload] = Field(default_factory=list, max_length=500)
+    add_lines: list[OfferLineCreatePayload] = Field(default_factory=list, max_length=500)
+    remove_line_ids: list[UUID] = Field(default_factory=list, max_length=500)
+    remove_positions: list[str] = Field(default_factory=list, max_length=500)
+
+    @model_validator(mode="after")
+    def _validate_added_positions(self) -> OfferUpdatePayload:
+        positions = [line.position_number.strip() for line in self.add_lines]
+        if len(positions) != len(set(positions)):
+            raise ValueError("added line positions must be unique")
+        return self
 
 
 class OfferSendPayload(BaseModel):
@@ -805,6 +864,8 @@ class OfferCreateLinePayload(BaseModel):
     cost_unit_price_net: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4)
     unit_price_net: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4)
     margin_rate: Decimal | None = Field(default=None, ge=0, le=5, max_digits=6, decimal_places=4)
+    margin_mode: MarginMode | None = None
+    discount_rate: Decimal | None = Field(default=None, ge=0, le=1, max_digits=6, decimal_places=4)
     vat_rate: Decimal | None = Field(default=None, ge=0, le=1, max_digits=6, decimal_places=4)
 
     @model_validator(mode="after")
@@ -823,6 +884,8 @@ class OfferCreatePayload(BaseModel):
     customer_reference: str | None = Field(default=None, max_length=128)
     valid_until: date | None = None
     margin_rate: Decimal = Field(default=Decimal("0.15"), ge=0, le=5, max_digits=6, decimal_places=4)
+    margin_mode: MarginMode = MarginMode.MARKUP
+    discount_rate: Decimal = Field(default=Decimal("0.0000"), ge=0, le=1, max_digits=6, decimal_places=4)
     vat_rate: Decimal = Field(default=Decimal("0.19"), ge=0, le=1, max_digits=6, decimal_places=4)
     freight_flat_net: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=18, decimal_places=2)
     pallet_unit_net: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=18, decimal_places=2)

@@ -26,6 +26,7 @@ __all__ = [
     "EmailProvider",
     "GloveSize",
     "InvoiceStatus",
+    "MarginMode",
     "MaterialType",
     "ProcurementProcedure",
     "PrivateCompanyType",
@@ -195,6 +196,13 @@ class SupplierInvoiceStatus(StrEnum):
     EXCEPTION = "EXCEPTION"
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
+
+
+class MarginMode(StrEnum):
+    """How a customer-offer line derives its selling price from cost."""
+
+    MARKUP = "markup"
+    GROSS = "gross"
 
 
 class CustomerOfferStatus(StrEnum):

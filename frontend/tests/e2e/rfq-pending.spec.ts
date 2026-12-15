@@ -70,7 +70,9 @@ test('RFQ pending reservation returns 409 and recovers after the TTL', async ({ 
     // The reservation is reclaimable after the configured micro-TTL.
     await page.waitForTimeout((pendingTtl + 0.75) * 1000)
     await retryDialog.getByRole('button', { name: 'Dispatch RFQ' }).click()
-    await expect(retryDialog.getByText('RFQ dispatched')).toBeVisible()
+    await expect(
+      retryDialog.getByText(/RFQ dispatched|Existing RFQ dispatch replayed/),
+    ).toBeVisible()
   } finally {
     await page.request.post('http://127.0.0.1:5678/control/release')
   }

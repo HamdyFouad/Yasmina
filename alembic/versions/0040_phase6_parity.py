@@ -40,7 +40,7 @@ def upgrade() -> None:
     )
     op.create_index("ix_customer_offers_parent_offer_id", "customer_offers", ["parent_offer_id"])
     op.create_foreign_key(
-        "customer_offers_parent_offer_id_fkey",
+        "fk_customer_offers_parent_offer_id",
         "customer_offers",
         "customer_offers",
         ["parent_offer_id"],
@@ -52,7 +52,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_constraint("version_positive", "customer_offers", type_="check")
-    op.drop_constraint("customer_offers_parent_offer_id_fkey", "customer_offers", type_="foreignkey")
+    op.drop_constraint("fk_customer_offers_parent_offer_id", "customer_offers", type_="foreignkey")
     op.drop_index("ix_customer_offers_parent_offer_id", table_name="customer_offers")
     op.drop_column("customer_offers", "parent_offer_id")
     op.drop_column("customer_offers", "version")

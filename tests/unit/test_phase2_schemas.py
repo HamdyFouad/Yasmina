@@ -12,14 +12,16 @@ from pydantic import ValidationError
 from src.api.schemas import (
     ManualSupplierQuoteLinePayload,
     ManualSupplierQuoteTierPayload,
+    OfferLineCreatePayload,
     OfferLinePricingPayload,
     OfferLineUpdatePayload,
     OfferRequestPayload,
     OfferSendPayload,
     OfferStatusPayload,
     OfferUpdatePayload,
+    SupplierQuoteUpdateLinePayload,
 )
-from src.models.enums import UnitOfMeasure
+from src.models.enums import MarginMode, UnitOfMeasure
 
 
 def test_offer_request_maps_line_overrides_and_moq_rounding() -> None:
@@ -133,14 +135,122 @@ def test_manual_quote_line_accepts_moq_pack_size_and_volume_tiers() -> None:
                 min_quantity=Decimal("100.0000"), unit_price_net=Decimal("8.0000")
             ),
         ],
+        attributes={
+            "units_per_pack": 10,
+            "packs_per_carton": 5,
+            "units_per_palette": 500,
+            "meters_per_roll": 250,
+        },
     )
 
     assert line.moq == Decimal("50.0000")
     assert line.pack_size == 12
+    assert line.attributes == {
+        "units_per_pack": 10,
+        "packs_per_carton": 5,
+        "units_per_palette": 500,
+        "meters_per_roll": 250,
+    }
     assert [tier.unit_price_net for tier in line.volume_tiers] == [
         Decimal("9.0000"),
         Decimal("8.0000"),
     ]
+
+    update_line = SupplierQuoteUpdateLinePayload(
+        line_number=1,
+        description="Nitrilhandschuhe Gr. M",
+        quantity=Decimal("12.0000"),
+        unit=UnitOfMeasure.ROLLE,
+        unit_price_net=Decimal("10.0000"),
+        attributes={"units_per_pack": 12, "meters_per_roll": 1.5},
+    )
+    assert update_line.attributes == {"units_per_pack": 12, "meters_per_roll": 1.5}
+
+    with pytest.raises(ValidationError, match="whole number"):
+        ManualSupplierQuoteLinePayload(
+            line_number=1,
+            description="Nitrilhandschuhe Gr. M",
+            tender_item_id=uuid4(),
+            quantity=Decimal("10.0000"),
+            unit=UnitOfMeasure.KARTON,
+            unit_price_net=Decimal("10.0000"),
+            attributes={"units_per_pack": 2.5},
+        )
+    with pytest.raises(ValidationError, match="positive number"):
+        SupplierQuoteUpdateLinePayload(
+            line_number=1,
+            description="Nitrilhandschuhe Gr. M",
+            quantity=Decimal("12.0000"),
+            unit=UnitOfMeasure.ROLLE,
+            unit_price_net=Decimal("10.0000"),
+            attributes={"meters_per_roll": 0},
+        )
+
+
+def test_offer_payloads_accept_gross_mode_discounts_and_line_add_remove() -> None:
+    request = OfferRequestPayload(
+        customer_name="Stadt Muster",
+        offer_number="AN-2026-4100",
+        valid_until=date(2026, 12, 31),
+        margin_rate=Decimal("0.2000"),
+        margin_mode=MarginMode.GROSS,
+        discount_rate=Decimal("0.0500"),
+        line_overrides=[
+            OfferLinePricingPayload(
+                position_number="1.1",
+                discount_rate=Decimal("0.1000"),
+                margin_mode=MarginMode.GROSS,
+            )
+        ],
+    )
+    mapped = request.to_request()
+    assert mapped.margin_mode is MarginMode.GROSS
+    assert mapped.discount_rate == Decimal("0.0500")
+    assert mapped.line_overrides[0].discount_rate == Decimal("0.1000")
+    assert mapped.line_overrides[0].margin_mode is MarginMode.GROSS
+
+    update = OfferUpdatePayload(
+        lines=[
+            OfferLineUpdatePayload(
+                position_number="1.1",
+                margin_mode=MarginMode.GROSS,
+                discount_rate=Decimal("0.1000"),
+                unit_price_net=Decimal("12.5000"),
+            )
+        ],
+        add_lines=[
+            OfferLineCreatePayload(
+                position_number="2.1",
+                description="Neue Position",
+                quantity=Decimal("2"),
+                unit=UnitOfMeasure.PACK,
+                cost_unit_price_net=Decimal("5.0000"),
+                discount_rate=Decimal("0.1000"),
+            )
+        ],
+        remove_positions=["9.9"],
+    )
+    assert update.lines[0].margin_mode is MarginMode.GROSS
+    assert update.add_lines[0].position_number == "2.1"
+    assert update.remove_positions == ["9.9"]
+
+    with pytest.raises(ValidationError, match="unique"):
+        OfferUpdatePayload(
+            add_lines=[
+                OfferLineCreatePayload(
+                    position_number="1",
+                    description="A",
+                    quantity=Decimal("1"),
+                    cost_unit_price_net=Decimal("1"),
+                ),
+                OfferLineCreatePayload(
+                    position_number=" 1 ",
+                    description="B",
+                    quantity=Decimal("1"),
+                    cost_unit_price_net=Decimal("1"),
+                ),
+            ]
+        )
 
 
 def test_manual_quote_line_rejects_invalid_tiers_and_pack_sizes() -> None:

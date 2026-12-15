@@ -35,8 +35,8 @@ def upgrade() -> None:
         "ALTER TABLE customer_offers ADD CONSTRAINT ck_customer_offers_four_eyes "
         "CHECK ("
         "approved_by IS NULL OR owner IS NULL "
-        "OR (self_approved AND lower(approved_by) = lower(owner)) "
-        "OR lower(approved_by) <> lower(owner)"
+        "OR lower(approved_by) <> lower(owner) "
+        "OR (self_approved IS TRUE AND lower(approved_by) = lower(owner))"
         ") NOT VALID"
     )
 

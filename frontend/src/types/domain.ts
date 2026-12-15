@@ -329,6 +329,8 @@ export interface TenderDocumentFetchResponse {
   qualification: TenderQualification | null
 }
 
+export type MarginMode = 'markup' | 'gross'
+
 export interface CustomerOfferLine {
   id: string
   offer_id: string | null
@@ -340,9 +342,27 @@ export interface CustomerOfferLine {
   unit: UnitOfMeasure
   cost_unit_price_net: string
   margin_rate: string
+  margin_mode?: MarginMode
+  discount_rate?: string
   unit_price_net: string
   total_net: string
   vat_rate: string
+}
+
+export interface OfferLinePreview {
+  position_number: string
+  description: string
+  tender_item_id: string
+  supplier_quote_line_id: string
+  requested_quantity: string
+  billed_quantity: string
+  applied_tier_quantity: string | null
+  cost_unit_price_net: string
+  unit_price_net: string
+  moq: string | null
+  pack_size: number | null
+  margin_mode: MarginMode
+  discount_rate: string
 }
 
 export interface CustomerOffer {
@@ -587,6 +607,7 @@ export interface TenderWorkflowResponse {
   triage: Record<string, unknown> | null
   errors: string[]
   warnings: string[]
+  line_previews?: OfferLinePreview[]
   exported_path: string | null
 }
 
@@ -1056,6 +1077,7 @@ export interface SupplierQuoteUpdateLineRequest {
   delivery_days?: number | null
   notes?: string | null
   volume_tiers?: { min_quantity: string; unit_price_net: string }[]
+  attributes?: Record<string, number>
 }
 
 export interface SupplierQuoteUpdateRequest {
@@ -1075,9 +1097,23 @@ export interface OfferLineUpdateRequest {
   line_id?: string | null
   position_number?: string | null
   margin_rate?: string | null
+  margin_mode?: MarginMode | null
+  discount_rate?: string | null
   vat_rate?: string | null
   unit_price_net?: string | null
   quantity?: string | null
+}
+
+export interface OfferLineCreateRequest {
+  position_number: string
+  description: string
+  quantity: string
+  unit: UnitOfMeasure
+  cost_unit_price_net: string
+  margin_rate?: string | null
+  margin_mode?: MarginMode
+  discount_rate?: string | null
+  vat_rate?: string | null
 }
 
 export interface OfferUpdateRequest {
@@ -1088,6 +1124,9 @@ export interface OfferUpdateRequest {
   pallet_unit_net?: string | null
   pallet_count?: number | null
   lines?: OfferLineUpdateRequest[]
+  add_lines?: OfferLineCreateRequest[]
+  remove_line_ids?: string[]
+  remove_positions?: string[]
 }
 
 export interface OfferCreateLineRequest {
@@ -1098,6 +1137,8 @@ export interface OfferCreateLineRequest {
   cost_unit_price_net?: string | null
   unit_price_net?: string | null
   margin_rate?: string | null
+  margin_mode?: MarginMode | null
+  discount_rate?: string | null
   vat_rate?: string | null
 }
 
@@ -1108,6 +1149,8 @@ export interface OfferCreateRequest {
   customer_reference?: string | null
   valid_until?: string | null
   margin_rate?: string
+  margin_mode?: MarginMode
+  discount_rate?: string
   vat_rate?: string
   freight_flat_net?: string
   pallet_unit_net?: string
@@ -1326,6 +1369,7 @@ export interface MatchResponse {
 export interface PricingResponse {
   offer: CustomerOffer
   warnings: string[]
+  line_previews?: OfferLinePreview[]
 }
 
 export interface InvoicePaymentRequest {

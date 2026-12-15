@@ -42,6 +42,7 @@ import {
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import { EditSupplierQuoteDialog } from '@/features/tenders/edit-supplier-quote-dialog'
+import { packagingSummary } from '@/features/tenders/packaging'
 import { apiErrorMessage } from '@/lib/api-error'
 import { unitLabel } from '@/lib/labels'
 import {
@@ -301,6 +302,7 @@ export function SupplierQuoteDetailSheet({
                           <TableHead className="text-right">Unit price</TableHead>
                           <TableHead className="text-right">Line total</TableHead>
                           <TableHead>MOQ / Pack</TableHead>
+                          <TableHead>Packaging conversion</TableHead>
                           <TableHead>Delivery</TableHead>
                           <TableHead>Tiers / notes</TableHead>
                         </TableRow>
@@ -335,6 +337,9 @@ export function SupplierQuoteDetailSheet({
                             <TableCell className="whitespace-nowrap align-top text-xs">
                               {line.moq !== null ? `MOQ ${formatQuantity(line.moq)}` : '—'}
                               {line.pack_size !== null ? ` · ${line.pack_size} / pack` : ''}
+                            </TableCell>
+                            <TableCell className="min-w-40 align-top text-xs">
+                              {packagingSummary(line.attributes)}
                             </TableCell>
                             <TableCell className="whitespace-nowrap align-top text-xs">
                               {line.delivery_days !== null ? `${line.delivery_days} day(s)` : '—'}

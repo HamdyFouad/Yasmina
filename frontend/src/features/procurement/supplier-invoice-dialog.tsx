@@ -39,13 +39,20 @@ interface LineDraft {
 }
 
 function initialLines(purchaseOrder: PurchaseOrder): LineDraft[] {
-  return purchaseOrder.lines.map((line) => ({
-    purchaseOrderLineId: line.id,
-    description: line.description,
-    unit: line.unit,
-    quantity: line.quantity,
-    unitPrice: line.unit_price_net,
-  }))
+  return purchaseOrder.lines.map((line) => {
+    const received = Number.parseFloat(line.received_quantity)
+    const useReceived =
+      purchaseOrder.status === 'PARTIALLY_DELIVERED' &&
+      Number.isFinite(received) &&
+      received > 0
+    return {
+      purchaseOrderLineId: line.id,
+      description: line.description,
+      unit: line.unit,
+      quantity: useReceived ? line.received_quantity : line.quantity,
+      unitPrice: line.unit_price_net,
+    }
+  })
 }
 
 function lineTotal(line: LineDraft): number {
@@ -268,6 +275,12 @@ export function SupplierInvoiceDialog({
                         purchaseOrder.currency,
                       )}
                     </p>
+                    {purchaseOrder.status === 'PARTIALLY_DELIVERED' ? (
+                      <p className="text-xs text-muted-foreground">
+                        Received {formatQuantity(purchaseOrder.lines[index]?.received_quantity ?? '0')}{' '}
+                        {line.unit} — prefilled for partial delivery.
+                      </p>
+                    ) : null}
                   </div>
                   <div className="space-y-1">
                     <Label htmlFor={`supplier-invoice-quantity-${index}`}>Quantity</Label>

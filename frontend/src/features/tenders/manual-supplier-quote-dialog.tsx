@@ -26,6 +26,7 @@ import { apiErrorMessage } from '@/lib/api-error'
 import { unitLabel } from '@/lib/labels'
 import { createSupplierQuote } from '@/lib/sourcing-api'
 import { formatQuantity } from '@/lib/utils'
+import { parsePackagingValues } from '@/features/tenders/packaging'
 import type { ManualSupplierQuoteRequest, Tender, UnitOfMeasure } from '@/types/domain'
 
 export interface ManualSupplierQuotePrefill {
@@ -59,6 +60,7 @@ interface LineExtras {
   unitsPerPack: string
   packsPerCarton: string
   unitsPerPalette: string
+  metersPerRoll: string
   deliveryDays: string
   notes: string
 }
@@ -72,18 +74,10 @@ function defaultExtras(unit: UnitOfMeasure): LineExtras {
     unitsPerPack: '',
     packsPerCarton: '',
     unitsPerPalette: '',
+    metersPerRoll: '',
     deliveryDays: '',
     notes: '',
   }
-}
-
-function parsePositiveInt(raw: string): number | null {
-  const normalized = raw.trim()
-  if (!/^\d+$/.test(normalized)) {
-    return null
-  }
-  const value = Number.parseInt(normalized, 10)
-  return value > 0 && value <= 1_000_000 ? value : null
 }
 
 interface QuoteForm {
@@ -103,6 +97,8 @@ interface FieldErrors {
   validUntil?: string
   deliveryDays?: string
   costs: Record<string, string>
+  quantities: Record<string, string>
+  packaging: Record<string, string>
 }
 
 function isoDateAfterDays(days: number): string {
@@ -114,6 +110,15 @@ function isoDateAfterDays(days: number): string {
 }
 
 function parseCost(raw: string): string | null {
+  const normalized = raw.trim().replace(',', '.')
+  if (!/^\d+(?:\.\d{1,4})?$/.test(normalized)) {
+    return null
+  }
+  const amount = Number.parseFloat(normalized)
+  return Number.isFinite(amount) && amount > 0 ? amount.toFixed(4) : null
+}
+
+function parseQuantity(raw: string): string | null {
   const normalized = raw.trim().replace(',', '.')
   if (!/^\d+(?:\.\d{1,4})?$/.test(normalized)) {
     return null
@@ -231,6 +236,9 @@ export function ManualSupplierQuoteDialog({
       ]),
     ),
   )
+  const [quantities, setQuantities] = React.useState<Record<string, string>>(() =>
+    Object.fromEntries(tender.items.map((item) => [item.id, item.quantity])),
+  )
 
   const updateExtra = (itemId: string, patch: Partial<LineExtras>): void => {
     setExtras((current) => ({
@@ -247,6 +255,23 @@ export function ManualSupplierQuoteDialog({
       tender.items
         .filter((item) => parseCost(costs[item.id] ?? '') === null)
         .map((item) => [item.id, 'Enter a positive unit price with up to four decimals.']),
+    ),
+    quantities: Object.fromEntries(
+      tender.items
+        .filter((item) => parseQuantity(quantities[item.id] ?? '') === null)
+        .map((item) => [item.id, 'Enter a positive quantity with up to four decimals.']),
+    ),
+    packaging: Object.fromEntries(
+      tender.items.flatMap((item) => {
+        const extra = extras[item.id] ?? defaultExtras(item.unit)
+        const parsed = parsePackagingValues({
+          units_per_pack: extra.unitsPerPack,
+          packs_per_carton: extra.packsPerCarton,
+          units_per_palette: extra.unitsPerPalette,
+          meters_per_roll: extra.metersPerRoll,
+        })
+        return parsed.error !== null ? [[item.id, parsed.error]] : []
+      }),
     ),
     ...(form.supplierName.trim().length === 0
       ? { supplierName: 'Enter the supplier name.' }
@@ -272,7 +297,9 @@ export function ManualSupplierQuoteDialog({
     errors.quoteReference !== undefined ||
     errors.validUntil !== undefined ||
     errors.deliveryDays !== undefined ||
-    Object.keys(errors.costs).length > 0
+    Object.keys(errors.costs).length > 0 ||
+    Object.keys(errors.quantities).length > 0 ||
+    Object.keys(errors.packaging).length > 0
 
   const create = useMutation({
     mutationFn: (payload: ManualSupplierQuoteRequest) => createSupplierQuote(payload),
@@ -297,7 +324,9 @@ export function ManualSupplierQuoteDialog({
     setTouched((current) => new Set(current).add(field))
   }
 
-  const visibleError = (field: keyof Omit<FieldErrors, 'costs'>): string | undefined => {
+  const visibleError = (
+    field: keyof Omit<FieldErrors, 'costs' | 'quantities' | 'packaging'>,
+  ): string | undefined => {
     const message = errors[field]
     return attempted || touched.has(field) ? message : undefined
   }
@@ -307,8 +336,18 @@ export function ManualSupplierQuoteDialog({
     return attempted || touched.has(itemId) ? message : undefined
   }
 
+  const quantityError = (itemId: string): string | undefined => {
+    const message = errors.quantities[itemId]
+    return attempted || touched.has(`quantity-${itemId}`) ? message : undefined
+  }
+
+  const packagingError = (itemId: string): string | undefined => {
+    const message = errors.packaging[itemId]
+    return attempted || touched.has(`packaging-${itemId}`) ? message : undefined
+  }
+
   const focusFirstInvalid = (): void => {
-    const fields: (keyof Omit<FieldErrors, 'costs'>)[] = [
+    const fields: (keyof Omit<FieldErrors, 'costs' | 'quantities' | 'packaging'>)[] = [
       'supplierName',
       'supplierEmail',
       'quoteReference',
@@ -320,9 +359,21 @@ export function ManualSupplierQuoteDialog({
       formRef.current?.querySelector<HTMLElement>(`#quote-${first}`)?.focus()
       return
     }
+    const firstQuantity = tender.items.find((item) => errors.quantities[item.id] !== undefined)
+    if (firstQuantity !== undefined) {
+      formRef.current?.querySelector<HTMLElement>(`#quote-quantity-${firstQuantity.id}`)?.focus()
+      return
+    }
     const firstCost = tender.items.find((item) => errors.costs[item.id] !== undefined)
     if (firstCost !== undefined) {
       formRef.current?.querySelector<HTMLElement>(`#quote-cost-${firstCost.id}`)?.focus()
+      return
+    }
+    const firstPackaging = tender.items.find((item) => errors.packaging[item.id] !== undefined)
+    if (firstPackaging !== undefined) {
+      formRef.current
+        ?.querySelector<HTMLElement>(`#quote-packaging-${firstPackaging.id}`)
+        ?.focus()
     }
   }
 
@@ -341,19 +392,24 @@ export function ManualSupplierQuoteDialog({
       if (cost === null) {
         throw new Error('validated cost missing')
       }
+      const quantity = parseQuantity(quantities[item.id] ?? '')
+      if (quantity === null) {
+        throw new Error('validated quantity missing')
+      }
       const extra = extras[item.id] ?? defaultExtras(item.unit)
       const moq = Number.parseFloat(extra.moq.replace(',', '.'))
       const pack = Number.parseInt(extra.pack, 10)
-      const unitsPerPack = parsePositiveInt(extra.unitsPerPack)
-      const packsPerCarton = parsePositiveInt(extra.packsPerCarton)
-      const unitsPerPalette = parsePositiveInt(extra.unitsPerPalette)
+      const parsedPackaging = parsePackagingValues({
+        units_per_pack: extra.unitsPerPack,
+        packs_per_carton: extra.packsPerCarton,
+        units_per_palette: extra.unitsPerPalette,
+        meters_per_roll: extra.metersPerRoll,
+      })
+      if (parsedPackaging.error !== null) {
+        throw new Error(parsedPackaging.error)
+      }
       const deliveryDays =
         extra.deliveryDays.trim().length > 0 ? parseDays(extra.deliveryDays) : null
-      const packagingAttributes: Record<string, number> = {
-        ...(unitsPerPack !== null ? { units_per_pack: unitsPerPack } : {}),
-        ...(packsPerCarton !== null ? { packs_per_carton: packsPerCarton } : {}),
-        ...(unitsPerPalette !== null ? { units_per_palette: unitsPerPalette } : {}),
-      }
       const tiers = extra.tiers
         .split(/[,;]+/)
         .map((part) => part.trim())
@@ -373,7 +429,7 @@ export function ManualSupplierQuoteDialog({
             ? prefill.description
             : item.short_text,
         tender_item_id: item.id,
-        quantity: item.quantity,
+        quantity,
         unit: extra.unit,
         unit_price_net: cost,
         ...(Number.isFinite(moq) && moq > 0 ? { moq: String(moq) } : {}),
@@ -381,8 +437,8 @@ export function ManualSupplierQuoteDialog({
         ...(deliveryDays !== null ? { delivery_days: deliveryDays } : {}),
         ...(extra.notes.trim().length > 0 ? { notes: extra.notes.trim() } : {}),
         ...(tiers.length > 0 ? { volume_tiers: tiers } : {}),
-        ...(Object.keys(packagingAttributes).length > 0
-          ? { attributes: packagingAttributes }
+        ...(Object.keys(parsedPackaging.attributes).length > 0
+          ? { attributes: parsedPackaging.attributes }
           : {}),
       }
     })
@@ -584,7 +640,7 @@ export function ManualSupplierQuoteDialog({
               from the quoted quantities.
             </p>
             <div className="max-h-64 overflow-auto rounded-md border border-border">
-              <table className="w-full min-w-[1480px] border-collapse text-left text-sm">
+              <table className="w-full min-w-[1640px] border-collapse text-left text-sm">
                 <caption className="sr-only">Tender positions with supplier unit prices</caption>
                 <thead className="sticky top-0 bg-card">
                   <tr className="border-b border-border">
@@ -622,6 +678,9 @@ export function ManualSupplierQuoteDialog({
                       Units/palette
                     </th>
                     <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
+                      Meters/roll
+                    </th>
+                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
                       Delivery days
                     </th>
                     <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
@@ -632,7 +691,11 @@ export function ManualSupplierQuoteDialog({
                 <tbody>
                   {tender.items.map((item) => {
                     const error = costError(item.id)
+                    const qtyError = quantityError(item.id)
+                    const pkgError = packagingError(item.id)
                     const inputId = `quote-cost-${item.id}`
+                    const quantityId = `quote-quantity-${item.id}`
+                    const packagingId = `quote-packaging-${item.id}`
                     const extra = extras[item.id] ?? defaultExtras(item.unit)
                     return (
                       <tr key={item.id} className="border-b border-border last:border-0">
@@ -640,8 +703,41 @@ export function ManualSupplierQuoteDialog({
                           {item.position_number}
                         </td>
                         <td className="px-3 py-2 align-top">{item.short_text}</td>
-                        <td className="whitespace-nowrap px-3 py-2 align-top text-xs">
-                          {formatQuantity(item.quantity)} {unitLabel(item.unit)}
+                        <td className="px-3 py-2 align-top text-xs">
+                          <Label htmlFor={quantityId} className="sr-only">
+                            Quantity for position {item.position_number}
+                          </Label>
+                          <Input
+                            id={quantityId}
+                            name={`quantity-${item.id}`}
+                            inputMode="decimal"
+                            className="w-28"
+                            value={quantities[item.id] ?? ''}
+                            onChange={(event) =>
+                              setQuantities((current) => ({
+                                ...current,
+                                [item.id]: event.target.value,
+                              }))
+                            }
+                            onBlur={() => markTouched(`quantity-${item.id}`)}
+                            aria-invalid={qtyError !== undefined ? true : undefined}
+                            aria-describedby={
+                              qtyError !== undefined ? `${quantityId}-error` : undefined
+                            }
+                            disabled={create.isPending}
+                          />
+                          <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                            Tender: {formatQuantity(item.quantity)} {unitLabel(item.unit)}
+                          </span>
+                          {qtyError !== undefined ? (
+                            <p
+                              id={`${quantityId}-error`}
+                              role="alert"
+                              className="mt-1 text-xs text-destructive"
+                            >
+                              {qtyError}
+                            </p>
+                          ) : null}
                         </td>
                         <td className="px-3 py-2 align-top">
                           <Select
@@ -739,6 +835,7 @@ export function ManualSupplierQuoteDialog({
                         </td>
                         <td className="px-3 py-2 align-top">
                           <Input
+                            id={packagingId}
                             aria-label={`Units per pack for position ${item.position_number}`}
                             className="w-24"
                             inputMode="numeric"
@@ -747,8 +844,20 @@ export function ManualSupplierQuoteDialog({
                             onChange={(event) =>
                               updateExtra(item.id, { unitsPerPack: event.target.value })
                             }
+                            onBlur={() => markTouched(`packaging-${item.id}`)}
+                            aria-invalid={pkgError !== undefined ? true : undefined}
+                            aria-describedby={pkgError !== undefined ? `${packagingId}-error` : undefined}
                             disabled={create.isPending}
                           />
+                          {pkgError !== undefined ? (
+                            <p
+                              id={`${packagingId}-error`}
+                              role="alert"
+                              className="mt-1 max-w-32 text-xs text-destructive"
+                            >
+                              {pkgError}
+                            </p>
+                          ) : null}
                         </td>
                         <td className="px-3 py-2 align-top">
                           <Input
@@ -772,6 +881,19 @@ export function ManualSupplierQuoteDialog({
                             value={extra.unitsPerPalette}
                             onChange={(event) =>
                               updateExtra(item.id, { unitsPerPalette: event.target.value })
+                            }
+                            disabled={create.isPending}
+                          />
+                        </td>
+                        <td className="px-3 py-2 align-top">
+                          <Input
+                            aria-label={`Meters per roll for position ${item.position_number}`}
+                            className="w-24"
+                            inputMode="decimal"
+                            placeholder="optional"
+                            value={extra.metersPerRoll}
+                            onChange={(event) =>
+                              updateExtra(item.id, { metersPerRoll: event.target.value })
                             }
                             disabled={create.isPending}
                           />

@@ -2,7 +2,8 @@
 
 Everything here is pure ``Decimal`` arithmetic: no floats, no LLM calls, no I/O.
 The service applies supplier volume tiers, optional MOQ/pack rounding, margin
-and German VAT, and returns cent-rounded totals.
+(cost-plus markup or gross margin), discounts and German VAT, and returns
+cent-rounded totals.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from dataclasses import dataclass
 from decimal import ROUND_CEILING, Decimal
 from typing import Literal
 
-from src.models.enums import UnitOfMeasure
+from src.models.enums import MarginMode, UnitOfMeasure
 from src.models.schemas import SupplierQuoteLine, q2, q4
 
 __all__ = [
@@ -22,7 +23,9 @@ __all__ = [
     "PricedLine",
     "PricingError",
     "PricingService",
+    "apply_discount_rate",
     "calculate_unit_price",
+    "combine_discount_rates",
     "round_quantity",
     "select_tier_price",
 ]
@@ -49,6 +52,8 @@ class PricedLine:
     applied_tier_quantity: Decimal | None = None
     moq: Decimal | None = None
     pack_size: int | None = None
+    margin_mode: MarginMode = MarginMode.MARKUP
+    discount_rate: Decimal = Decimal("0.0000")
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +104,22 @@ def _decimal(value: Decimal | int, name: str) -> Decimal:
     if isinstance(value, int):
         return Decimal(value)
     raise PricingError(f"{name} must be a Decimal or int, not {type(value).__name__}")
+
+
+def _margin_mode(value: MarginMode | str) -> MarginMode:
+    if isinstance(value, MarginMode):
+        return value
+    try:
+        return MarginMode(str(value).strip().lower())
+    except ValueError as exc:
+        raise PricingError("margin_mode must be 'markup' or 'gross'") from exc
+
+
+def _discount(value: Decimal | int, name: str = "discount_rate") -> Decimal:
+    discount = _decimal(value, name)
+    if discount < 0 or discount > 1:
+        raise PricingError(f"{name} must be between 0 and 1")
+    return discount
 
 
 def _ceil_multiple(quantity: Decimal, step: Decimal) -> Decimal:
@@ -162,21 +183,55 @@ def select_tier_price(
 def calculate_unit_price(
     cost_unit_price_net: Decimal,
     margin_rate: Decimal,
+    *,
+    margin_mode: MarginMode | str = MarginMode.MARKUP,
 ) -> Decimal:
-    """Calculate a customer unit price from cost + margin, rounded to 4 dp."""
+    """Calculate a customer list unit price from cost, rounded to 4 dp.
+
+    ``markup`` keeps the historic cost-plus formula ``cost * (1 + margin)``.
+    ``gross`` computes ``cost / (1 - margin)`` and requires ``margin < 1``.
+    """
 
     cost = _decimal(cost_unit_price_net, "cost_unit_price_net")
     margin = _decimal(margin_rate, "margin_rate")
+    mode = _margin_mode(margin_mode)
     if cost < 0:
         raise PricingError("cost_unit_price_net must not be negative")
     if margin < 0 or margin > 5:
         raise PricingError("margin_rate must be between 0 and 5")
+    if mode is MarginMode.GROSS:
+        if margin >= 1:
+            raise PricingError("gross margin_rate must be less than 1")
+        return q4(cost / (_ONE - margin))
 
     return q4(cost * (_ONE + margin))
 
 
+def apply_discount_rate(
+    unit_price_net: Decimal,
+    discount_rate: Decimal | int = Decimal("0.0000"),
+) -> Decimal:
+    """Apply a 0..1 discount to a list unit price, rounded to 4 dp."""
+
+    price = _decimal(unit_price_net, "unit_price_net")
+    if price < 0:
+        raise PricingError("unit_price_net must not be negative")
+    discount = _discount(discount_rate)
+    return q4(price * (_ONE - discount))
+
+
+def combine_discount_rates(*discount_rates: Decimal | int) -> Decimal:
+    """Combine multiplicative discount rates into one 0..1 discount rate."""
+
+    remaining = _ONE
+    for rate in discount_rates:
+        discount = _discount(rate)
+        remaining *= _ONE - discount
+    return q4(_ONE - remaining)
+
+
 class PricingService:
-    """Apply tiers, MOQ/pack rounding, margin and VAT deterministically."""
+    """Apply tiers, MOQ/pack rounding, margin, discounts and VAT deterministically."""
 
     def __init__(
         self,
@@ -200,6 +255,8 @@ class PricingService:
         quantity: Decimal | int | None = None,
         margin_rate: Decimal | int | None = None,
         round_to_moq: bool = False,
+        margin_mode: MarginMode | str = MarginMode.MARKUP,
+        discount_rate: Decimal | int = Decimal("0.0000"),
     ) -> PricedLine:
         requested = _decimal(quantity if quantity is not None else line.quantity, "quantity")
         if requested <= 0:
@@ -209,10 +266,13 @@ class PricingService:
             margin_rate if margin_rate is not None else self.default_margin_rate,
             "margin_rate",
         )
+        mode = _margin_mode(margin_mode)
+        discount = _discount(_decimal(discount_rate, "discount_rate"))
         moq = _decimal(line.moq, "moq") if line.moq is not None else None
         billed = round_quantity(requested, moq=moq, pack_size=line.pack_size) if round_to_moq else requested
         cost, applied_tier = select_tier_price(line, billed)
-        unit_price = calculate_unit_price(cost, margin)
+        list_price = calculate_unit_price(cost, margin, margin_mode=mode)
+        unit_price = apply_discount_rate(list_price, discount)
         total = q2(billed * unit_price)
 
         return PricedLine(
@@ -226,6 +286,8 @@ class PricingService:
             applied_tier_quantity=applied_tier,
             moq=moq,
             pack_size=line.pack_size,
+            margin_mode=mode,
+            discount_rate=discount,
         )
 
     def calculate_charges(
@@ -313,11 +375,17 @@ class PricingService:
         freight_flat_net: Decimal | int = _ZERO,
         pallet_unit_net: Decimal | int = _ZERO,
         pallet_count: int = 0,
+        margin_mode: MarginMode | str = MarginMode.MARKUP,
+        margin_modes: Sequence[MarginMode | str] | None = None,
+        discount_rate: Decimal | int = Decimal("0.0000"),
+        discounts: Sequence[Decimal | int] | None = None,
     ) -> OfferPricing:
         """Price supplier lines plus optional freight/pallet surcharges.
 
-        ``margin_rates``/``vat_rates`` provide optional per-line overrides; the
-        global ``margin_rate``/``vat_rate`` remain the defaults.
+        ``margin_rates``/``vat_rates``/``discounts`` provide optional per-line
+        overrides; the global values remain the defaults. The offer-level
+        ``discount_rate`` applies multiplicatively to every item line before
+        VAT; freight and pallet surcharges are never discounted.
         """
 
         if not lines:
@@ -326,6 +394,8 @@ class PricingService:
             ("quantities", quantities),
             ("margin_rates", margin_rates),
             ("vat_rates", vat_rates),
+            ("discounts", discounts),
+            ("margin_modes", margin_modes),
         ):
             if values is not None and len(values) != len(lines):
                 raise PricingError(f"{name} length must match lines length")
@@ -338,6 +408,7 @@ class PricingService:
             margin_rate if margin_rate is not None else self.default_margin_rate,
             "margin_rate",
         )
+        offer_discount = _discount(_decimal(discount_rate, "discount_rate"))
         priced: list[PricedLine] = []
         line_vat_rates: list[Decimal] = []
         for index, line in enumerate(lines):
@@ -346,6 +417,12 @@ class PricingService:
             line_vat = _decimal(vat_rates[index], "vat_rate") if vat_rates is not None else vat
             if line_vat < 0 or line_vat > 1:
                 raise PricingError("vat_rate must be between 0 and 1")
+            line_mode = margin_modes[index] if margin_modes is not None else margin_mode
+            line_discount = _discount(
+                _decimal(discounts[index], "discount_rate") if discounts is not None else Decimal("0"),
+                "discount_rate",
+            )
+            combined_discount = combine_discount_rates(line_discount, offer_discount)
             line_vat_rates.append(line_vat)
             priced.append(
                 self.price_line(
@@ -353,6 +430,8 @@ class PricingService:
                     quantity=quantity,
                     margin_rate=line_margin,
                     round_to_moq=round_to_moq,
+                    margin_mode=line_mode,
+                    discount_rate=combined_discount,
                 )
             )
 

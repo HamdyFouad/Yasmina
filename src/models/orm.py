@@ -69,6 +69,7 @@ from src.models.enums import (
     EmailProvider,
     GloveSize,
     InvoiceStatus,
+    MarginMode,
     MaterialType,
     PrivateCompanyType,
     PrivateFitVerdict,
@@ -115,6 +116,7 @@ __all__ = [
     "InvoiceLine",
     "InvoiceNumberSequence",
     "InvoiceVatSplit",
+    "MarginMode",
     "PasswordResetToken",
     "PrivateCompanyType",
     "PrivateOpportunity",
@@ -1202,6 +1204,18 @@ class CustomerOfferLine(Base, TimestampMixin):
 
     cost_unit_price_net: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     margin_rate: Mapped[Decimal] = mapped_column(Numeric(6, 4), nullable=False)
+    margin_mode: Mapped[MarginMode] = mapped_column(
+        _enum(MarginMode, "offer_line_margin_mode", length=16),
+        nullable=False,
+        default=MarginMode.MARKUP,
+        server_default=text("'markup'"),
+    )
+    discount_rate: Mapped[Decimal] = mapped_column(
+        Numeric(6, 4),
+        nullable=False,
+        default=Decimal("0.0000"),
+        server_default=text("0.0000"),
+    )
     unit_price_net: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     total_net: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     vat_rate: Mapped[Decimal] = mapped_column(
@@ -1214,6 +1228,12 @@ class CustomerOfferLine(Base, TimestampMixin):
         UniqueConstraint("offer_id", "position_number", name="uq_offer_position"),
         CheckConstraint("quantity > 0", name="quantity_positive"),
         CheckConstraint("margin_rate >= 0 AND margin_rate <= 5", name="margin_rate_range"),
+        CheckConstraint("margin_mode IN ('markup', 'gross')", name="margin_mode_valid"),
+        CheckConstraint(
+            "margin_mode <> 'gross' OR margin_rate < 1",
+            name="gross_margin_valid",
+        ),
+        CheckConstraint("discount_rate >= 0 AND discount_rate <= 1", name="discount_rate_range"),
         CheckConstraint("vat_rate >= 0 AND vat_rate <= 1", name="vat_rate_range"),
         CheckConstraint(
             "cost_unit_price_net >= 0 AND unit_price_net >= 0 AND total_net >= 0",
@@ -1889,7 +1909,7 @@ class QuotationSyncJob(Base, TimestampMixin):
     reference_type: Mapped[str] = mapped_column(
         String(32), nullable=False, default="customer_offer", server_default=text("'customer_offer'")
     )
-    reference_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    reference_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, index=True)
     payload: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
     )

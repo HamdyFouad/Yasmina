@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Loader2, Save } from 'lucide-react'
+import { Loader2, Plus, Save, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
@@ -15,6 +15,13 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
   Table,
   TableBody,
   TableCell,
@@ -25,16 +32,43 @@ import {
 import { apiErrorMessage } from '@/lib/api-error'
 import { updateDraftOffer } from '@/lib/offers-api'
 import { formatCurrency, formatPercent } from '@/lib/utils'
-import type { CustomerOffer, OfferLineUpdateRequest } from '@/types/domain'
+import type {
+  CustomerOffer,
+  MarginMode,
+  OfferLineCreateRequest,
+  OfferLineUpdateRequest,
+  UnitOfMeasure,
+} from '@/types/domain'
+
+const UNITS: UnitOfMeasure[] = [
+  'STUECK',
+  'PACK',
+  'KARTON',
+  'PALETTE',
+  'ROLLE',
+  'KILOGRAMM',
+  'LITER',
+  'METER',
+  'QUADRATMETER',
+  'NOT_APPLICABLE',
+]
 
 interface LineDraft {
-  lineId: string
+  key: string
+  lineId: string | null
   position: string
   description: string
   quantity: string
-  margin: string
-  vat: string
+  unit: UnitOfMeasure
   cost: string
+  margin: string
+  discount: string
+  vat: string
+  marginMode: MarginMode
+  unitPrice: string
+  unitPriceEdited: boolean
+  discountEdited: boolean
+  isNew: boolean
 }
 
 function percentInput(value: string): string {
@@ -42,19 +76,99 @@ function percentInput(value: string): string {
   return Number.isFinite(amount) ? (amount * 100).toFixed(2) : '0.00'
 }
 
-/** Client-side preview only; the server recalculates the authoritative totals. */
-function previewLine(line: LineDraft): { unitPrice: string; total: string } {
-  const quantity = Number.parseFloat(line.quantity)
-  const margin = Number.parseFloat(line.margin) / 100
+function computeUnitPrice(line: LineDraft): number {
   const cost = Number.parseFloat(line.cost)
-  if (!Number.isFinite(quantity) || !Number.isFinite(margin) || !Number.isFinite(cost)) {
-    return { unitPrice: '0.0000', total: '0.00' }
+  const margin = Number.parseFloat(line.margin) / 100
+  const discount = Number.parseFloat(line.discount) / 100
+  if (!Number.isFinite(cost) || !Number.isFinite(margin) || !Number.isFinite(discount)) {
+    return Number.NaN
   }
-  const unitPrice = cost * (1 + margin)
+  if (line.marginMode === 'gross') {
+    if (margin >= 1) {
+      return Number.NaN
+    }
+    return (cost / (1 - margin)) * (1 - discount)
+  }
+  return cost * (1 + margin) * (1 - discount)
+}
+
+/** Client-side preview only; the server recalculates the authoritative totals. */
+function previewLine(line: LineDraft): { unitPrice: number; total: number } {
+  const quantity = Number.parseFloat(line.quantity)
+  const typedPrice = Number.parseFloat(line.unitPrice)
+  const computed = line.unitPriceEdited ? typedPrice : computeUnitPrice(line)
+  if (!Number.isFinite(quantity) || !Number.isFinite(computed)) {
+    return { unitPrice: 0, total: 0 }
+  }
+  return { unitPrice: computed, total: quantity * computed }
+}
+
+function lineToDraft(line: CustomerOffer['lines'][number]): LineDraft {
   return {
-    unitPrice: unitPrice.toFixed(4),
-    total: (quantity * unitPrice).toFixed(2),
+    key: line.id,
+    lineId: line.id,
+    position: line.position_number,
+    description: line.description,
+    quantity: line.quantity,
+    unit: line.unit,
+    cost: line.cost_unit_price_net,
+    margin: percentInput(line.margin_rate),
+    discount: percentInput(line.discount_rate ?? '0.0000'),
+    vat: percentInput(line.vat_rate),
+    marginMode: line.margin_mode ?? 'markup',
+    unitPrice: line.unit_price_net,
+    unitPriceEdited: false,
+    discountEdited: false,
+    isNew: false,
   }
+}
+
+function newLineDraft(index: number, existingPositions: ReadonlySet<string>): LineDraft {
+  let candidate = String(index)
+  let suffix = index
+  while (existingPositions.has(candidate)) {
+    suffix += 1
+    candidate = String(suffix)
+  }
+  return {
+    key: `new-offer-line-${Date.now()}-${index}`,
+    lineId: null,
+    position: candidate,
+    description: '',
+    quantity: '1',
+    unit: 'STUECK',
+    cost: '0.00',
+    margin: '15.00',
+    discount: '0.00',
+    vat: '19.00',
+    marginMode: 'markup',
+    unitPrice: '0.0000',
+    unitPriceEdited: false,
+    discountEdited: false,
+    isNew: true,
+  }
+}
+
+function parsePercent(
+  raw: string,
+  {
+    allowZero,
+    strictBelowHundred = false,
+    max = 100,
+  }: { allowZero: boolean; strictBelowHundred?: boolean; max?: number },
+): number | null {
+  const normalized = raw.trim().replace(',', '.')
+  if (!/^\d+(?:\.\d{1,4})?$/.test(normalized)) {
+    return null
+  }
+  const value = Number.parseFloat(normalized)
+  if (!Number.isFinite(value) || (!allowZero && value === 0)) {
+    return null
+  }
+  if (value > max || (strictBelowHundred && value >= 100)) {
+    return null
+  }
+  return value
 }
 
 export function EditOfferDialog({
@@ -78,33 +192,132 @@ export function EditOfferDialog({
   const [lines, setLines] = React.useState<LineDraft[]>(() =>
     offer.lines
       .filter((line) => line.position_number !== 'FREIGHT' && line.position_number !== 'PALLET')
-      .map((line) => ({
-        lineId: line.id,
-        position: line.position_number,
-        description: line.description,
-        quantity: line.quantity,
-        margin: percentInput(line.margin_rate),
-        vat: percentInput(line.vat_rate),
-        cost: line.cost_unit_price_net,
-      })),
+      .map(lineToDraft),
   )
+  const [removedLineIds, setRemovedLineIds] = React.useState<string[]>([])
   const [error, setError] = React.useState<string | null>(null)
 
-  const updateLine = (lineId: string, patch: Partial<LineDraft>): void => {
+  const updateLine = (key: string, patch: Partial<LineDraft>): void => {
     setLines((current) =>
-      current.map((line) => (line.lineId === lineId ? { ...line, ...patch } : line)),
+      current.map((line) => (line.key === key ? { ...line, ...patch } : line)),
     )
+  }
+
+  const recalculateUnitPrice = (line: LineDraft, patch: Partial<LineDraft>): LineDraft => {
+    const updated = { ...line, ...patch, unitPriceEdited: false }
+    const computed = computeUnitPrice(updated)
+    return {
+      ...updated,
+      unitPrice: Number.isFinite(computed) ? computed.toFixed(4) : line.unitPrice,
+    }
+  }
+
+  const addLine = (): void => {
+    setLines((current) => {
+      const positions = new Set(current.map((line) => line.position))
+      return [...current, newLineDraft(current.length + 1, positions)]
+    })
+  }
+
+  const removeLine = (line: LineDraft): void => {
+    if (lines.length <= 1) {
+      return
+    }
+    if (line.lineId !== null) {
+      setRemovedLineIds((current) =>
+        current.includes(line.lineId as string) ? current : [...current, line.lineId as string],
+      )
+    }
+    setLines((current) => current.filter((entry) => entry.key !== line.key))
   }
 
   const save = useMutation({
     mutationFn: async () => {
-      const linePayload: OfferLineUpdateRequest[] = lines.map((line) => ({
-        line_id: line.lineId,
-        position_number: line.position,
-        margin_rate: (Number.parseFloat(line.margin) / 100).toFixed(4),
-        vat_rate: (Number.parseFloat(line.vat) / 100).toFixed(4),
-        quantity: line.quantity,
-      }))
+      const uniquePositions = new Set<string>()
+      const linePayload: OfferLineUpdateRequest[] = []
+      const addPayload: OfferLineCreateRequest[] = []
+      let lineNumber = 0
+      for (const line of lines) {
+        lineNumber += 1
+        const position = line.position.trim()
+        if (position.length === 0) {
+          throw new Error(`Line ${lineNumber}: enter a position number.`)
+        }
+        if (uniquePositions.has(position)) {
+          throw new Error(`Line ${lineNumber}: position ${position} is duplicated.`)
+        }
+        uniquePositions.add(position)
+        const description = line.description.trim()
+        if (description.length === 0) {
+          throw new Error(`Line ${lineNumber}: enter a description.`)
+        }
+        const quantity = Number.parseFloat(line.quantity)
+        if (!Number.isFinite(quantity) || quantity <= 0) {
+          throw new Error(`Line ${lineNumber}: enter a positive quantity.`)
+        }
+        const gross = line.marginMode === 'gross'
+        const margin = parsePercent(line.margin, {
+          allowZero: true,
+          strictBelowHundred: gross,
+          max: gross ? 100 : 500,
+        })
+        if (margin === null) {
+          throw new Error(
+            gross
+              ? `Line ${lineNumber}: gross margin must be between 0 and below 100 %.`
+              : `Line ${lineNumber}: margin must be between 0 and 500 %.`,
+          )
+        }
+        const vat = parsePercent(line.vat, { allowZero: true })
+        if (vat === null) {
+          throw new Error(`Line ${lineNumber}: VAT must be between 0 and 100 %.`)
+        }
+        const discount = parsePercent(line.discount, { allowZero: true })
+        if (discount === null) {
+          throw new Error(`Line ${lineNumber}: discount must be between 0 and 100 %.`)
+        }
+        if (line.isNew) {
+          const cost = Number.parseFloat(line.cost)
+          if (!Number.isFinite(cost) || cost < 0) {
+            throw new Error(`Line ${lineNumber}: enter a non-negative supplier cost.`)
+          }
+          addPayload.push({
+            position_number: position,
+            description,
+            quantity: quantity.toFixed(4),
+            unit: line.unit,
+            cost_unit_price_net: cost.toFixed(4),
+            margin_rate: (margin / 100).toFixed(4),
+            margin_mode: line.marginMode,
+            discount_rate: (discount / 100).toFixed(4),
+            vat_rate: (vat / 100).toFixed(4),
+          })
+          continue
+        }
+        const update: OfferLineUpdateRequest = {
+          line_id: line.lineId,
+          position_number: position,
+          vat_rate: (vat / 100).toFixed(4),
+          quantity: line.quantity.trim(),
+        }
+        if (line.unitPriceEdited) {
+          const typedPrice = Number.parseFloat(line.unitPrice)
+          if (!Number.isFinite(typedPrice) || typedPrice < 0) {
+            throw new Error(`Line ${lineNumber}: enter a non-negative unit price.`)
+          }
+          update.unit_price_net = typedPrice.toFixed(4)
+          if (line.discountEdited) {
+            update.discount_rate = (discount / 100).toFixed(4)
+          }
+        } else {
+          update.margin_rate = (margin / 100).toFixed(4)
+          if (line.discountEdited) {
+            update.discount_rate = (discount / 100).toFixed(4)
+          }
+        }
+        linePayload.push(update)
+      }
+
       const parsedPallets = Number.parseInt(palletCount, 10)
       return updateDraftOffer(offer.id, {
         customer_name: customerName.trim(),
@@ -114,6 +327,8 @@ export function EditOfferDialog({
         pallet_unit_net: palletUnit,
         pallet_count: Number.isFinite(parsedPallets) ? Math.max(0, parsedPallets) : 0,
         lines: linePayload,
+        ...(addPayload.length > 0 ? { add_lines: addPayload } : {}),
+        ...(removedLineIds.length > 0 ? { remove_line_ids: removedLineIds } : {}),
       })
     },
     onSuccess: async (result) => {
@@ -132,7 +347,7 @@ export function EditOfferDialog({
 
   return (
     <Dialog open onOpenChange={(open) => (!open ? onClose() : undefined)}>
-      <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-3xl">
+      <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-5xl">
         <DialogHeader>
           <DialogTitle>Edit draft offer {offer.offer_number}</DialogTitle>
           <DialogDescription>
@@ -197,65 +412,234 @@ export function EditOfferDialog({
           </div>
         </div>
 
-        <div className="mt-4 overflow-x-auto rounded-md border border-border">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Pos.</TableHead>
-                <TableHead>Description</TableHead>
-                <TableHead>Qty</TableHead>
-                <TableHead>Margin %</TableHead>
-                <TableHead>VAT %</TableHead>
-                <TableHead className="text-right">Unit price</TableHead>
-                <TableHead className="text-right">Total</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {lines.map((line) => {
-                const preview = previewLine(line)
-                return (
-                  <TableRow key={line.lineId}>
-                    <TableCell className="text-xs">{line.position}</TableCell>
-                    <TableCell className="min-w-40 text-xs">{line.description}</TableCell>
-                    <TableCell>
-                      <Input
-                        aria-label={`Quantity for ${line.position}`}
-                        className="h-8 w-24"
-                        value={line.quantity}
-                        onChange={(event) =>
-                          updateLine(line.lineId, { quantity: event.target.value })
-                        }
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <Input
-                        aria-label={`Margin for ${line.position}`}
-                        className="h-8 w-20"
-                        value={line.margin}
-                        onChange={(event) =>
-                          updateLine(line.lineId, { margin: event.target.value })
-                        }
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <Input
-                        aria-label={`VAT for ${line.position}`}
-                        className="h-8 w-20"
-                        value={line.vat}
-                        onChange={(event) => updateLine(line.lineId, { vat: event.target.value })}
-                      />
-                    </TableCell>
-                    <TableCell className="text-right text-xs">
-                      {formatCurrency(preview.unitPrice, offer.currency)}
-                    </TableCell>
-                    <TableCell className="text-right text-xs">
-                      {formatCurrency(preview.total, offer.currency)}
-                    </TableCell>
-                  </TableRow>
-                )
-              })}
-            </TableBody>
-          </Table>
+        <div className="mt-4 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-sm font-medium">Offer lines</p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={addLine}
+              disabled={save.isPending}
+            >
+              <Plus />
+              Add line
+            </Button>
+          </div>
+          <div className="overflow-x-auto rounded-md border border-border">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Pos.</TableHead>
+                  <TableHead>Description</TableHead>
+                  <TableHead>Qty</TableHead>
+                  <TableHead>Unit</TableHead>
+                  <TableHead>Cost</TableHead>
+                  <TableHead>Margin %</TableHead>
+                  <TableHead>Discount %</TableHead>
+                  <TableHead>VAT %</TableHead>
+                  <TableHead className="text-right">Unit price</TableHead>
+                  <TableHead className="text-right">Total</TableHead>
+                  <TableHead>Remove</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {lines.map((line, index) => {
+                  const preview = previewLine(line)
+                  const displayPosition = line.position.trim() || `new-${index + 1}`
+                  return (
+                    <TableRow key={line.key}>
+                      <TableCell className="text-xs">
+                        {line.isNew ? (
+                          <>
+                            <Label htmlFor={`edit-line-position-${line.key}`} className="sr-only">
+                              Position for new line {index + 1}
+                            </Label>
+                            <Input
+                              id={`edit-line-position-${line.key}`}
+                              aria-label={`Position for new line ${index + 1}`}
+                              className="h-8 w-20"
+                              value={line.position}
+                              onChange={(event) =>
+                                updateLine(line.key, { position: event.target.value })
+                              }
+                              disabled={save.isPending}
+                            />
+                          </>
+                        ) : (
+                          displayPosition
+                        )}
+                      </TableCell>
+                      <TableCell className="min-w-40 text-xs">
+                        {line.isNew ? (
+                          <>
+                            <Label htmlFor={`edit-line-description-${line.key}`} className="sr-only">
+                              Description for new line {index + 1}
+                            </Label>
+                            <Input
+                              id={`edit-line-description-${line.key}`}
+                              aria-label={`Description for new line ${index + 1}`}
+                              className="h-8 min-w-40"
+                              value={line.description}
+                              onChange={(event) =>
+                                updateLine(line.key, { description: event.target.value })
+                              }
+                              disabled={save.isPending}
+                            />
+                          </>
+                        ) : (
+                          line.description
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <Input
+                          aria-label={`Quantity for ${displayPosition}`}
+                          className="h-8 w-24"
+                          value={line.quantity}
+                          onChange={(event) =>
+                            updateLine(line.key, { quantity: event.target.value })
+                          }
+                          disabled={save.isPending}
+                        />
+                      </TableCell>
+                      <TableCell className="text-xs">
+                        {line.isNew ? (
+                          <Select
+                            value={line.unit}
+                            onValueChange={(value) =>
+                              updateLine(line.key, { unit: value as UnitOfMeasure })
+                            }
+                            disabled={save.isPending}
+                          >
+                            <SelectTrigger
+                              aria-label={`Unit for new line ${index + 1}`}
+                              className="h-8 w-28"
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {UNITS.map((unit) => (
+                                <SelectItem key={unit} value={unit}>
+                                  {unit}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        ) : (
+                          line.unit
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        {line.isNew ? (
+                          <Input
+                            aria-label={`Cost for new line ${index + 1}`}
+                            className="h-8 w-24"
+                            inputMode="decimal"
+                            value={line.cost}
+                            onChange={(event) => {
+                              setLines((current) =>
+                                current.map((entry) =>
+                                  entry.key === line.key
+                                    ? recalculateUnitPrice(entry, { cost: event.target.value })
+                                    : entry,
+                                ),
+                              )
+                            }}
+                            disabled={save.isPending}
+                          />
+                        ) : (
+                          <span className="text-xs">
+                            {formatCurrency(line.cost, offer.currency)}
+                          </span>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <Input
+                          aria-label={`Margin for ${displayPosition}`}
+                          className="h-8 w-20"
+                          value={line.margin}
+                          onChange={(event) => {
+                            setLines((current) =>
+                              current.map((entry) =>
+                                entry.key === line.key
+                                  ? recalculateUnitPrice(entry, { margin: event.target.value })
+                                  : entry,
+                              ),
+                            )
+                          }}
+                          disabled={save.isPending}
+                        />
+                      </TableCell>
+                      <TableCell>
+                        <Input
+                          aria-label={`Discount for ${displayPosition}`}
+                          className="h-8 w-20"
+                          value={line.discount}
+                          onChange={(event) => {
+                            setLines((current) =>
+                              current.map((entry) =>
+                                entry.key === line.key
+                                  ? recalculateUnitPrice(entry, {
+                                      discount: event.target.value,
+                                      discountEdited: true,
+                                    })
+                                  : entry,
+                              ),
+                            )
+                          }}
+                          disabled={save.isPending}
+                        />
+                      </TableCell>
+                      <TableCell>
+                        <Input
+                          aria-label={`VAT for ${displayPosition}`}
+                          className="h-8 w-20"
+                          value={line.vat}
+                          onChange={(event) =>
+                            updateLine(line.key, { vat: event.target.value })
+                          }
+                          disabled={save.isPending}
+                        />
+                      </TableCell>
+                      <TableCell>
+                        <Input
+                          aria-label={`Unit price for ${displayPosition}`}
+                          className="h-8 w-28"
+                          inputMode="decimal"
+                          value={line.unitPrice}
+                          onChange={(event) =>
+                            updateLine(line.key, {
+                              unitPrice: event.target.value,
+                              unitPriceEdited: true,
+                            })
+                          }
+                          disabled={save.isPending}
+                        />
+                      </TableCell>
+                      <TableCell className="text-right text-xs">
+                        {formatCurrency(
+                          Number.isFinite(preview.total) ? preview.total.toFixed(2) : '0.00',
+                          offer.currency,
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          aria-label={`Remove line ${displayPosition}`}
+                          disabled={save.isPending || lines.length <= 1}
+                          onClick={() => removeLine(line)}
+                        >
+                          <Trash2 />
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          </div>
         </div>
         <p className="text-xs text-muted-foreground">
           Current VAT split:{' '}
@@ -266,7 +650,8 @@ export function EditOfferDialog({
               ),
             ),
           ].join(', ')}
-          .
+          . Editing a unit price derives the matching margin on the server; existing line cost is
+          fixed and new lines use the entered supplier cost.
         </p>
 
         {error !== null ? (
@@ -279,7 +664,7 @@ export function EditOfferDialog({
           <Button type="button" variant="outline" onClick={onClose} disabled={save.isPending}>
             Cancel
           </Button>
-          <Button type="submit" onClick={() => save.mutate()} disabled={save.isPending}>
+          <Button type="button" onClick={() => save.mutate()} disabled={save.isPending}>
             {save.isPending ? <Loader2 className="animate-spin" /> : <Save />}
             Save draft
           </Button>

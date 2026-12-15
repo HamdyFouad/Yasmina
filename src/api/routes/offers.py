@@ -43,10 +43,11 @@ from src.models.enums import (
     AuditEventType,
     Currency,
     CustomerOfferStatus,
+    MarginMode,
     TenderStatus,
     UnitOfMeasure,
 )
-from src.models.schemas import CustomerOffer, CustomerOfferLine, q2, q4
+from src.models.schemas import CustomerOffer, CustomerOfferLine, q2
 from src.parsers.gaeb_parser import GaebExportError, write_x84
 from src.repositories.invoice_repository import InvoiceRepository
 from src.repositories.offer_repository import (
@@ -64,7 +65,18 @@ from src.services.email_accounts import (
     EmailNotFoundError,
     OutboundAttachment,
 )
-from src.services.offer_editing import OfferEditError, OfferLineEdit, edit_draft_offer
+from src.services.offer_editing import (
+    OfferEditError,
+    OfferLineCreate,
+    OfferLineEdit,
+    edit_draft_offer,
+)
+from src.services.pricing_service import (
+    PricingError,
+    apply_discount_rate,
+    calculate_unit_price,
+    combine_discount_rates,
+)
 from src.services.quotation_sync import queue_erpnext_document
 from src.services.tender_documents import TenderDocumentError, load_tender_document
 
@@ -166,16 +178,33 @@ async def create_offer(
     lines: list[CustomerOfferLine] = []
     for payload_line in payload.lines:
         position = _unique_position(payload_line.position_number.strip(), used_positions)
+        line_mode = payload_line.margin_mode if payload_line.margin_mode is not None else payload.margin_mode
+        line_discount = combine_discount_rates(
+            payload_line.discount_rate if payload_line.discount_rate is not None else Decimal("0"),
+            payload.discount_rate,
+        )
         if payload_line.cost_unit_price_net is not None:
             cost = payload_line.cost_unit_price_net
             margin = payload_line.margin_rate if payload_line.margin_rate is not None else payload.margin_rate
-            expected_price = q4(cost * (Decimal(1) + margin))
+            try:
+                expected_price = apply_discount_rate(
+                    calculate_unit_price(cost, margin, margin_mode=line_mode),
+                    line_discount,
+                )
+            except PricingError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"line {position}: {exc}",
+                ) from exc
             if payload_line.unit_price_net is not None and payload_line.unit_price_net != expected_price:
+                formula = "cost/(1-margin)" if line_mode.value == "gross" else "cost*(1+margin)"
+                if line_discount:
+                    formula += "*(1-discount)"
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                     detail=(
                         f"line {position}: unit_price_net {payload_line.unit_price_net} does not "
-                        f"equal cost*(1+margin) = {expected_price}"
+                        f"equal {formula} = {expected_price}"
                     ),
                 )
             unit_price = expected_price
@@ -183,6 +212,8 @@ async def create_offer(
             assert payload_line.unit_price_net is not None
             cost = payload_line.unit_price_net
             margin = Decimal("0.0000")
+            line_mode = MarginMode.MARKUP
+            line_discount = Decimal("0.0000")
             unit_price = payload_line.unit_price_net
         lines.append(
             CustomerOfferLine(
@@ -192,6 +223,8 @@ async def create_offer(
                 unit=payload_line.unit,
                 cost_unit_price_net=cost,
                 margin_rate=margin,
+                margin_mode=line_mode,
+                discount_rate=line_discount,
                 unit_price_net=unit_price,
                 total_net=q2(payload_line.quantity * unit_price),
                 vat_rate=(payload_line.vat_rate if payload_line.vat_rate is not None else payload.vat_rate),
@@ -209,6 +242,8 @@ async def create_offer(
                 unit=UnitOfMeasure.STUECK,
                 cost_unit_price_net=amount,
                 margin_rate=Decimal("0.0000"),
+                margin_mode=MarginMode.MARKUP,
+                discount_rate=Decimal("0.0000"),
                 unit_price_net=amount,
                 total_net=amount,
                 vat_rate=payload.vat_rate,
@@ -225,6 +260,8 @@ async def create_offer(
                 unit=UnitOfMeasure.PALETTE,
                 cost_unit_price_net=pallet_price,
                 margin_rate=Decimal("0.0000"),
+                margin_mode=MarginMode.MARKUP,
+                discount_rate=Decimal("0.0000"),
                 unit_price_net=pallet_price,
                 total_net=q2(Decimal(payload.pallet_count) * pallet_price),
                 vat_rate=payload.vat_rate,
@@ -506,11 +543,27 @@ async def update_draft_offer(
             line_id=line.line_id,
             position_number=line.position_number,
             margin_rate=line.margin_rate,
+            margin_mode=line.margin_mode,
+            discount_rate=line.discount_rate,
             vat_rate=line.vat_rate,
             unit_price_net=line.unit_price_net,
             quantity=line.quantity,
         )
         for line in payload.lines
+    ]
+    line_creates = [
+        OfferLineCreate(
+            position_number=line.position_number,
+            description=line.description,
+            quantity=line.quantity,
+            unit=line.unit,
+            cost_unit_price_net=line.cost_unit_price_net,
+            margin_rate=line.margin_rate,
+            margin_mode=line.margin_mode,
+            discount_rate=line.discount_rate,
+            vat_rate=line.vat_rate,
+        )
+        for line in payload.add_lines
     ]
     try:
         updated = edit_draft_offer(
@@ -524,6 +577,9 @@ async def update_draft_offer(
             pallet_unit_net=payload.pallet_unit_net,
             pallet_count=payload.pallet_count,
             lines=line_edits,
+            add_lines=line_creates,
+            remove_line_ids=payload.remove_line_ids,
+            remove_positions=payload.remove_positions,
         )
     except (OfferEditError, ValueError) as exc:
         raise HTTPException(

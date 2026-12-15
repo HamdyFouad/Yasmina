@@ -333,6 +333,18 @@ def test_finalized_thickness_margin_and_source_format_shape() -> None:
     assert offers.c.margin_rate.type.scale == 4
     assert lines.c.margin_rate.type.precision == 6
     assert lines.c.margin_rate.type.scale == 4
+    assert lines.c.margin_mode.nullable is False
+    assert lines.c.discount_rate.type.precision == 6
+    assert lines.c.discount_rate.type.scale == 4
+    assert {
+        "ck_customer_offer_lines_margin_mode_valid",
+        "ck_customer_offer_lines_gross_margin_valid",
+        "ck_customer_offer_lines_discount_rate_range",
+    } <= {constraint.name for constraint in lines.constraints}
+    assert "ix_quotation_sync_jobs_reference_id" in {
+        index.name for index in Base.metadata.tables["quotation_sync_jobs"].indexes
+    }
+    assert "fk_customer_offers_parent_offer_id" in {constraint.name for constraint in offers.constraints}
     assert "ck_tenders_source_format_valid" in {constraint.name for constraint in tenders.constraints}
     four_eyes = next(
         constraint for constraint in offers.constraints if constraint.name == "ck_customer_offers_four_eyes"

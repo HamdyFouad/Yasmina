@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from src.models.enums import (
     CustomerOfferStatus,
     GloveSize,
+    MarginMode,
     MaterialType,
     ProcurementProcedure,
     StandardizedColor,
@@ -109,6 +110,40 @@ def make_offer_line(**overrides: object) -> CustomerOfferLine:
     }
     data.update(overrides)
     return CustomerOfferLine(**data)
+
+
+def test_offer_line_validates_gross_margin_and_discount_prices() -> None:
+    gross = make_offer_line(
+        cost_unit_price_net=Decimal("100.0000"),
+        margin_rate=Decimal("0.2000"),
+        margin_mode=MarginMode.GROSS,
+        unit_price_net=Decimal("125.0000"),
+        total_net=Decimal("1250.00"),
+    )
+    assert gross.margin_mode is MarginMode.GROSS
+
+    discounted = make_offer_line(
+        margin_rate=Decimal("0.2000"),
+        discount_rate=Decimal("0.1000"),
+        unit_price_net=Decimal("10.8000"),
+        total_net=Decimal("108.00"),
+    )
+    assert discounted.discount_rate == Decimal("0.1000")
+
+    with pytest.raises(ValidationError, match="gross margin_rate"):
+        make_offer_line(
+            margin_rate=Decimal("1.0000"),
+            margin_mode=MarginMode.GROSS,
+            unit_price_net=Decimal("1.0000"),
+            total_net=Decimal("10.00"),
+        )
+    with pytest.raises(ValidationError, match="cost\\*\\(1\\+margin\\)\\*\\(1-discount\\)"):
+        make_offer_line(
+            margin_rate=Decimal("0.2000"),
+            discount_rate=Decimal("0.1000"),
+            unit_price_net=Decimal("12.0000"),
+            total_net=Decimal("120.00"),
+        )
 
 
 def make_offer(**overrides: object) -> CustomerOffer:

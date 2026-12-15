@@ -32,6 +32,7 @@ from src.repositories.supplier_quote_repository import (
 )
 from src.repositories.tender_repository import StoredTender, TenderRepository
 from src.services.audit_service import AuditService, AuditServiceError
+from src.services.quote_packaging import merge_packaging_attributes
 
 __all__ = ["router"]
 
@@ -259,7 +260,15 @@ async def update_supplier_quote(
                     gtin=existing_line.gtin if existing_line is not None else None,
                     delivery_days=line.delivery_days,
                     notes=line.notes,
-                    attributes=dict(existing_line.attributes) if existing_line is not None else {},
+                    attributes=(
+                        merge_packaging_attributes(existing_line.attributes, line.attributes)
+                        if existing_line is not None and line.attributes is not None
+                        else (
+                            dict(line.attributes)
+                            if line.attributes is not None
+                            else (dict(existing_line.attributes) if existing_line is not None else {})
+                        )
+                    ),
                     is_accepted=existing_line.is_accepted if existing_line is not None else False,
                     accepted_at=existing_line.accepted_at if existing_line is not None else None,
                 )

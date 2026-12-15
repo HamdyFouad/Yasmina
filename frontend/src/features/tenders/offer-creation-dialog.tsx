@@ -29,6 +29,7 @@ import { fetchSupplierQuotes } from '@/lib/sourcing-api'
 import { formatCurrency, formatPercent, formatQuantity } from '@/lib/utils'
 import type {
   CustomerOffer,
+  MarginMode,
   OfferVatSplit,
   SupplierQuote,
   SupplierQuoteLine,
@@ -47,6 +48,8 @@ interface OfferForm {
   customerName: string
   validUntil: string
   marginPercent: string
+  marginMode: MarginMode
+  orderDiscountPercent: string
   vatRate: string
   freight: string
   palletUnit: string
@@ -68,6 +71,7 @@ interface FormErrors {
   customerName?: string
   validUntil?: string
   margin?: string
+  discount?: string
   freight?: string
   palletUnit?: string
   palletCount?: string
@@ -79,6 +83,7 @@ const FIELD_ORDER = [
   'customerName',
   'validUntil',
   'margin',
+  'discount',
   'freight',
   'palletUnit',
   'palletCount',
@@ -327,6 +332,8 @@ export function OfferCreationDialog({
     customerName: tender.client_name,
     validUntil: isoDateAfterDays(30),
     marginPercent: '15',
+    marginMode: 'markup',
+    orderDiscountPercent: '0',
     vatRate: String(tender.vat_rate),
     freight: '0.00',
     palletUnit: '0.00',
@@ -336,6 +343,7 @@ export function OfferCreationDialog({
     Object.fromEntries(tender.items.map((item) => [item.id, ''])),
   )
   const [lineMargins, setLineMargins] = React.useState<Record<string, string>>({})
+  const [lineDiscounts, setLineDiscounts] = React.useState<Record<string, string>>({})
   const [lineVats, setLineVats] = React.useState<Record<string, string>>({})
   const [lineQuantities, setLineQuantities] = React.useState<Record<string, string>>({})
   const [roundToMoq, setRoundToMoq] = React.useState(false)
@@ -374,6 +382,7 @@ export function OfferCreationDialog({
   }, [costs, quoteLines, tender.items])
 
   const margin = parseDecimal(form.marginPercent, 2, { allowZero: true })
+  const orderDiscount = parseDecimal(form.orderDiscountPercent, 2, { allowZero: true })
   const freight = parseDecimal(form.freight, 2, { allowZero: true })
   const palletUnit = parseDecimal(form.palletUnit, 2, { allowZero: true })
   const palletCount = parseInteger(form.palletCount)
@@ -396,8 +405,15 @@ export function OfferCreationDialog({
     ...(!validDate ? { validUntil: 'Choose a valid validity date.' } : {}),
     ...(margin === null
       ? { margin: 'Enter a margin between 0 and 500 % with up to two decimals.' }
-      : margin.amount > 500
-        ? { margin: 'The margin must be 500 % or less.' }
+      : form.marginMode === 'gross' && margin.amount >= 100
+        ? { margin: 'Gross margin must be less than 100 %.' }
+        : margin.amount > 500
+          ? { margin: 'The margin must be 500 % or less.' }
+          : {}),
+    ...(orderDiscount === null
+      ? { discount: 'Enter a discount between 0 and 100 % with up to two decimals.' }
+      : orderDiscount.amount > 100
+        ? { discount: 'The discount must be 100 % or less.' }
         : {}),
     ...(freight === null ? { freight: 'Enter a freight amount of 0.00 or more.' } : {}),
     ...(palletUnit === null ? { palletUnit: 'Enter a pallet unit price of 0.00 or more.' } : {}),
@@ -409,10 +425,21 @@ export function OfferCreationDialog({
     Object.keys(errors.costs).length > 0
   const invalidLineOverride = tender.items.some((item) => {
     const marginText = lineMargins[item.id]?.trim()
+    const discountText = lineDiscounts[item.id]?.trim()
     const vatText = lineVats[item.id]?.trim()
     const quantityText = lineQuantities[item.id]?.trim().replace(',', '.')
+    const lineMarginNumber = Number(marginText)
     return (
-      (marginText !== undefined && marginText !== '' && !Number.isFinite(Number(marginText))) ||
+      (marginText !== undefined &&
+        marginText !== '' &&
+        (!Number.isFinite(lineMarginNumber) ||
+          lineMarginNumber < 0 ||
+          (form.marginMode === 'gross' && lineMarginNumber >= 100))) ||
+      (discountText !== undefined &&
+        discountText !== '' &&
+        (!Number.isFinite(Number(discountText)) ||
+          Number(discountText) < 0 ||
+          Number(discountText) > 100)) ||
       (vatText !== undefined && vatText !== '' && !['0', '0.00', '0.07', '0.19', '7', '19'].includes(vatText)) ||
       (quantityText !== undefined &&
         quantityText !== '' &&
@@ -423,15 +450,17 @@ export function OfferCreationDialog({
     () =>
       tender.items.flatMap((item) => {
         const marginText = lineMargins[item.id]?.trim()
+        const discountText = lineDiscounts[item.id]?.trim()
         const vatText = lineVats[item.id]?.trim()
         const quantityText = lineQuantities[item.id]?.trim().replace(',', '.')
-        if (!marginText && !vatText && !quantityText) {
+        if (!marginText && !discountText && !vatText && !quantityText) {
           return []
         }
         return [
           {
             tender_item_id: item.id,
             ...(marginText ? { margin_rate: (Number(marginText) / 100).toFixed(4) } : {}),
+            ...(discountText ? { discount_rate: (Number(discountText) / 100).toFixed(4) } : {}),
             ...(vatText
               ? {
                   vat_rate:
@@ -444,9 +473,10 @@ export function OfferCreationDialog({
           },
         ]
       }),
-    [tender.items, lineMargins, lineVats, lineQuantities],
+    [tender.items, lineMargins, lineDiscounts, lineVats, lineQuantities],
   )
   const marginValue = margin?.value ?? null
+  const orderDiscountValue = orderDiscount?.value ?? null
   const freightValue = freight?.value ?? null
   const palletUnitValue = palletUnit?.value ?? null
   const payload = React.useMemo<PricePayload | null>(() => {
@@ -454,6 +484,7 @@ export function OfferCreationDialog({
       hasErrors ||
       invalidLineOverride ||
       marginValue === null ||
+      orderDiscountValue === null ||
       freightValue === null ||
       palletUnitValue === null ||
       palletCount === null
@@ -508,6 +539,8 @@ export function OfferCreationDialog({
         offer_number: form.offerNumber.trim(),
         valid_until: form.validUntil,
         margin_rate: (Number.parseFloat(marginValue) / 100).toFixed(4),
+        margin_mode: form.marginMode,
+        discount_rate: (Number.parseFloat(orderDiscountValue) / 100).toFixed(4),
         vat_rate: form.vatRate,
         ...(tender.client_contact_email !== null
           ? { customer_contact_email: tender.client_contact_email }
@@ -521,6 +554,7 @@ export function OfferCreationDialog({
     }
   }, [
     form.customerName,
+    form.marginMode,
     form.offerNumber,
     form.validUntil,
     form.vatRate,
@@ -529,6 +563,7 @@ export function OfferCreationDialog({
     lineOverrides,
     roundToMoq,
     marginValue,
+    orderDiscountValue,
     freightValue,
     palletUnitValue,
     palletCount,
@@ -633,6 +668,76 @@ export function OfferCreationDialog({
 
   const authoritative = payload !== null ? preview.data : undefined
   const vatBreakdown = authoritative !== undefined ? formatVatBreakdown(authoritative.offer) : []
+  const previewRows = React.useMemo(() => {
+    if (authoritative === undefined) {
+      return []
+    }
+    const previews = authoritative.line_previews ?? []
+    if (previews.length > 0) {
+      return previews.map((line) => {
+        const item = tender.items.find((entry) => entry.id === line.tender_item_id)
+        const requested = Number.parseFloat(line.requested_quantity)
+        const billed = Number.parseFloat(line.billed_quantity)
+        const changed = Number.isFinite(requested) && Number.isFinite(billed) && requested !== billed
+        const rules = [
+          line.moq !== null ? `MOQ ${formatQuantity(line.moq)}` : null,
+          line.pack_size !== null ? `pack ${line.pack_size}` : null,
+        ].filter((rule): rule is string => rule !== null)
+        const ruleLabel = rules.length > 0 ? ` (${rules.join(', ')})` : ''
+        return {
+          key: `${line.position_number}-${line.tender_item_id}`,
+          position: line.position_number,
+          description: item?.short_text ?? line.description,
+          unit: item?.unit ?? ('STUECK' as const),
+          requested: line.requested_quantity,
+          billed: line.billed_quantity,
+          changed,
+          appliedTier:
+            line.applied_tier_quantity !== null
+              ? `Tier from ${formatQuantity(line.applied_tier_quantity)} · ${formatCurrency(line.cost_unit_price_net, tender.currency)}`
+              : `Base price · ${formatCurrency(line.cost_unit_price_net, tender.currency)}`,
+          rounding: changed
+            ? `MOQ-rounded${ruleLabel}`
+            : rules.length > 0
+              ? `Within MOQ/pack${ruleLabel}`
+              : 'No rounding',
+          unitPrice: line.unit_price_net,
+          discount: line.discount_rate,
+        }
+      })
+    }
+    const offerLines = authoritative.offer.lines ?? []
+    return offerLines
+      .filter((line) => line.position_number !== 'FREIGHT' && line.position_number !== 'PALLET')
+      .map((line) => {
+        const item = tender.items.find((entry) => entry.id === line.tender_item_id)
+        const quoteLine = item !== undefined ? quoteLines.get(item.id) : undefined
+        const billed = Number.parseFloat(line.quantity)
+        const appliedTier = [...(quoteLine?.tiers ?? [])]
+          .sort(
+            (left, right) =>
+              Number.parseFloat(left.min_quantity) - Number.parseFloat(right.min_quantity),
+          )
+          .filter((tier) => Number.isFinite(billed) && billed >= Number.parseFloat(tier.min_quantity))
+          .at(-1)
+        return {
+          key: line.id,
+          position: line.position_number,
+          description: line.description,
+          unit: item?.unit ?? line.unit,
+          requested: null,
+          billed: line.quantity,
+          changed: false,
+          appliedTier:
+            appliedTier !== undefined
+              ? `Tier from ${formatQuantity(appliedTier.min_quantity)} · ${formatCurrency(appliedTier.unit_price_net, tender.currency)}`
+              : `Base price · ${formatCurrency(line.cost_unit_price_net, tender.currency)}`,
+          rounding: null,
+          unitPrice: line.unit_price_net,
+          discount: line.discount_rate ?? '0.0000',
+        }
+      })
+  }, [authoritative, quoteLines, tender.currency, tender.items])
 
   return (
     <Dialog open onOpenChange={(open) => (!open ? onClose() : undefined)}>
@@ -881,6 +986,9 @@ export function OfferCreationDialog({
                         Margin %
                       </th>
                       <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
+                        Discount %
+                      </th>
+                      <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
                         VAT %
                       </th>
                     </tr>
@@ -996,6 +1104,22 @@ export function OfferCreationDialog({
                           </td>
                           <td className="px-3 py-2 align-top">
                             <Input
+                              aria-label={`Discount override for ${item.position_number}`}
+                              className="w-20"
+                              inputMode="decimal"
+                              placeholder="0"
+                              value={lineDiscounts[item.id] ?? ''}
+                              onChange={(event) =>
+                                setLineDiscounts((current) => ({
+                                  ...current,
+                                  [item.id]: event.target.value,
+                                }))
+                              }
+                              disabled={create.isPending}
+                            />
+                          </td>
+                          <td className="px-3 py-2 align-top">
+                            <Input
                               aria-label={`VAT override for ${item.position_number}`}
                               className="w-20"
                               inputMode="decimal"
@@ -1022,9 +1146,39 @@ export function OfferCreationDialog({
               <legend className="text-sm font-semibold">Margin and surcharges</legend>
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <FieldShell
+                  id="offer-marginMode"
+                  label="Pricing mode"
+                  hint={
+                    form.marginMode === 'gross'
+                      ? 'Gross margin: price = cost / (1 - margin).'
+                      : 'Cost plus: price = cost * (1 + margin).'
+                  }
+                >
+                  {({ describedBy }) => (
+                    <Select
+                      value={form.marginMode}
+                      onValueChange={(value) => setField('marginMode', value as MarginMode)}
+                      disabled={create.isPending}
+                    >
+                      <SelectTrigger id="offer-marginMode" aria-describedby={describedBy}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="markup">Cost plus (markup)</SelectItem>
+                        <SelectItem value="gross">Gross margin</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  )}
+                </FieldShell>
+
+                <FieldShell
                   id="offer-margin"
                   label="Margin"
-                  hint="Percentage on top of the supplier cost."
+                  hint={
+                    form.marginMode === 'gross'
+                      ? 'Gross margin percentage (must be below 100 %).'
+                      : 'Percentage on top of the supplier cost.'
+                  }
                   required
                   error={fieldError('margin')}
                 >
@@ -1037,6 +1191,35 @@ export function OfferCreationDialog({
                         value={form.marginPercent}
                         onChange={(event) => setField('marginPercent', event.target.value)}
                         onBlur={() => markTouched('margin')}
+                        aria-invalid={invalid}
+                        aria-describedby={describedBy}
+                        autoComplete="off"
+                        disabled={create.isPending}
+                      />
+                      <span className="text-sm text-muted-foreground" aria-hidden="true">
+                        %
+                      </span>
+                    </div>
+                  )}
+                </FieldShell>
+
+                <FieldShell
+                  id="offer-discount"
+                  label="Order discount"
+                  hint="Optional discount applied to all item lines before VAT."
+                  error={fieldError('discount')}
+                >
+                  {({ describedBy, invalid }) => (
+                    <div className="flex items-center gap-2">
+                      <Input
+                        id="offer-discount"
+                        name="discount"
+                        inputMode="decimal"
+                        value={form.orderDiscountPercent}
+                        onChange={(event) =>
+                          setField('orderDiscountPercent', event.target.value)
+                        }
+                        onBlur={() => markTouched('discount')}
                         aria-invalid={invalid}
                         aria-describedby={describedBy}
                         autoComplete="off"
@@ -1209,6 +1392,71 @@ export function OfferCreationDialog({
                       ))}
                     </tbody>
                   </table>
+
+                  {previewRows.length > 0 ? (
+                    <div className="space-y-1">
+                      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                        Per-line pricing preview
+                      </p>
+                      <div className="overflow-x-auto">
+                        <table className="w-full min-w-[760px] border-collapse text-left text-sm">
+                          <caption className="sr-only">
+                            Per-line applied tier, billed quantity and rounding
+                          </caption>
+                          <thead>
+                            <tr className="border-b border-border">
+                              <th scope="col" className="py-1 text-xs font-medium uppercase">
+                                Pos.
+                              </th>
+                              <th scope="col" className="py-1 text-xs font-medium uppercase">
+                                Description
+                              </th>
+                              <th scope="col" className="py-1 text-xs font-medium uppercase">
+                                Billed quantity
+                              </th>
+                              <th scope="col" className="py-1 text-xs font-medium uppercase">
+                                Applied tier
+                              </th>
+                              <th scope="col" className="py-1 text-xs font-medium uppercase">
+                                Rounding
+                              </th>
+                              <th scope="col" className="py-1 text-right text-xs font-medium uppercase">
+                                Unit price
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {previewRows.map((row) => (
+                              <tr key={row.key} className="border-b border-border last:border-0">
+                                <td className="py-1 font-mono text-xs">{row.position}</td>
+                                <td className="py-1 text-xs">{row.description}</td>
+                                <td className="py-1 text-xs">
+                                  <span className="block font-medium">
+                                    {formatQuantity(row.billed)} {unitLabel(row.unit)}
+                                  </span>
+                                  {row.changed && row.requested !== null ? (
+                                    <span className="block text-[11px] text-muted-foreground">
+                                      Requested {formatQuantity(row.requested)}
+                                    </span>
+                                  ) : null}
+                                </td>
+                                <td className="py-1 text-xs">{row.appliedTier}</td>
+                                <td className="py-1 text-xs">{row.rounding ?? '—'}</td>
+                                <td className="py-1 text-right text-xs">
+                                  {formatCurrency(row.unitPrice, tender.currency)}
+                                  {Number.parseFloat(row.discount) > 0 ? (
+                                    <span className="block text-[11px] text-muted-foreground">
+                                      Discount {formatPercent(row.discount)}
+                                    </span>
+                                  ) : null}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  ) : null}
 
                   {authoritative.warnings.length > 0 ? (
                     <ul className="list-inside list-disc text-xs text-warning">

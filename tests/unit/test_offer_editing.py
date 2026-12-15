@@ -7,9 +7,14 @@ from decimal import Decimal
 
 import pytest
 
-from src.models.enums import CustomerOfferStatus, UnitOfMeasure
+from src.models.enums import CustomerOfferStatus, MarginMode, UnitOfMeasure
 from src.models.schemas import CustomerOffer, CustomerOfferLine, q2, q4
-from src.services.offer_editing import OfferEditError, OfferLineEdit, edit_draft_offer
+from src.services.offer_editing import (
+    OfferEditError,
+    OfferLineCreate,
+    OfferLineEdit,
+    edit_draft_offer,
+)
 
 EARLIER = datetime(2020, 1, 1, tzinfo=UTC)
 
@@ -23,17 +28,28 @@ def make_line(
     margin: str = "0.1500",
     vat: str = "0.1900",
     unit: UnitOfMeasure = UnitOfMeasure.KARTON,
+    margin_mode: MarginMode = MarginMode.MARKUP,
+    discount: str = "0.0000",
 ) -> CustomerOfferLine:
     quantity_value = Decimal(quantity)
     cost_value = Decimal(cost)
-    unit_price = q4(cost_value * (Decimal(1) + Decimal(margin)))
+    margin_value = Decimal(margin)
+    discount_value = Decimal(discount)
+    base = (
+        q4(cost_value / (Decimal(1) - margin_value))
+        if margin_mode is MarginMode.GROSS
+        else q4(cost_value * (Decimal(1) + margin_value))
+    )
+    unit_price = q4(base * (Decimal(1) - discount_value))
     return CustomerOfferLine(
         position_number=position,
         description=description,
         quantity=quantity_value,
         unit=unit,
         cost_unit_price_net=cost_value,
-        margin_rate=Decimal(margin),
+        margin_rate=margin_value,
+        margin_mode=margin_mode,
+        discount_rate=discount_value,
         unit_price_net=unit_price,
         total_net=q2(quantity_value * unit_price),
         vat_rate=Decimal(vat),
@@ -279,3 +295,105 @@ def test_edit_refuses_non_draft_offers() -> None:
 
     with pytest.raises(OfferEditError, match="only DRAFT offers"):
         edit_draft_offer(approved, customer_name="Changed")
+
+
+def test_edit_applies_gross_margin_mode_and_discount_to_draft_lines() -> None:
+    offer = make_offer(lines=[make_line(cost="100.0000", margin="0.0000")])
+
+    updated = edit_draft_offer(
+        offer,
+        lines=[
+            OfferLineEdit(
+                position_number="1.1",
+                margin_rate=Decimal("0.2000"),
+                margin_mode=MarginMode.GROSS,
+                discount_rate=Decimal("0.1000"),
+            )
+        ],
+    )
+
+    line = updated.lines[0]
+    assert line.margin_mode is MarginMode.GROSS
+    assert line.margin_rate == Decimal("0.2000")
+    assert line.discount_rate == Decimal("0.1000")
+    assert line.unit_price_net == Decimal("112.5000")
+    assert line.total_net == Decimal("1125.00")
+    assert updated.total_net == Decimal("1125.00")
+    assert updated.total_vat == Decimal("213.75")
+    assert updated.total_gross == Decimal("1338.75")
+
+
+def test_edit_adds_and_removes_draft_lines() -> None:
+    offer = make_offer(lines=[make_line(position="1.1"), make_line(position="1.2")])
+
+    added = edit_draft_offer(
+        offer,
+        add_lines=[
+            OfferLineCreate(
+                position_number="2.1",
+                description="Papierhandtücher",
+                quantity=Decimal("5"),
+                unit=UnitOfMeasure.PACK,
+                cost_unit_price_net=Decimal("20.0000"),
+                margin_rate=Decimal("0.2000"),
+                vat_rate=Decimal("0.0700"),
+            )
+        ],
+    )
+
+    positions = {line.position_number: line for line in added.lines}
+    assert set(positions) == {"1.1", "1.2", "2.1"}
+    assert positions["2.1"].unit_price_net == Decimal("24.0000")
+    assert positions["2.1"].total_net == Decimal("120.00")
+    assert added.total_net == Decimal("350.00")
+    assert added.total_vat == Decimal("52.10")  # 43.70 at 19 % + 8.40 at 7 %
+
+    updated = edit_draft_offer(
+        offer,
+        remove_positions=["1.2"],
+        add_lines=[
+            OfferLineCreate(
+                position_number="2.1",
+                description="Papierhandtücher",
+                quantity=Decimal("5"),
+                unit=UnitOfMeasure.PACK,
+                cost_unit_price_net=Decimal("20.0000"),
+                margin_rate=Decimal("0.2000"),
+            )
+        ],
+    )
+    assert {line.position_number for line in updated.lines} == {"1.1", "2.1"}
+
+    removed_by_id = edit_draft_offer(offer, remove_line_ids=[offer.lines[1].id])
+    assert [line.position_number for line in removed_by_id.lines] == ["1.1"]
+
+    with pytest.raises(OfferEditError, match="already exists"):
+        edit_draft_offer(
+            offer,
+            add_lines=[
+                OfferLineCreate(
+                    position_number="1.1",
+                    description="Duplicate",
+                    quantity=Decimal("1"),
+                    unit=UnitOfMeasure.STUECK,
+                    cost_unit_price_net=Decimal("1"),
+                )
+            ],
+        )
+    with pytest.raises(OfferEditError, match="reserved"):
+        edit_draft_offer(
+            offer,
+            add_lines=[
+                OfferLineCreate(
+                    position_number="FREIGHT",
+                    description="Reserved",
+                    quantity=Decimal("1"),
+                    unit=UnitOfMeasure.STUECK,
+                    cost_unit_price_net=Decimal("1"),
+                )
+            ],
+        )
+    with pytest.raises(OfferEditError, match="do not exist"):
+        edit_draft_offer(offer, remove_positions=["9.9"])
+    with pytest.raises(OfferEditError, match="at least one line"):
+        edit_draft_offer(offer, remove_positions=[line.position_number for line in offer.lines])

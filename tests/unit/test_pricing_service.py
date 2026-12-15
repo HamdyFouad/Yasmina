@@ -6,12 +6,14 @@ from decimal import Decimal
 
 import pytest
 
-from src.models.enums import UnitOfMeasure
+from src.models.enums import MarginMode, UnitOfMeasure
 from src.models.schemas import PriceTier, SupplierQuoteLine
 from src.services.pricing_service import (
     PricingError,
     PricingService,
+    apply_discount_rate,
     calculate_unit_price,
+    combine_discount_rates,
     round_quantity,
     select_tier_price,
 )
@@ -229,3 +231,57 @@ def test_round_to_moq_bills_the_rounded_quantity_in_the_offer_total() -> None:
     assert pricing.total_net == Decimal("517.50")
     assert pricing.total_vat == Decimal("98.33")
     assert pricing.total_gross == Decimal("615.83")
+
+
+def test_gross_margin_mode_uses_cost_over_one_minus_margin() -> None:
+    assert calculate_unit_price(Decimal("100"), Decimal("0.20"), margin_mode="gross") == Decimal("125.0000")
+    assert calculate_unit_price(Decimal("100"), Decimal("0.20")) == Decimal("120.0000")
+
+    service = PricingService()
+    line = make_line(unit_price_net=Decimal("100.0000"), quantity=Decimal("2.0000"))
+    priced = service.price_line(line, margin_rate=Decimal("0.20"), margin_mode=MarginMode.GROSS)
+
+    assert priced.margin_mode is MarginMode.GROSS
+    assert priced.unit_price_net == Decimal("125.0000")
+    assert priced.total_net == Decimal("250.00")
+
+    with pytest.raises(PricingError, match="gross margin_rate"):
+        calculate_unit_price(Decimal("100"), Decimal("1"), margin_mode="gross")
+    with pytest.raises(PricingError, match="margin_mode"):
+        calculate_unit_price(Decimal("100"), Decimal("0.1"), margin_mode="unknown")
+
+
+def test_discounts_apply_to_lines_and_leave_freight_and_pallets_untouched() -> None:
+    assert apply_discount_rate(Decimal("10.0000"), Decimal("0.10")) == Decimal("9.0000")
+    assert combine_discount_rates(Decimal("0.10"), Decimal("0.10")) == Decimal("0.1900")
+    assert combine_discount_rates(Decimal("0.10"), Decimal("0.20")) == Decimal("0.2800")
+    assert combine_discount_rates(Decimal("0"), Decimal("0")) == Decimal("0.0000")
+
+    line = make_line(unit_price_net=Decimal("10.0000"), quantity=Decimal("10.0000"))
+    service = PricingService()
+    pricing = service.price_offer(
+        [line],
+        margin_rate=Decimal("0.20"),
+        margin_mode="gross",
+        vat_rate=Decimal("0.19"),
+        discount_rate=Decimal("0.10"),
+        discounts=[Decimal("0.10")],
+        freight_flat_net=Decimal("25.00"),
+    )
+
+    # 10 / (1 - .20) = 12.50 list; combined discount 1 - .9*.9 = .19 -> 10.1250.
+    assert pricing.lines[0].unit_price_net == Decimal("10.1250")
+    assert pricing.lines[0].discount_rate == Decimal("0.1900")
+    assert pricing.lines[0].margin_mode is MarginMode.GROSS
+    assert pricing.lines[0].total_net == Decimal("101.25")
+    assert pricing.freight_net == Decimal("25.00")
+    assert pricing.total_net == Decimal("126.25")
+    assert pricing.total_vat == Decimal("23.99")
+    assert pricing.total_gross == Decimal("150.24")
+
+    with pytest.raises(PricingError, match="discounts length"):
+        service.price_offer([line], discounts=[Decimal("0.10"), Decimal("0.10")])
+    with pytest.raises(PricingError, match="discount_rate"):
+        service.price_offer([line], discount_rate=Decimal("1.10"))
+    with pytest.raises(PricingError, match="discount_rate"):
+        service.price_line(line, discount_rate=Decimal("-0.01"))

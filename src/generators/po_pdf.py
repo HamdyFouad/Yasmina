@@ -44,6 +44,7 @@ _STATUS_LABELS = {
     PurchaseOrderStatus.DRAFT: "Entwurf / Draft",
     PurchaseOrderStatus.SENT: "Versendet / Sent",
     PurchaseOrderStatus.CONFIRMED: "Bestätigt / Confirmed",
+    PurchaseOrderStatus.PARTIALLY_DELIVERED: "Teilgeliefert / Partially delivered",
     PurchaseOrderStatus.DELIVERED: "Geliefert / Delivered",
     PurchaseOrderStatus.CANCELLED: "Storniert / Cancelled",
 }

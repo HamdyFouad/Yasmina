@@ -25,6 +25,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { apiErrorMessage } from '@/lib/api-error'
 import { unitLabel } from '@/lib/labels'
 import { updateSupplierQuote } from '@/lib/sourcing-api'
+import { packagingFromAttributes, parsePackagingValues } from '@/features/tenders/packaging'
 import type {
   Currency,
   SupplierQuote,
@@ -63,9 +64,14 @@ interface LineForm {
   deliveryDays: string
   notes: string
   tiers: string
+  unitsPerPack: string
+  packsPerCarton: string
+  unitsPerPalette: string
+  metersPerRoll: string
 }
 
 function lineToForm(line: SupplierQuoteLine): LineForm {
+  const packaging = packagingFromAttributes(line.attributes)
   return {
     key: line.id,
     lineNumber: line.line_number,
@@ -81,6 +87,10 @@ function lineToForm(line: SupplierQuoteLine): LineForm {
     tiers: line.tiers
       .map((tier) => `${tier.min_quantity}=${tier.unit_price_net}`)
       .join(', '),
+    unitsPerPack: packaging.units_per_pack,
+    packsPerCarton: packaging.packs_per_carton,
+    unitsPerPalette: packaging.units_per_palette,
+    metersPerRoll: packaging.meters_per_roll,
   }
 }
 
@@ -264,6 +274,16 @@ export function EditSupplierQuoteDialog({
         )
         return
       }
+      const packaging = parsePackagingValues({
+        units_per_pack: line.unitsPerPack,
+        packs_per_carton: line.packsPerCarton,
+        units_per_palette: line.unitsPerPalette,
+        meters_per_roll: line.metersPerRoll,
+      })
+      if (packaging.error !== null) {
+        setFormError(`Position ${line.lineNumber}: ${packaging.error}`)
+        return
+      }
       payloadLines.push({
         line_number: line.lineNumber,
         description,
@@ -276,6 +296,7 @@ export function EditSupplierQuoteDialog({
         delivery_days: lineDays,
         notes: line.notes.trim().length > 0 ? line.notes.trim() : null,
         volume_tiers: tiers,
+        attributes: packaging.attributes,
       })
     }
 
@@ -416,7 +437,7 @@ export function EditSupplierQuoteDialog({
           <fieldset className="space-y-2">
             <legend className="text-sm font-semibold">Quote lines</legend>
             <div className="max-h-80 overflow-auto rounded-md border border-border">
-              <table className="w-full min-w-[1080px] border-collapse text-left text-sm">
+              <table className="w-full min-w-[1560px] border-collapse text-left text-sm">
                 <caption className="sr-only">Supplier quote lines to edit</caption>
                 <thead className="sticky top-0 z-10 bg-card">
                   <tr className="border-b border-border">
@@ -446,6 +467,18 @@ export function EditSupplierQuoteDialog({
                     </th>
                     <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
                       Volume tiers
+                    </th>
+                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
+                      Units/pack
+                    </th>
+                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
+                      Packs/carton
+                    </th>
+                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
+                      Units/palette
+                    </th>
+                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
+                      Meters/roll
                     </th>
                     <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
                       Notes
@@ -566,6 +599,58 @@ export function EditSupplierQuoteDialog({
                       </td>
                       <td className="px-3 py-2 align-top">
                         <Input
+                          aria-label={`Units per pack for position ${line.lineNumber}`}
+                          className="w-24"
+                          inputMode="numeric"
+                          placeholder="optional"
+                          value={line.unitsPerPack}
+                          onChange={(event) =>
+                            updateLine(line.key, { unitsPerPack: event.target.value })
+                          }
+                          disabled={update.isPending}
+                        />
+                      </td>
+                      <td className="px-3 py-2 align-top">
+                        <Input
+                          aria-label={`Packs per carton for position ${line.lineNumber}`}
+                          className="w-24"
+                          inputMode="numeric"
+                          placeholder="optional"
+                          value={line.packsPerCarton}
+                          onChange={(event) =>
+                            updateLine(line.key, { packsPerCarton: event.target.value })
+                          }
+                          disabled={update.isPending}
+                        />
+                      </td>
+                      <td className="px-3 py-2 align-top">
+                        <Input
+                          aria-label={`Units per palette for position ${line.lineNumber}`}
+                          className="w-24"
+                          inputMode="numeric"
+                          placeholder="optional"
+                          value={line.unitsPerPalette}
+                          onChange={(event) =>
+                            updateLine(line.key, { unitsPerPalette: event.target.value })
+                          }
+                          disabled={update.isPending}
+                        />
+                      </td>
+                      <td className="px-3 py-2 align-top">
+                        <Input
+                          aria-label={`Meters per roll for position ${line.lineNumber}`}
+                          className="w-24"
+                          inputMode="decimal"
+                          placeholder="optional"
+                          value={line.metersPerRoll}
+                          onChange={(event) =>
+                            updateLine(line.key, { metersPerRoll: event.target.value })
+                          }
+                          disabled={update.isPending}
+                        />
+                      </td>
+                      <td className="px-3 py-2 align-top">
+                        <Input
                           aria-label={`Notes for position ${line.lineNumber}`}
                           className="w-48"
                           value={line.notes}
@@ -592,7 +677,8 @@ export function EditSupplierQuoteDialog({
             </div>
             <p className="text-xs text-muted-foreground">
               Volume tiers use comma-separated <span className="font-mono">quantity=price</span>{' '}
-              pairs with increasing quantities.
+              pairs with increasing quantities. Packaging conversion factors store the auditable
+              unit factors used when pricing a tender in a different unit.
             </p>
           </fieldset>
 

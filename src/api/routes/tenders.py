@@ -1406,6 +1406,7 @@ async def price_tender(
     return {
         "offer": offer.model_dump(mode="json"),
         "warnings": result.get("warnings", []),
+        "line_previews": result.get("pricing_previews", []),
     }
 
 
@@ -1516,5 +1517,6 @@ async def run_tender_workflow(
         "triage": result.get("triage"),
         "errors": result.get("errors", []),
         "warnings": result.get("warnings", []),
+        "line_previews": result.get("pricing_previews", []),
         "exported_path": result.get("exported_path"),
     }

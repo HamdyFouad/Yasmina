@@ -947,6 +947,98 @@ def test_patch_draft_offer_recalculates_totals_and_audits(api: Any) -> None:
     assert api.audit.event_types() == [AuditEventType.OFFER_UPDATED]
 
 
+def test_patch_draft_offer_adds_removes_lines_and_edits_unit_price(api: Any) -> None:
+    draft = make_offer(offer_number="AN-2026-1100").model_copy(update={"owner": "sales-a"})
+    api.repository.offers[draft.offer_number] = draft
+
+    response = api.client.patch(
+        f"/api/v1/offers/{draft.id}",
+        json={
+            "add_lines": [
+                {
+                    "position_number": "2.1",
+                    "description": "Papierhandtücher",
+                    "quantity": "5",
+                    "unit": "PACK",
+                    "cost_unit_price_net": "20.0000",
+                    "margin_rate": "0.2000",
+                    "vat_rate": "0.0700",
+                }
+            ],
+            "remove_positions": ["1.1"],
+        },
+        headers=auth(SALES_A),
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()["offer"]
+    assert [line["position_number"] for line in body["lines"]] == ["2.1"]
+    line = body["lines"][0]
+    assert line["unit_price_net"] == "24.0000"
+    assert line["total_net"] == "120.00"
+    assert body["total_net"] == "120.00"
+    assert body["total_vat"] == "8.40"
+    assert body["total_gross"] == "128.40"
+
+    repriced = api.client.patch(
+        f"/api/v1/offers/{draft.id}",
+        json={"lines": [{"position_number": "2.1", "unit_price_net": "30.0000"}]},
+        headers=auth(SALES_A),
+    )
+    assert repriced.status_code == 200, repriced.text
+    repriced_body = repriced.json()["offer"]
+    repriced_line = repriced_body["lines"][0]
+    assert repriced_line["unit_price_net"] == "30.0000"
+    assert repriced_line["margin_rate"] == "0.5000"
+    assert repriced_line["total_net"] == "150.00"
+    assert repriced_body["total_net"] == "150.00"
+    assert repriced_body["total_vat"] == "10.50"
+    assert repriced_body["total_gross"] == "160.50"
+
+    gross = api.client.patch(
+        f"/api/v1/offers/{draft.id}",
+        json={
+            "lines": [
+                {
+                    "position_number": "2.1",
+                    "margin_mode": "gross",
+                    "margin_rate": "0.2500",
+                    "discount_rate": "0.1000",
+                }
+            ]
+        },
+        headers=auth(SALES_A),
+    )
+    assert gross.status_code == 200, gross.text
+    gross_line = gross.json()["offer"]["lines"][0]
+    assert gross_line["margin_mode"] == "gross"
+    assert gross_line["discount_rate"] == "0.1000"
+    assert gross_line["unit_price_net"] == "24.0000"
+
+    invalid_remove = api.client.patch(
+        f"/api/v1/offers/{draft.id}",
+        json={"remove_positions": ["9.9"]},
+        headers=auth(SALES_A),
+    )
+    assert invalid_remove.status_code == 422
+    assert "do not exist" in invalid_remove.text
+
+    invalid_gross = api.client.patch(
+        f"/api/v1/offers/{draft.id}",
+        json={
+            "lines": [
+                {
+                    "position_number": "2.1",
+                    "margin_mode": "gross",
+                    "margin_rate": "1.0000",
+                }
+            ]
+        },
+        headers=auth(SALES_A),
+    )
+    assert invalid_gross.status_code == 422
+
+
 def test_patch_draft_offer_rebuilds_freight_and_pallet_lines(api: Any) -> None:
     draft = make_offer(offer_number="AN-2026-1001").model_copy(update={"owner": "sales-a"})
     api.repository.offers[draft.offer_number] = draft

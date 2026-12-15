@@ -34,7 +34,11 @@ def make_settings() -> Settings:
     )
 
 
-def make_po() -> PurchaseOrderView:
+def make_po(
+    *,
+    status: str = "DRAFT",
+    received_quantity: Decimal = Decimal("0.0000"),
+) -> PurchaseOrderView:
     line = PurchaseOrderLineView(
         id="00000000-0000-4000-8000-000000000002",  # type: ignore[arg-type]
         purchase_order_id=PO_ID,  # type: ignore[arg-type]
@@ -46,7 +50,7 @@ def make_po() -> PurchaseOrderView:
         unit="KARTON",
         unit_price_net=Decimal("20.0000"),
         total_net=Decimal("200.00"),
-        received_quantity=Decimal("0.0000"),
+        received_quantity=received_quantity,
     )
     return PurchaseOrderView(
         id=PO_ID,  # type: ignore[arg-type]
@@ -57,7 +61,7 @@ def make_po() -> PurchaseOrderView:
         tender_id=None,
         supplier_quote_id=None,
         customer_offer_id=None,
-        status="DRAFT",
+        status=status,
         currency="EUR",
         order_date=date(2026, 2, 1),
         expected_delivery_date=date(2026, 2, 10),
@@ -115,3 +119,14 @@ def test_po_pdf_tolerates_a_missing_supplier_record() -> None:
     text = "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(content)).pages)
     assert "Hygiene Gross" in text
     assert "rfq@hygiene-gross.de" in text
+
+
+def test_po_pdf_renders_a_clear_partially_delivered_label() -> None:
+    content = build_purchase_order_pdf(
+        make_po(status="PARTIALLY_DELIVERED", received_quantity=Decimal("4.0000")),
+        make_supplier(),
+        make_settings(),
+    )
+
+    text = "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(content)).pages)
+    assert "Teilgeliefert / Partially delivered" in text
