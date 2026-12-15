@@ -231,6 +231,45 @@ def test_create_manual_tender_and_assign_owner_api() -> None:
         assert inactive.status_code == 422
 
 
+def test_bootstrap_admin_owner_selection_is_accepted_for_manual_and_conversion() -> None:
+    settings = _settings()
+    app = create_app(settings=settings, run_startup_checks=False)
+    repo = _FakeTenderRepo()
+    audit = _FakeAudit()
+    users = _FakeUserRepo()
+    users.users.pop("admin")
+    private_service = _FakePrivateService()
+    app.dependency_overrides[get_session] = lambda: _FakeSession()
+    app.dependency_overrides[get_tender_repository] = lambda: repo
+    app.dependency_overrides[get_audit_service] = lambda: audit
+    app.dependency_overrides[get_user_repository] = lambda: users
+    app.dependency_overrides[get_private_purchases_service] = lambda: private_service
+
+    client = TestClient(app)
+    with client:
+        manual = client.post(
+            "/api/v1/tenders",
+            headers=_auth_headers(settings, Role.ADMIN, "admin"),
+            json={
+                "title": "Bootstrap admin manual tender",
+                "buyer_name": "Hotel Muster GmbH",
+                "owner_id": "admin",
+                "positions": [{"pos_nr": "1", "short_text": "Müllsäcke", "quantity": "10", "unit": "Karton"}],
+            },
+        )
+        assert manual.status_code == 201, manual.text
+        assert manual.json()["tender"]["owner"] == "admin"
+
+        converted = client.post(
+            f"/api/v1/private-purchases/{private_service.opportunity_id}/convert-to-tender",
+            headers=_auth_headers(settings, Role.ADMIN, "admin"),
+            json={"owner_id": "admin"},
+        )
+        assert converted.status_code == 201, converted.text
+        assert converted.json()["tender"]["owner"] == "admin"
+        assert private_service.calls[-1]["owner"] == "admin"
+
+
 def test_convert_private_opportunity_to_tender_api() -> None:
     settings = _settings()
     app = create_app(settings=settings, run_startup_checks=False)

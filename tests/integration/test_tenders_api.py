@@ -580,6 +580,37 @@ def test_viewer_can_read_tenders_and_documents() -> None:
         assert document.status_code == 200
 
 
+def test_approver_can_read_tenders_and_documents() -> None:
+    client, repository, _, settings = make_client(owner="sales-b")
+    headers = auth(settings, "approver-user", [Role.APPROVER])
+    with client:
+        listed = client.get("/api/v1/tenders", headers=headers)
+        assert listed.status_code == 200, listed.text
+        assert repository.list_calls[-1]["owner"] is None
+
+        detail = client.get(f"/api/v1/tenders/{repository.stored.tender.id}", headers=headers)
+        assert detail.status_code == 200, detail.text
+
+        cpv = client.get("/api/v1/tenders/cpv-categories", headers=headers)
+        assert cpv.status_code == 200, cpv.text
+
+        document = client.get(
+            f"/api/v1/tenders/{repository.stored.tender.id}/document",
+            headers=headers,
+        )
+        assert document.status_code == 200, document.text
+
+        exported = client.get("/api/v1/tenders/export?format=xlsx", headers=headers)
+        assert exported.status_code == 200, exported.text
+
+        write = client.post(
+            "/api/v1/tenders/qualify-batch",
+            json={"force": False},
+            headers=headers,
+        )
+        assert write.status_code == 403
+
+
 def test_unknown_tender_and_missing_documents_return_404() -> None:
     client, _, _, settings = make_client()
     headers = auth(settings, "admin-user", [Role.ADMIN])

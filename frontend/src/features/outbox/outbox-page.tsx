@@ -78,10 +78,20 @@ function jobQuickLink(job: QuotationSyncJob): { to: string; label: string } | nu
     }
   }
   if (job.doctype === 'Purchase Order') {
-    return { to: '/procurement', label: `Open purchase order ${job.offer_number}` }
+    return job.reference_id !== null
+      ? {
+          to: `/procurement?po=${encodeURIComponent(job.reference_id)}`,
+          label: `Open purchase order ${job.offer_number}`,
+        }
+      : null
   }
   if (job.doctype === 'Purchase Invoice') {
-    return { to: '/procurement', label: `Open purchase invoice ${job.offer_number}` }
+    return job.reference_id !== null
+      ? {
+          to: `/procurement?supplier_invoice=${encodeURIComponent(job.reference_id)}`,
+          label: `Open purchase invoice ${job.offer_number}`,
+        }
+      : null
   }
   if (job.doctype === 'Sales Invoice') {
     if (job.reference_type === 'credit_note') {

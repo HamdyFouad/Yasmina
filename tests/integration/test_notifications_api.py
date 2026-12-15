@@ -29,7 +29,16 @@ class FakeSession:
 
 
 class FakeNotifications:
-    async def notifications(self) -> dict[str, Any]:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    async def notifications(
+        self,
+        *,
+        roles: frozenset[str] | None = None,
+        owner: str | None = None,
+    ) -> dict[str, Any]:
+        self.calls.append({"roles": roles, "owner": owner})
         return {
             "alerts": [
                 {
@@ -47,9 +56,10 @@ class FakeNotifications:
 
 
 def test_notification_center_is_available_to_sales_operators() -> None:
+    notifications = FakeNotifications()
     app = create_app(SETTINGS, run_startup_checks=False)
     app.dependency_overrides[get_session] = lambda: FakeSession()
-    app.dependency_overrides[get_notification_repository] = lambda: FakeNotifications()
+    app.dependency_overrides[get_notification_repository] = lambda: notifications
     client = TestClient(app)
     with client:
         admin = client.get("/api/v1/ops/notifications", headers=ADMIN)
@@ -63,3 +73,19 @@ def test_notification_center_is_available_to_sales_operators() -> None:
     assert viewer.status_code == 200
     assert sales.status_code == 200
     assert sales.json()["alerts"][0]["title"] == "Procurement exceptions"
+    assert notifications.calls[0] == {"roles": frozenset({"admin"}), "owner": None}
+    assert notifications.calls[1] == {"roles": frozenset({"viewer"}), "owner": None}
+    assert notifications.calls[2] == {"roles": frozenset({"sales"}), "owner": "sales"}
+
+
+def test_approver_notification_scope_passes_role_without_owner() -> None:
+    notifications = FakeNotifications()
+    app = create_app(SETTINGS, run_startup_checks=False)
+    app.dependency_overrides[get_session] = lambda: FakeSession()
+    app.dependency_overrides[get_notification_repository] = lambda: notifications
+    approver = {"Authorization": f"Bearer {create_access_token(SETTINGS, 'approver-user', [Role.APPROVER])}"}
+    client = TestClient(app)
+    with client:
+        response = client.get("/api/v1/ops/notifications", headers=approver)
+    assert response.status_code == 200
+    assert notifications.calls[-1] == {"roles": frozenset({"approver"}), "owner": None}

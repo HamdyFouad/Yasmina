@@ -272,11 +272,12 @@ def _is_sales_only(principal: Principal) -> bool:
         Role.SALES in principal.roles
         and Role.ADMIN not in principal.roles
         and Role.VIEWER not in principal.roles
+        and Role.APPROVER not in principal.roles
     )
 
 
 def _ensure_tender_access(tender: Tender, principal: Principal) -> None:
-    if Role.ADMIN in principal.roles:
+    if principal.has_any((Role.ADMIN, Role.APPROVER)):
         return
     if Role.SALES in principal.roles and tender.owner is not None and tender.owner != principal.sub:
         raise HTTPException(
@@ -381,7 +382,7 @@ async def list_tenders(
     select_all: bool | None = Query(default=None),
     sort_by: str | None = Query(default=None, pattern="^(fit_score_desc|newest)$"),
     repository: TenderRepository = Depends(get_tender_repository),
-    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.APPROVER, Role.ADMIN)),
 ) -> dict[str, Any]:
     """List tenders; sales users only see the tenders they own."""
 
@@ -422,7 +423,7 @@ async def list_tenders(
 
 @router.get("/cpv-categories")
 async def list_cpv_categories(
-    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.APPROVER, Role.ADMIN)),
 ) -> dict[str, Any]:
     """Return the hierarchical CPV category/code registry."""
 
@@ -451,7 +452,7 @@ async def export_tenders(
     sort_by: str | None = Query(default=None, pattern="^(fit_score_desc|newest)$"),
     repository: TenderRepository = Depends(get_tender_repository),
     audit: AuditService = Depends(get_audit_service),
-    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.APPROVER, Role.ADMIN)),
 ) -> Response:
     owner = principal.sub if _is_sales_only(principal) else None
     cpv = _cpv_selection(cpv_categories, cpv_codes, select_all)
@@ -538,7 +539,7 @@ async def qualify_tenders_batch(
 async def get_tender(
     tender_id: UUID,
     repository: TenderRepository = Depends(get_tender_repository),
-    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.APPROVER, Role.ADMIN)),
 ) -> dict[str, Any]:
     """Return one tender with its positions, documents and qualification."""
 
@@ -687,7 +688,7 @@ async def download_tender_document_file(
     repository: TenderRepository = Depends(get_tender_repository),
     storage: MinioObjectStorage = Depends(get_object_storage),
     audit: AuditService = Depends(get_audit_service),
-    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.APPROVER, Role.ADMIN)),
 ) -> Response:
     """Stream one clean tender document from object storage."""
 
@@ -771,7 +772,7 @@ async def preview_tender_document(
     tender_id: UUID,
     doc_id: UUID,
     repository: TenderRepository = Depends(get_tender_repository),
-    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.APPROVER, Role.ADMIN)),
 ) -> dict[str, Any]:
     """Describe how a document can be shown in the in-app viewer.
 
@@ -813,7 +814,7 @@ async def view_tender_document_file(
     repository: TenderRepository = Depends(get_tender_repository),
     storage: MinioObjectStorage = Depends(get_object_storage),
     audit: AuditService = Depends(get_audit_service),
-    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.APPROVER, Role.ADMIN)),
 ) -> Response:
     """Stream one clean document inline so it opens in the viewer, not on disk."""
 
@@ -871,7 +872,7 @@ async def download_all_tender_documents(
     repository: TenderRepository = Depends(get_tender_repository),
     storage: MinioObjectStorage = Depends(get_object_storage),
     audit: AuditService = Depends(get_audit_service),
-    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.APPROVER, Role.ADMIN)),
 ) -> StreamingResponse:
     """Stream all clean documents as one grouped ZIP archive."""
 
@@ -1014,13 +1015,19 @@ async def create_manual_tender(
     if payload.owner_id is not None and principal.has_any((Role.ADMIN,)):
         target = await users.get_by_username(payload.owner_id)
         if target is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="owner account not found")
-        if not target.is_active:
+            # An env-configured bootstrap admin has no users row; selecting the
+            # current subject must not fail with 404.
+            if payload.owner_id == principal.sub:
+                owner = principal.sub
+            else:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="owner account not found")
+        elif not target.is_active:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="owner account is inactive",
             )
-        owner = target.username
+        else:
+            owner = target.username
 
     try:
         tender = build_manual_tender(
@@ -1138,7 +1145,7 @@ async def download_tender_document(
     tender_id: UUID,
     repository: TenderRepository = Depends(get_tender_repository),
     storage: MinioObjectStorage = Depends(get_object_storage),
-    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.APPROVER, Role.ADMIN)),
 ) -> Response:
     """Stream the original uploaded GAEB/PDF document from object storage."""
 

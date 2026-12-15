@@ -105,6 +105,15 @@ function isPastDeadline(value: string): boolean {
   return !Number.isNaN(deadline.getTime()) && deadline.getTime() < Date.now()
 }
 
+function parseScoreFilter(value: string): number | undefined {
+  const trimmed = value.trim()
+  if (!/^\d+$/.test(trimmed)) {
+    return undefined
+  }
+  const parsed = Number.parseInt(trimmed, 10)
+  return parsed >= 1 && parsed <= 10 ? parsed : undefined
+}
+
 export function TendersPage() {
   const { hasRole } = useAuth()
   const queryClient = useQueryClient()
@@ -114,6 +123,8 @@ export function TendersPage() {
   const [readiness, setReadiness] = React.useState<TenderReadiness | null>(null)
   const [sortBy, setSortBy] = React.useState<TenderSort>('newest')
   const [hideHardBlockers, setHideHardBlockers] = React.useState(false)
+  const [minScore, setMinScore] = React.useState('')
+  const [maxScore, setMaxScore] = React.useState('')
   const [search, setSearch] = React.useState('')
   const [appliedSearch, setAppliedSearch] = React.useState('')
   const [page, setPage] = React.useState(0)
@@ -143,6 +154,8 @@ export function TendersPage() {
   const cpvReady = cpv.mode === 'all' || !cpvRegistry.isLoading
 
   const offset = page * PAGE_SIZE
+  const minScoreValue = parseScoreFilter(minScore)
+  const maxScoreValue = parseScoreFilter(maxScore)
   const tenders = useQuery({
     queryKey: [
       'tenders',
@@ -150,6 +163,8 @@ export function TendersPage() {
         status,
         recommendation,
         readiness,
+        minScore: minScoreValue,
+        maxScore: maxScoreValue,
         sortBy,
         hideHardBlockers,
         search: appliedSearch,
@@ -165,6 +180,8 @@ export function TendersPage() {
         ...(appliedSearch !== '' ? { q: appliedSearch } : {}),
         ...(recommendation !== null ? { recommendation } : {}),
         ...(readiness !== null ? { readiness } : {}),
+        ...(minScoreValue !== undefined ? { minScore: minScoreValue } : {}),
+        ...(maxScoreValue !== undefined ? { maxScore: maxScoreValue } : {}),
         ...(hideHardBlockers ? { hideHardBlockers: true } : {}),
         ...(sortBy !== 'newest' ? { sortBy } : {}),
         ...(cpv.filter !== undefined ? { cpv: cpv.filter } : {}),
@@ -235,6 +252,8 @@ export function TendersPage() {
         q: appliedSearch !== '' ? appliedSearch : undefined,
         recommendation: recommendation ?? undefined,
         readiness: readiness ?? undefined,
+        min_score: minScoreValue,
+        max_score: maxScoreValue,
         hide_hard_blockers: hideHardBlockers ? true : undefined,
         sort_by: sortBy !== 'newest' ? sortBy : undefined,
         ...cpvApiParams(cpv.filter, false),
@@ -414,6 +433,44 @@ export function TendersPage() {
                 ))}
               </SelectContent>
             </Select>
+            <div className="flex items-center gap-1.5">
+              <label htmlFor="tender-min-score" className="text-xs text-muted-foreground">
+                Min score
+              </label>
+              <Input
+                id="tender-min-score"
+                type="number"
+                min={1}
+                max={10}
+                step={1}
+                inputMode="numeric"
+                value={minScore}
+                onChange={(event) => {
+                  setMinScore(event.target.value)
+                  setPage(0)
+                }}
+                className="h-8 w-20"
+              />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <label htmlFor="tender-max-score" className="text-xs text-muted-foreground">
+                Max score
+              </label>
+              <Input
+                id="tender-max-score"
+                type="number"
+                min={1}
+                max={10}
+                step={1}
+                inputMode="numeric"
+                value={maxScore}
+                onChange={(event) => {
+                  setMaxScore(event.target.value)
+                  setPage(0)
+                }}
+                className="h-8 w-20"
+              />
+            </div>
             <Button
               type="button"
               variant="outline"

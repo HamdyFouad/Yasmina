@@ -13,6 +13,7 @@ import {
   Truck,
   XCircle,
 } from 'lucide-react'
+import { useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { EmptyState } from '@/components/empty-state'
@@ -146,6 +147,9 @@ function receivedPercent(order: PurchaseOrder): number {
 export function ProcurementPage() {
   const queryClient = useQueryClient()
   const { hasRole } = useAuth()
+  const [searchParams] = useSearchParams()
+  const linkedPoId = searchParams.get('po')
+  const linkedSupplierInvoiceId = searchParams.get('supplier_invoice')
   const canWrite = hasRole('admin', 'sales')
   const [orderPage, setOrderPage] = React.useState(0)
   const [orderStatus, setOrderStatus] = React.useState<PurchaseOrderStatus | 'ALL'>('ALL')
@@ -251,6 +255,22 @@ export function ProcurementPage() {
   const invoiceRows = invoices.data?.supplier_invoices ?? []
   const exceptionRows = exceptions.data?.supplier_invoices ?? []
   const marginRows = margins.data?.margins ?? []
+
+  React.useEffect(() => {
+    const targetId =
+      linkedPoId !== null
+        ? `purchase-order-${linkedPoId}`
+        : linkedSupplierInvoiceId !== null
+          ? `supplier-invoice-${linkedSupplierInvoiceId}`
+          : null
+    if (targetId === null) {
+      return
+    }
+    const target = document.getElementById(targetId)
+    if (target !== null) {
+      target.scrollIntoView({ block: 'center' })
+    }
+  }, [linkedPoId, linkedSupplierInvoiceId, orders.data, invoices.data])
 
   const handleCreated = (_purchaseOrder: PurchaseOrder): void => {
     setOrderPage(0)
@@ -584,7 +604,14 @@ export function ProcurementPage() {
                   {orderRows.map((order) => (
                     <tr
                       key={order.id}
-                      className="border-b border-border last:border-0 hover:bg-muted/50"
+                      id={`purchase-order-${order.id}`}
+                      data-highlighted={order.id === linkedPoId ? 'true' : undefined}
+                      aria-current={order.id === linkedPoId ? 'true' : undefined}
+                      className={`border-b border-border last:border-0 ${
+                        order.id === linkedPoId
+                          ? 'bg-primary/5 ring-1 ring-inset ring-primary'
+                          : 'hover:bg-muted/50'
+                      }`}
                     >
                       <th scope="row" className="max-w-72 px-3 py-3 text-left align-top">
                         <span className="block font-medium">{order.po_number}</span>
@@ -594,6 +621,11 @@ export function ProcurementPage() {
                         <span className="block text-[11px] text-muted-foreground">
                           {order.lines.length} line(s) · ordered {formatDate(order.order_date)}
                         </span>
+                        {order.id === linkedPoId ? (
+                          <Badge variant="secondary" className="mt-1 text-[10px]">
+                            Outbox target
+                          </Badge>
+                        ) : null}
                       </th>
                       <td data-label="Status" className="px-3 py-3 align-top">
                         <StatusBadge status={order.status} />
@@ -812,10 +844,15 @@ export function ProcurementPage() {
                   {invoiceRows.map((invoice) => (
                     <tr
                       key={invoice.id}
+                      id={`supplier-invoice-${invoice.id}`}
+                      data-highlighted={invoice.id === linkedSupplierInvoiceId ? 'true' : undefined}
+                      aria-current={invoice.id === linkedSupplierInvoiceId ? 'true' : undefined}
                       className={`border-b border-border last:border-0 ${
-                        invoice.status === 'EXCEPTION'
-                          ? 'bg-destructive/[0.04] hover:bg-destructive/[0.07]'
-                          : 'hover:bg-muted/50'
+                        invoice.id === linkedSupplierInvoiceId
+                          ? 'bg-primary/5 ring-1 ring-inset ring-primary'
+                          : invoice.status === 'EXCEPTION'
+                            ? 'bg-destructive/[0.04] hover:bg-destructive/[0.07]'
+                            : 'hover:bg-muted/50'
                       }`}
                     >
                       <th scope="row" className="max-w-64 px-3 py-3 text-left align-top">
@@ -823,6 +860,11 @@ export function ProcurementPage() {
                         <span className="block text-xs text-muted-foreground">
                           {invoice.supplier_name}
                         </span>
+                        {invoice.id === linkedSupplierInvoiceId ? (
+                          <Badge variant="secondary" className="mt-1 text-[10px]">
+                            Outbox target
+                          </Badge>
+                        ) : null}
                       </th>
                       <td data-label="PO" className="whitespace-nowrap px-3 py-3 align-top font-mono text-xs">
                         {invoice.po_number}

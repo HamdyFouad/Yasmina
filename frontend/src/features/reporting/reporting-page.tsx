@@ -346,6 +346,97 @@ export function ReportingPage() {
         </div>
       </section>
 
+      <section aria-labelledby="actual-margin-heading" className="space-y-3">
+        <h2 id="actual-margin-heading" className="text-lg font-semibold tracking-tight">
+          Actual vs quoted margin
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          Compares approved offers linked to purchase orders with booked supplier invoices.
+          Rejected supplier invoices are excluded.
+        </p>
+        {margins.isLoading ? (
+          <Skeleton className="h-28 w-full" />
+        ) : margins.isError ? (
+          <p
+            role="alert"
+            className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive"
+          >
+            {apiErrorMessage(margins.error)}
+          </p>
+        ) : margins.data?.actual_vs_quoted == null ? (
+          <Card>
+            <CardContent className="p-4 text-sm text-muted-foreground">
+              No procurement margin data yet. Link a purchase order to an approved offer to track
+              actual vs quoted margin.
+            </CardContent>
+          </Card>
+        ) : (
+          (() => {
+            const actual = margins.data.actual_vs_quoted
+            const currency = actual.currency ?? (kpis?.currency ?? 'EUR')
+            const variance = actual.margin_variance_net
+            return (
+              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                <MetricCard
+                  label="Quoted margin"
+                  value={formatCurrency(actual.quoted_margin_net, currency)}
+                  hint={`${actual.offer_count} tracked offer(s) · ${
+                    actual.quoted_margin_rate !== null
+                      ? formatPercent(actual.quoted_margin_rate)
+                      : '—'
+                  }`}
+                  icon={TrendingUp}
+                />
+                <MetricCard
+                  label="Actual margin"
+                  value={
+                    actual.actual_margin_net === null
+                      ? 'Awaiting invoice'
+                      : formatCurrency(actual.actual_margin_net, currency)
+                  }
+                  hint={
+                    actual.actual_margin_net === null
+                      ? `${actual.realized_offer_count} of ${actual.offer_count} offers realized`
+                      : `Cost ${formatCurrency(actual.actual_cost_net, currency)} · ${
+                          actual.actual_margin_rate !== null
+                            ? formatPercent(actual.actual_margin_rate)
+                            : '—'
+                        }`
+                  }
+                  icon={CircleDollarSign}
+                  tone={actual.actual_margin_net === null ? 'default' : 'success'}
+                />
+                <MetricCard
+                  label="Margin variance"
+                  value={
+                    variance === null ? '—' : formatCurrency(variance, currency)
+                  }
+                  hint={
+                    actual.margin_variance_rate === null
+                      ? 'No realized variance yet'
+                      : `${formatPercent(actual.margin_variance_rate)} vs quoted`
+                  }
+                  icon={Percent}
+                  tone={
+                    variance === null
+                      ? 'default'
+                      : Number(variance) < 0
+                        ? 'destructive'
+                        : 'success'
+                  }
+                />
+                <MetricCard
+                  label="Realized offers"
+                  value={`${actual.realized_offer_count} / ${actual.offer_count}`}
+                  hint={`${actual.invoice_count} booked invoice(s) · ${actual.exception_count} exception(s)`}
+                  icon={FileText}
+                />
+              </div>
+            )
+          })()
+        )}
+      </section>
+
       <section aria-labelledby="margin-heading" className="space-y-3">
         <h2 id="margin-heading" className="text-lg font-semibold tracking-tight">
           Margin by customer, supplier and tender

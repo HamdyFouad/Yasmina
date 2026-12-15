@@ -9,18 +9,28 @@ from typing import Any
 
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
-from src.models.enums import CustomerOfferStatus, InvoiceStatus
+from src.models.enums import CustomerOfferStatus, InvoiceStatus, SupplierInvoiceStatus
 from src.models.orm import CustomerOffer as CustomerOfferORM
 from src.models.orm import CustomerOfferLine as CustomerOfferLineORM
 from src.models.orm import Invoice as InvoiceORM
+from src.models.orm import PurchaseOrder as PurchaseOrderORM
 from src.models.orm import Supplier as SupplierORM
+from src.models.orm import SupplierInvoice as SupplierInvoiceORM
 from src.models.orm import SupplierQuote as SupplierQuoteORM
 from src.models.orm import SupplierQuoteLine as SupplierQuoteLineORM
 from src.models.orm import Tender as TenderORM
 from src.models.schemas import q2, q4
+from src.services.procurement_service import (
+    MarginInvoice,
+    MarginOffer,
+    MarginOfferLine,
+    calculate_margin,
+)
 
 __all__ = [
+    "ActualMarginReport",
     "AgingBucket",
     "AgingReport",
     "ConversionMetrics",
@@ -30,6 +40,12 @@ __all__ = [
     "ReportingSummary",
     "WinLoss",
 ]
+
+APPROVED_OFFER_STATUSES = (
+    CustomerOfferStatus.APPROVED,
+    CustomerOfferStatus.SENT,
+    CustomerOfferStatus.ACCEPTED,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,6 +157,54 @@ class MarginBreakdown:
             "cost_net": str(self.cost_net),
             "margin_net": str(self.margin_net),
             "margin_rate": str(self.margin_rate) if self.margin_rate is not None else None,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ActualMarginReport:
+    """Realized actual-vs-quoted margin across offers with POs and booked invoices."""
+
+    offer_count: int
+    realized_offer_count: int
+    quoted_revenue_net: Decimal
+    quoted_cost_net: Decimal
+    quoted_margin_net: Decimal
+    quoted_margin_rate: Decimal | None
+    actual_cost_net: Decimal
+    actual_margin_net: Decimal | None
+    actual_margin_rate: Decimal | None
+    margin_variance_net: Decimal | None
+    margin_variance_rate: Decimal | None
+    invoice_count: int
+    exception_count: int
+    currency: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "offer_count": self.offer_count,
+            "realized_offer_count": self.realized_offer_count,
+            "quoted_revenue_net": str(self.quoted_revenue_net),
+            "quoted_cost_net": str(self.quoted_cost_net),
+            "quoted_margin_net": str(self.quoted_margin_net),
+            "quoted_margin_rate": (
+                str(self.quoted_margin_rate) if self.quoted_margin_rate is not None else None
+            ),
+            "actual_cost_net": str(self.actual_cost_net),
+            "actual_margin_net": (
+                str(self.actual_margin_net) if self.actual_margin_net is not None else None
+            ),
+            "actual_margin_rate": (
+                str(self.actual_margin_rate) if self.actual_margin_rate is not None else None
+            ),
+            "margin_variance_net": (
+                str(self.margin_variance_net) if self.margin_variance_net is not None else None
+            ),
+            "margin_variance_rate": (
+                str(self.margin_variance_rate) if self.margin_variance_rate is not None else None
+            ),
+            "invoice_count": self.invoice_count,
+            "exception_count": self.exception_count,
+            "currency": self.currency,
         }
 
 
@@ -429,6 +493,130 @@ class ReportingRepository:
             for row in supplier_rows
         ]
         return {"customers": customers, "tenders": tenders, "suppliers": suppliers}
+
+    async def actual_margin(self, *, owner: str | None = None) -> ActualMarginReport:
+        """Aggregate realized actual-vs-quoted margin using procurement's rules.
+
+        Offers are scoped like procurement: approved/sent/accepted offers linked
+        to at least one purchase order. Rejected supplier invoices are excluded
+        from actual cost, matching ``ProcurementRepository`` margin summaries.
+        """
+
+        statement = (
+            select(CustomerOfferORM)
+            .join(
+                PurchaseOrderORM,
+                PurchaseOrderORM.customer_offer_id == CustomerOfferORM.id,
+            )
+            .where(CustomerOfferORM.status.in_(APPROVED_OFFER_STATUSES))
+            .distinct()
+            .options(selectinload(CustomerOfferORM.lines))
+            .order_by(CustomerOfferORM.created_at.desc())
+        )
+        if owner is not None:
+            statement = statement.where(CustomerOfferORM.owner == owner)
+        offers = (await self.session.execute(statement)).scalars().all()
+        summaries = []
+        for offer in offers:
+            invoices = (
+                (
+                    await self.session.execute(
+                        select(SupplierInvoiceORM)
+                        .join(
+                            PurchaseOrderORM,
+                            SupplierInvoiceORM.purchase_order_id == PurchaseOrderORM.id,
+                        )
+                        .where(
+                            PurchaseOrderORM.customer_offer_id == offer.id,
+                            SupplierInvoiceORM.status != SupplierInvoiceStatus.REJECTED,
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            purchase_order_count = int(
+                (
+                    await self.session.execute(
+                        select(func.count())
+                        .select_from(PurchaseOrderORM)
+                        .where(PurchaseOrderORM.customer_offer_id == offer.id)
+                    )
+                ).scalar_one()
+            )
+            margin_offer = MarginOffer(
+                id=offer.id,
+                offer_number=offer.offer_number,
+                customer_name=offer.customer_name,
+                currency=offer.currency.value if hasattr(offer.currency, "value") else str(offer.currency),
+                total_net=offer.total_net,
+                lines=tuple(
+                    MarginOfferLine(
+                        quantity=line.quantity,
+                        cost_unit_price_net=line.cost_unit_price_net,
+                    )
+                    for line in offer.lines
+                ),
+            )
+            summaries.append(
+                calculate_margin(
+                    margin_offer,
+                    tuple(
+                        MarginInvoice(
+                            total_net=invoice.total_net,
+                            status=invoice.status,
+                            exception_codes=tuple(invoice.exception_codes or ()),
+                        )
+                        for invoice in invoices
+                    ),
+                    purchase_order_count=purchase_order_count,
+                )
+            )
+        realized = [summary for summary in summaries if summary.actual_margin_net is not None]
+        realized_revenue = q2(
+            sum((summary.quoted_revenue_net for summary in realized), start=Decimal("0.00"))
+        )
+        quoted_revenue = q2(sum((summary.quoted_revenue_net for summary in summaries), start=Decimal("0.00")))
+        quoted_cost = q2(sum((summary.quoted_cost_net for summary in summaries), start=Decimal("0.00")))
+        quoted_margin = q2(quoted_revenue - quoted_cost)
+        quoted_margin_rate = _rate(quoted_margin, quoted_revenue)
+        actual_cost = q2(sum((summary.actual_cost_net for summary in summaries), start=Decimal("0.00")))
+        if realized:
+            actual_margin = q2(
+                sum(
+                    (summary.actual_margin_net or Decimal("0.00") for summary in realized),
+                    start=Decimal("0.00"),
+                )
+            )
+            actual_margin_rate = _rate(actual_margin, realized_revenue)
+            variance_net = q2(
+                sum(
+                    (summary.margin_variance_net or Decimal("0.00") for summary in realized),
+                    start=Decimal("0.00"),
+                )
+            )
+            variance_rate = _rate(variance_net, realized_revenue)
+        else:
+            actual_margin = None
+            actual_margin_rate = None
+            variance_net = None
+            variance_rate = None
+        return ActualMarginReport(
+            offer_count=len(summaries),
+            realized_offer_count=len(realized),
+            quoted_revenue_net=quoted_revenue,
+            quoted_cost_net=quoted_cost,
+            quoted_margin_net=quoted_margin,
+            quoted_margin_rate=quoted_margin_rate,
+            actual_cost_net=actual_cost,
+            actual_margin_net=actual_margin,
+            actual_margin_rate=actual_margin_rate,
+            margin_variance_net=variance_net,
+            margin_variance_rate=variance_rate,
+            invoice_count=sum(summary.invoice_count for summary in summaries),
+            exception_count=sum(summary.exception_count for summary in summaries),
+            currency="EUR",
+        )
 
     async def aging(self, *, owner: str | None = None, today: date | None = None) -> AgingReport:
         current = today or date.today()

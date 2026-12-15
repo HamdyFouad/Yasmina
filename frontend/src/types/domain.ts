@@ -928,10 +928,28 @@ export interface MarginBreakdown {
   margin_rate: string | null
 }
 
+export interface ActualVsQuotedMargin {
+  offer_count: number
+  realized_offer_count: number
+  quoted_revenue_net: string
+  quoted_cost_net: string
+  quoted_margin_net: string
+  quoted_margin_rate: string | null
+  actual_cost_net: string
+  actual_margin_net: string | null
+  actual_margin_rate: string | null
+  margin_variance_net: string | null
+  margin_variance_rate: string | null
+  invoice_count: number
+  exception_count: number
+  currency: Currency
+}
+
 export interface ReportingMarginsResponse {
   customers: MarginBreakdown[]
   tenders: MarginBreakdown[]
   suppliers: MarginBreakdown[]
+  actual_vs_quoted?: ActualVsQuotedMargin | null
 }
 
 export interface AgingBucket {

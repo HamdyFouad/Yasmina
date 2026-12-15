@@ -649,11 +649,15 @@ async def recent_activity(
 @api_router.get("/notifications")
 async def notifications(
     repository: NotificationRepository = Depends(get_notification_repository),
-    _: Principal = Depends(require_roles(Role.ADMIN, Role.APPROVER, Role.VIEWER, Role.SALES)),
+    principal: Principal = Depends(require_roles(Role.ADMIN, Role.APPROVER, Role.VIEWER, Role.SALES)),
 ) -> dict[str, object]:
-    """Live critical alerts for the in-app notification center."""
+    """Live critical alerts for the in-app notification center, scoped by role/owner."""
 
-    return await repository.notifications()
+    roles = frozenset(role.value for role in principal.roles)
+    owner = None
+    if principal.has_any((Role.SALES,)) and not principal.has_any((Role.ADMIN, Role.APPROVER, Role.VIEWER)):
+        owner = principal.sub
+    return await repository.notifications(roles=roles, owner=owner)
 
 
 @api_router.get("/summary")

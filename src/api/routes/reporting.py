@@ -26,7 +26,10 @@ async def reporting_summary(
     repository: ReportingRepository = Depends(get_reporting_repository),
     principal: Principal = Depends(require_roles(*READ_ROLES)),
 ) -> dict[str, object]:
-    return (await repository.summary(owner=_owner(principal))).as_dict()
+    owner = _owner(principal)
+    payload = (await repository.summary(owner=owner)).as_dict()
+    payload["actual_vs_quoted"] = (await repository.actual_margin(owner=owner)).as_dict()
+    return payload
 
 
 @router.get("/margins")
@@ -34,12 +37,24 @@ async def reporting_margins(
     repository: ReportingRepository = Depends(get_reporting_repository),
     principal: Principal = Depends(require_roles(*READ_ROLES)),
 ) -> dict[str, object]:
-    data = await repository.margins(owner=_owner(principal))
+    owner = _owner(principal)
+    data = await repository.margins(owner=owner)
+    actual = await repository.actual_margin(owner=owner)
     return {
         "customers": [row.as_dict() for row in data["customers"]],
         "tenders": [row.as_dict() for row in data["tenders"]],
         "suppliers": [row.as_dict() for row in data["suppliers"]],
+        "actual_vs_quoted": actual.as_dict(),
     }
+
+
+@router.get("/actual-margin")
+async def reporting_actual_margin(
+    repository: ReportingRepository = Depends(get_reporting_repository),
+    principal: Principal = Depends(require_roles(*READ_ROLES)),
+) -> dict[str, object]:
+    report = await repository.actual_margin(owner=_owner(principal))
+    return {"actual_vs_quoted": report.as_dict()}
 
 
 @router.get("/aging")

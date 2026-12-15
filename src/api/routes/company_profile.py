@@ -53,7 +53,7 @@ def _profile_payload(profile: CompanyProfile) -> dict[str, Any]:
 @router.get("")
 async def get_company_profile(
     repository: CompanyProfileRepository = Depends(get_company_profile_repository),
-    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.ADMIN)),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.APPROVER, Role.ADMIN)),
 ) -> dict[str, Any]:
     """Return the active capability profile and supplier category coverage."""
 

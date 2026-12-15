@@ -171,7 +171,7 @@ export function CreateManualTenderDialog({
       : '',
   )
   const [description, setDescription] = React.useState(() => initialOpportunity?.description ?? '')
-  const [ownerId, setOwnerId] = React.useState(() => user?.subject ?? '')
+  const [ownerSelection, setOwnerSelection] = React.useState<string | null>(null)
   const [positions, setPositions] = React.useState<PositionDraft[]>(() =>
     initialPositions(initialOpportunity),
   )
@@ -187,6 +187,19 @@ export function CreateManualTenderDialog({
     () => (users.data?.users ?? []).filter((account) => account.is_active),
     [users.data],
   )
+  const defaultOwnerId = React.useMemo(() => {
+    if (!isAdmin) {
+      return ''
+    }
+    const subject = user?.subject
+    if (subject && activeUsers.some((account) => account.username === subject)) {
+      return subject
+    }
+    // The env bootstrap admin is not a database user; fall back to a real
+    // active account instead of preselecting a non-existent username.
+    return activeUsers[0]?.username ?? ''
+  }, [activeUsers, isAdmin, user?.subject])
+  const ownerId = ownerSelection ?? defaultOwnerId
 
   const submit = useMutation({
     mutationFn: async (parsedPositions: ManualTenderPositionInput[]) => {
@@ -501,20 +514,22 @@ export function CreateManualTenderDialog({
             {isAdmin ? (
               <div className="space-y-1.5">
                 <Label htmlFor="manual-tender-owner">Owner</Label>
-                <Select value={ownerId} onValueChange={setOwnerId}>
+                <Select
+                  value={ownerId || '__unassigned__'}
+                  onValueChange={(value) => {
+                    setOwnerSelection(value === '__unassigned__' ? '' : value)
+                  }}
+                >
                   <SelectTrigger id="manual-tender-owner">
-                    <SelectValue placeholder="Assign owner" />
+                    <SelectValue placeholder="Unassigned" />
                   </SelectTrigger>
                   <SelectContent>
-                    {activeUsers.length > 0 ? (
-                      activeUsers.map((account) => (
-                        <SelectItem key={account.username} value={account.username}>
-                          {account.username} ({account.roles.join(', ')})
-                        </SelectItem>
-                      ))
-                    ) : user?.subject ? (
-                      <SelectItem value={user.subject}>{user.subject}</SelectItem>
-                    ) : null}
+                    <SelectItem value="__unassigned__">Unassigned</SelectItem>
+                    {activeUsers.map((account) => (
+                      <SelectItem key={account.username} value={account.username}>
+                        {account.username} ({account.roles.join(', ')})
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>

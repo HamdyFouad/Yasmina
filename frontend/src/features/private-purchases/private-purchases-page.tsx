@@ -100,6 +100,14 @@ import type {
 
 const PAGE_LIMIT = 100
 
+function parseScoreParam(value: string): number | null {
+  if (!/^\d+$/.test(value.trim())) {
+    return null
+  }
+  const parsed = Number.parseInt(value.trim(), 10)
+  return parsed >= 1 && parsed <= 10 ? parsed : null
+}
+
 function recordTone(type: string): 'default' | 'secondary' | 'warning' {
   if (type === 'private_supplier') return 'secondary'
   if (type === 'corporate_buyer_portal') return 'warning'
@@ -627,6 +635,8 @@ export function PrivatePurchasesPage() {
   const status = searchParams.get('status') ?? ''
   const search = searchParams.get('q') ?? ''
   const verdictParam = searchParams.get('verdict') ?? 'all'
+  const minScoreParam = searchParams.get('min_score') ?? ''
+  const maxScoreParam = searchParams.get('max_score') ?? ''
   const sortParam = searchParams.get('sort') ?? 'fit'
   const [searchInput, setSearchInput] = React.useState(search)
   const [page, setPage] = React.useState(0)
@@ -669,6 +679,8 @@ export function PrivatePurchasesPage() {
         status,
         search,
         verdict: verdictParam,
+        minScore: minScoreParam,
+        maxScore: maxScoreParam,
         sort: sortParam,
         page,
         cpv: cpv.filterKey,
@@ -681,6 +693,8 @@ export function PrivatePurchasesPage() {
         status: status ? (status as PrivateOpportunity['status']) : null,
         search,
         fitVerdict: verdictParam as PrivateFitVerdict | 'all',
+        minScore: parseScoreParam(minScoreParam),
+        maxScore: parseScoreParam(maxScoreParam),
         sortBy:
           sortParam === 'fit'
             ? 'qualification_score'
@@ -865,6 +879,8 @@ export function PrivatePurchasesPage() {
     status: status ? (status as PrivateOpportunity['status']) : null,
     search,
     fitVerdict: verdictParam as PrivateFitVerdict | 'all',
+    minScore: parseScoreParam(minScoreParam),
+    maxScore: parseScoreParam(maxScoreParam),
     cpv: cpv.filter,
   })
 
@@ -1089,6 +1105,42 @@ export function PrivatePurchasesPage() {
                 <SelectItem value="volume">Estimated volume</SelectItem>
               </SelectContent>
             </Select>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="private-min-score">Min score</Label>
+            <Input
+              id="private-min-score"
+              type="number"
+              min={1}
+              max={10}
+              step={1}
+              inputMode="numeric"
+              value={minScoreParam}
+              onChange={(event) => {
+                const value = event.target.value
+                if (value === '' || /^([1-9]|10)$/.test(value)) {
+                  updateParam('min_score', value)
+                }
+              }}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="private-max-score">Max score</Label>
+            <Input
+              id="private-max-score"
+              type="number"
+              min={1}
+              max={10}
+              step={1}
+              inputMode="numeric"
+              value={maxScoreParam}
+              onChange={(event) => {
+                const value = event.target.value
+                if (value === '' || /^([1-9]|10)$/.test(value)) {
+                  updateParam('max_score', value)
+                }
+              }}
+            />
           </div>
           <form
             className="flex items-end gap-2"

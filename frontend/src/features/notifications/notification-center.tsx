@@ -10,6 +10,7 @@ import { useAuth } from '@/features/auth/auth-context'
 import { apiErrorMessage } from '@/lib/api-error'
 import { fetchNotifications } from '@/lib/notifications-api'
 import { cn } from '@/lib/utils'
+import type { Role } from '@/types/auth'
 import type { NotificationAlert } from '@/types/domain'
 
 const SEVERITY_STYLES: Record<NotificationAlert['severity'], string> = {
@@ -24,20 +25,38 @@ function AlertIcon({ severity }: { severity: NotificationAlert['severity'] }) {
   return <Info className="h-4 w-4" aria-hidden="true" />
 }
 
+function alertVisibleForRole(
+  alert: NotificationAlert,
+  hasRole: (...roles: Role[]) => boolean,
+): boolean {
+  if (alert.href.startsWith('/ops/workers')) {
+    return hasRole('admin')
+  }
+  if (alert.href.startsWith('/ops/outbox')) {
+    return hasRole('admin', 'approver', 'viewer')
+  }
+  if (alert.id === 'clamav-quarantine' || alert.id === 'dead-letter') {
+    return hasRole('admin')
+  }
+  return true
+}
+
 export function NotificationCenter() {
-  const { hasRole } = useAuth()
+  const { user, roles, hasRole } = useAuth()
   const visible = hasRole('admin', 'approver', 'viewer', 'sales')
   const [open, setOpen] = React.useState(false)
   const notifications = useQuery({
-    queryKey: ['ops', 'notifications'],
+    queryKey: ['ops', 'notifications', user?.subject ?? '', roles.join(',')],
     queryFn: fetchNotifications,
     enabled: visible,
     refetchInterval: 60_000,
   })
   if (!visible) return null
 
-  const count = notifications.data?.total_count ?? notifications.data?.count ?? 0
-  const alerts = notifications.data?.alerts ?? []
+  const alerts = (notifications.data?.alerts ?? []).filter((alert) =>
+    alertVisibleForRole(alert, hasRole),
+  )
+  const count = alerts.reduce((total, alert) => total + alert.count, 0)
   const label = count > 0 ? `Notifications (${count})` : 'Notifications'
 
   return (
@@ -87,7 +106,7 @@ export function NotificationCenter() {
           ) : alerts.length === 0 ? (
             <div className="flex items-start gap-2 p-3 text-xs text-muted-foreground">
               <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-              <p>No unresolved alerts. Procurement, ingestion, outbox and supplier replies are clear.</p>
+              <p>No unresolved alerts for your role.</p>
             </div>
           ) : (
             <ul className="space-y-2">

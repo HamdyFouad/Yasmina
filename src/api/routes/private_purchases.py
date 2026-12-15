@@ -467,13 +467,18 @@ async def convert_private_opportunity_to_tender(
     if body.owner_id is not None and principal.has_any((Role.ADMIN,)):
         target = await users.get_by_username(body.owner_id)
         if target is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="owner account not found")
-        if not target.is_active:
+            # Bootstrap admins have no users row; allow selecting the current subject.
+            if body.owner_id == principal.sub:
+                owner = principal.sub
+            else:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="owner account not found")
+        elif not target.is_active:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="owner account is inactive",
             )
-        owner = target.username
+        else:
+            owner = target.username
     try:
         return await service.convert_to_tender(
             opportunity_id,

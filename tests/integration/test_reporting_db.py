@@ -17,11 +17,20 @@ from src.models.enums import (
     CustomerOfferStatus,
     InvoiceStatus,
     ProcurementProcedure,
+    SupplierInvoiceStatus,
     TenderSourceFormat,
     TenderStatus,
     UnitOfMeasure,
 )
-from src.models.orm import CustomerOffer, CustomerOfferLine, Invoice, Tender
+from src.models.orm import (
+    CustomerOffer,
+    CustomerOfferLine,
+    Invoice,
+    PurchaseOrder,
+    Supplier,
+    SupplierInvoice,
+    Tender,
+)
 from src.repositories.reporting_repository import ReportingRepository
 
 DATABASE_URL = os.getenv("YASMINA_TEST_DATABASE_URL")
@@ -50,6 +59,7 @@ def offer(
     status: CustomerOfferStatus,
     total_net: Decimal,
     cost: Decimal,
+    owner: str = "sales",
 ) -> CustomerOffer:
     return CustomerOffer(
         id=offer_id,
@@ -68,7 +78,7 @@ def offer(
         approval_payload_hash="b" * 64 if status == CustomerOfferStatus.ACCEPTED else None,
         approved_by="admin" if status == CustomerOfferStatus.ACCEPTED else None,
         approved_at=datetime.now(UTC) if status == CustomerOfferStatus.ACCEPTED else None,
-        owner="sales",
+        owner=owner,
         lines=[
             CustomerOfferLine(
                 position_number="1",
@@ -280,6 +290,155 @@ async def test_reporting_aging_includes_standalone_invoices_and_owner_scope() ->
 
         async with factory() as session:
             await session.execute(delete(Invoice).where(Invoice.id.in_(invoice_ids)))
+            await session.commit()
+    finally:
+        await dispose_engine()
+
+
+async def test_reporting_actual_margin_reuses_procurement_rules_and_owner_scope() -> None:
+    factory = get_session_factory(settings())
+    today = date.today()
+    suffix = datetime.now(UTC).strftime("%H%M%S%f")
+    owner = f"sales-actual-{suffix}"
+    other_owner = f"sales-other-{suffix}"
+    supplier_id = uuid4()
+    own_offer_id = uuid4()
+    other_offer_id = uuid4()
+    own_po_id = uuid4()
+    other_po_id = uuid4()
+    try:
+        async with factory() as session:
+            supplier = Supplier(
+                id=supplier_id,
+                name=f"ACTUAL-SUP-{suffix}",
+                email="actual@example.de",
+                country_code="DE",
+            )
+            own_offer = offer(
+                offer_id=own_offer_id,
+                tender_id=None,
+                status=CustomerOfferStatus.ACCEPTED,
+                total_net=Decimal("1000.00"),
+                cost=Decimal("60.0000"),
+                owner=owner,
+            )
+            other_offer = offer(
+                offer_id=other_offer_id,
+                tender_id=None,
+                status=CustomerOfferStatus.ACCEPTED,
+                total_net=Decimal("500.00"),
+                cost=Decimal("25.0000"),
+                owner=other_owner,
+            )
+            session.add(supplier)
+            await session.flush()
+            session.add_all([own_offer, other_offer])
+            await session.flush()
+            own_po = PurchaseOrder(
+                id=own_po_id,
+                po_number=f"PO-ACT-{suffix[-8:]}",
+                supplier_id=supplier_id,
+                supplier_name=supplier.name,
+                customer_offer_id=own_offer_id,
+                order_date=today,
+                total_net=Decimal("700.00"),
+                requested_by=owner,
+            )
+            other_po = PurchaseOrder(
+                id=other_po_id,
+                po_number=f"PO-OTH-{suffix[-8:]}",
+                supplier_id=supplier_id,
+                supplier_name=supplier.name,
+                customer_offer_id=other_offer_id,
+                order_date=today,
+                total_net=Decimal("100.00"),
+                requested_by=other_owner,
+            )
+            session.add_all([own_po, other_po])
+            await session.flush()
+            session.add_all(
+                [
+                    SupplierInvoice(
+                        purchase_order_id=own_po_id,
+                        supplier_id=supplier_id,
+                        supplier_name=supplier.name,
+                        po_number=own_po.po_number,
+                        invoice_number=f"ACT-INV-{suffix}",
+                        invoice_date=today,
+                        total_net=Decimal("700.00"),
+                        vat_rate=Decimal("0.1900"),
+                        total_vat=Decimal("133.00"),
+                        total_gross=Decimal("833.00"),
+                        status=SupplierInvoiceStatus.APPROVED,
+                        received_by=owner,
+                    ),
+                    SupplierInvoice(
+                        purchase_order_id=own_po_id,
+                        supplier_id=supplier_id,
+                        supplier_name=supplier.name,
+                        po_number=own_po.po_number,
+                        invoice_number=f"ACT-REJ-{suffix}",
+                        invoice_date=today,
+                        total_net=Decimal("999.00"),
+                        vat_rate=Decimal("0.1900"),
+                        total_vat=Decimal("189.81"),
+                        total_gross=Decimal("1188.81"),
+                        status=SupplierInvoiceStatus.REJECTED,
+                        received_by=owner,
+                    ),
+                    SupplierInvoice(
+                        purchase_order_id=other_po_id,
+                        supplier_id=supplier_id,
+                        supplier_name=supplier.name,
+                        po_number=other_po.po_number,
+                        invoice_number=f"ACT-OTH-{suffix}",
+                        invoice_date=today,
+                        total_net=Decimal("100.00"),
+                        vat_rate=Decimal("0.1900"),
+                        total_vat=Decimal("19.00"),
+                        total_gross=Decimal("119.00"),
+                        status=SupplierInvoiceStatus.APPROVED,
+                        received_by=other_owner,
+                    ),
+                ]
+            )
+            await session.commit()
+
+        async with factory() as session:
+            repository = ReportingRepository(session)
+            own = await repository.actual_margin(owner=owner)
+            other = await repository.actual_margin(owner=other_owner)
+            everyone = await repository.actual_margin()
+
+            # Own offer: quoted cost 600 / margin 400 (40%); actual cost 700 / margin 300 (30%).
+            assert own.offer_count == 1
+            assert own.realized_offer_count == 1
+            assert own.quoted_revenue_net == Decimal("1000.00")
+            assert own.quoted_cost_net == Decimal("600.00")
+            assert own.quoted_margin_net == Decimal("400.00")
+            assert own.quoted_margin_rate == Decimal("0.4000")
+            assert own.actual_cost_net == Decimal("700.00")
+            assert own.actual_margin_net == Decimal("300.00")
+            assert own.actual_margin_rate == Decimal("0.3000")
+            assert own.margin_variance_net == Decimal("-100.00")
+            assert own.margin_variance_rate == Decimal("-0.1000")
+            assert own.invoice_count == 1
+
+            assert other.offer_count == 1
+            assert other.actual_cost_net == Decimal("100.00")
+            assert other.actual_margin_net == Decimal("400.00")
+            assert everyone.offer_count >= 2
+            assert everyone.quoted_cost_net >= Decimal("700.00")
+
+        async with factory() as session:
+            await session.execute(
+                delete(SupplierInvoice).where(SupplierInvoice.purchase_order_id.in_((own_po_id, other_po_id)))
+            )
+            await session.execute(delete(PurchaseOrder).where(PurchaseOrder.id.in_((own_po_id, other_po_id))))
+            await session.execute(
+                delete(CustomerOffer).where(CustomerOffer.id.in_((own_offer_id, other_offer_id)))
+            )
+            await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
             await session.commit()
     finally:
         await dispose_engine()
