@@ -726,7 +726,9 @@ def test_supplier_quote_callback_ingests_and_replays(api: Any) -> None:
 
 
 def test_approval_creates_erpnext_quotation(api: Any) -> None:
-    signed = sign_offer(make_offer(), PRIVATE_KEY, approver="C. Mueller", approved_at=NOW)
+    draft = make_offer().model_copy(update={"owner": "sales-a"})
+    api.offers.offers[draft.offer_number] = draft
+    signed = sign_offer(draft, PRIVATE_KEY, approver="C. Mueller", approved_at=NOW)
 
     response = api.client.post(
         "/api/v1/approvals/approve",

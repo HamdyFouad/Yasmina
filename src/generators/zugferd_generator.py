@@ -15,10 +15,9 @@ from typing import cast
 
 from lxml import etree
 
-from src.generators.invoice_models import Invoice, InvoiceLine, InvoiceParty
+from src.generators.invoice_models import Invoice, InvoiceParty, vat_tax_groups
 from src.generators.pdf_template import build_branded_pdf
 from src.models.enums import UnitOfMeasure
-from src.models.schemas import q2
 
 __all__ = ["InvoiceGenerationError", "ZUGFeRDGenerator", "build_cii_xml"]
 
@@ -65,6 +64,10 @@ def _sub(
 
 def _amount(value: Decimal) -> str:
     return f"{value:.2f}"
+
+
+def _unit_price(value: Decimal) -> str:
+    return f"{value:.4f}"
 
 
 def _quantity(value: Decimal) -> str:
@@ -144,7 +147,7 @@ def build_cii_xml(invoice: Invoice) -> bytes:
 
         agreement = _sub(line_el, "ram", "SpecifiedLineTradeAgreement")
         net_price = _sub(agreement, "ram", "NetPriceProductTradePrice")
-        _sub(net_price, "ram", "ChargeAmount", _amount(line.unit_price))
+        _sub(net_price, "ram", "ChargeAmount", _unit_price(line.unit_price))
 
         delivery = _sub(line_el, "ram", "SpecifiedLineTradeDelivery")
         _sub(
@@ -186,13 +189,9 @@ def build_cii_xml(invoice: Invoice) -> bytes:
         account = _sub(payment, "ram", "PayeePartyCreditorFinancialAccount")
         _sub(account, "ram", "IBANID", invoice.iban)
 
-    groups: dict[Decimal, list[InvoiceLine]] = {}
-    for line in invoice.lines:
-        groups.setdefault(line.vat_rate, []).append(line)
-    for rate, lines in sorted(groups.items()):
-        taxable = q2(sum((line.line_total for line in lines), start=Decimal("0.00")))
+    for rate, taxable, tax_amount in vat_tax_groups(invoice):
         tax = _sub(settlement, "ram", "ApplicableTradeTax")
-        _sub(tax, "ram", "CalculatedAmount", _amount(q2(taxable * rate)))
+        _sub(tax, "ram", "CalculatedAmount", _amount(tax_amount))
         _sub(tax, "ram", "TypeCode", "VAT")
         _sub(tax, "ram", "BasisAmount", _amount(taxable))
         _sub(tax, "ram", "CategoryCode", _tax_category(rate))

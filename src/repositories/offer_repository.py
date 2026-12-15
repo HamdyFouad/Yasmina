@@ -273,7 +273,21 @@ class OfferRepository:
             CustomerOfferStatus.SENT,
             CustomerOfferStatus.ACCEPTED,
         }
-        if existing.status in approved_states and offer.status not in approved_states:
+        allowed_decisions = {
+            CustomerOfferStatus.APPROVED: {
+                CustomerOfferStatus.REJECTED,
+                CustomerOfferStatus.EXPIRED,
+            },
+            CustomerOfferStatus.SENT: {
+                CustomerOfferStatus.REJECTED,
+                CustomerOfferStatus.EXPIRED,
+            },
+        }
+        if (
+            existing.status in approved_states
+            and offer.status not in approved_states
+            and offer.status not in allowed_decisions.get(existing.status, set())
+        ):
             raise OfferRepositoryConflict(
                 f"offer {offer.offer_number!r} is already {existing.status.value} and cannot be downgraded"
             )

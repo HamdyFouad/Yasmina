@@ -148,6 +148,7 @@ class FakeInvoiceRepository:
         offer_id: UUID,
         actor: str | None = None,
         allow_reissue: bool = False,
+        commit: bool = True,
     ) -> Any:
         numbered = invoice.model_copy(update={"invoice_number": "INV-2026-0001"})
         record = SimpleNamespace(id=uuid4(), invoice=numbered)
@@ -375,8 +376,9 @@ class FakeSmtpNotifier:
         self.configured = True
         self.offers: list[SimpleNamespace] = []
 
-    async def send_offer(self, recipient: str, **kwargs: Any) -> None:
+    async def send_offer(self, recipient: str, **kwargs: Any) -> bool:
         self.offers.append(SimpleNamespace(recipient=recipient, **kwargs))
+        return True
 
 
 @pytest.fixture()
@@ -424,6 +426,12 @@ def api() -> Any:
         )
 
 
+def seed_draft(api: Any, offer: CustomerOffer, *, owner: str | None = "sales-a") -> CustomerOffer:
+    draft = offer.model_copy(update={"owner": offer.owner or owner})
+    api.repository.offers[draft.offer_number] = draft
+    return draft
+
+
 def approval_body(offer: CustomerOffer, *, owner: str = "sales-a") -> dict[str, Any]:
     return {
         "offer": offer.model_dump(mode="json"),
@@ -443,6 +451,7 @@ def approval_body(offer: CustomerOffer, *, owner: str = "sales-a") -> dict[str, 
 
 def test_four_eyes_rejects_sales_owner_as_approver(api: Any) -> None:
     offer = make_offer()
+    seed_draft(api, offer, owner="sales-a")
     owner_approver = create_access_token(
         SETTINGS,
         "sales-a",
@@ -457,7 +466,9 @@ def test_four_eyes_rejects_sales_owner_as_approver(api: Any) -> None:
 
     assert response.status_code == 403
     assert "four-eyes" in response.text
-    assert offer.offer_number not in api.repository.offers
+    stored = api.repository.offers[offer.offer_number]
+    assert stored.status is CustomerOfferStatus.DRAFT
+    assert stored.ed25519_approval_signature is None
 
 
 def test_self_approval_opt_in_marks_the_signed_payload_and_audit(
@@ -465,6 +476,7 @@ def test_self_approval_opt_in_marks_the_signed_payload_and_audit(
 ) -> None:
     monkeypatch.setattr(SETTINGS, "allow_self_approval", True)
     offer = make_offer(offer_number="AN-2026-0050")
+    seed_draft(api, offer, owner="sales-a")
     owner_approver = create_access_token(
         SETTINGS,
         "sales-a",
@@ -507,6 +519,7 @@ def test_approval_policy_exposes_the_self_approval_flag(api: Any, monkeypatch: p
 
 def test_server_signs_for_the_authenticated_approver(api: Any) -> None:
     offer = make_offer()
+    seed_draft(api, offer)
     spoofed = offer.model_copy(update={"approved_by": "Someone Else"})
 
     response = api.client.post(
@@ -526,6 +539,7 @@ def test_server_signs_for_the_authenticated_approver(api: Any) -> None:
 
 def test_replay_cannot_overwrite_an_approved_offer(api: Any) -> None:
     first = make_offer()
+    seed_draft(api, first)
     second = make_offer(customer="Evil GmbH").model_copy(update={"id": first.id})
 
     accepted = api.client.post(
@@ -547,6 +561,7 @@ def test_replay_cannot_overwrite_an_approved_offer(api: Any) -> None:
 
 def test_approval_persists_and_replays_idempotently(api: Any) -> None:
     offer = make_offer()
+    seed_draft(api, offer)
     first = api.client.post(
         "/api/v1/approvals/approve",
         json=approval_body(offer),
@@ -583,7 +598,8 @@ def test_approval_persists_and_replays_idempotently(api: Any) -> None:
 
 def test_same_offer_number_with_different_payload_conflicts(api: Any) -> None:
     first = make_offer()
-    second = make_offer(customer="Evil GmbH")
+    seed_draft(api, first)
+    second = make_offer(customer="Evil GmbH").model_copy(update={"id": first.id})
     assert first.offer_number == second.offer_number
 
     accepted = api.client.post("/api/v1/approvals/approve", json=approval_body(first), headers=auth(APPROVER))
@@ -598,6 +614,7 @@ def test_same_offer_number_with_different_payload_conflicts(api: Any) -> None:
 
 def test_offer_read_routes_enforce_sales_ownership(api: Any) -> None:
     offer = make_offer(offer_number="AN-2026-0200")
+    seed_draft(api, offer)
     approved = api.client.post(
         "/api/v1/approvals/approve",
         json=approval_body(offer, owner="sales-a"),
@@ -727,6 +744,7 @@ def test_offer_detail_includes_the_server_vat_breakdown(api: Any) -> None:
 def test_invoice_generation_failure_keeps_the_signed_approval(api: Any) -> None:
     api.app.dependency_overrides[get_object_storage] = lambda: FailingStorage()
     offer = make_offer(offer_number="AN-2026-0700")
+    seed_draft(api, offer)
 
     response = api.client.post(
         "/api/v1/approvals/approve",
@@ -778,6 +796,7 @@ def test_invoice_seller_profile_reports_missing_company_address(
 def test_invoice_generation_blocks_on_missing_postal_code(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(SETTINGS, "company_postal_code", " ")
     offer = make_offer(offer_number="AN-2026-0810")
+    seed_draft(api, offer)
 
     blocked = api.client.post(
         "/api/v1/approvals/approve",
@@ -797,6 +816,7 @@ def test_invoice_generation_blocks_on_missing_street_then_succeeds(
 ) -> None:
     monkeypatch.setattr(SETTINGS, "company_street", "")
     offer = make_offer(offer_number="AN-2026-0800")
+    seed_draft(api, offer)
 
     blocked = api.client.post(
         "/api/v1/approvals/approve",
@@ -1266,6 +1286,97 @@ def test_send_zoho_channel_failure_does_not_mark_the_offer_sent(api: Any) -> Non
     assert "Zoho Mail is unavailable" in response.text
     assert api.repository.offers[approved.offer_number].status is CustomerOfferStatus.APPROVED
     assert api.audit.events == []
+
+
+def test_send_smtp_failure_does_not_mark_the_offer_sent(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    approved = approved_offer(offer_number="AN-2026-1015A")
+    api.repository.offers[approved.offer_number] = approved
+
+    async def failing_send(*args: Any, **kwargs: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(api.smtp, "send_offer", failing_send)
+
+    response = api.client.post(
+        f"/api/v1/offers/{approved.id}/send",
+        json={"channel": "smtp"},
+        headers=auth(SALES_A),
+    )
+
+    assert response.status_code == 502
+    assert "could not be delivered" in response.text
+    assert api.repository.offers[approved.offer_number].status is CustomerOfferStatus.APPROVED
+    assert api.audit.events == []
+
+
+def test_approval_requires_a_persisted_draft(api: Any) -> None:
+    offer = make_offer(offer_number="AN-2026-1023")
+
+    response = api.client.post(
+        "/api/v1/approvals/approve",
+        json=approval_body(offer),
+        headers=auth(APPROVER),
+    )
+
+    assert response.status_code == 404
+    assert "persisted draft" in response.text
+    assert offer.offer_number not in api.repository.offers
+
+
+def test_approval_rejects_a_rejected_offer(api: Any) -> None:
+    offer = make_offer(offer_number="AN-2026-1024").model_copy(
+        update={"status": CustomerOfferStatus.REJECTED, "owner": "sales-a"}
+    )
+    api.repository.offers[offer.offer_number] = offer
+
+    response = api.client.post(
+        "/api/v1/approvals/approve",
+        json=approval_body(offer),
+        headers=auth(APPROVER),
+    )
+
+    assert response.status_code == 409
+    assert "cannot be approved" in response.text
+    assert api.repository.offers[offer.offer_number].status is CustomerOfferStatus.REJECTED
+
+
+def test_approval_rejects_stale_price_drift(api: Any) -> None:
+    draft = make_offer(offer_number="AN-2026-1025")
+    draft = draft.model_copy(update={"owner": "sales-a"})
+    api.repository.offers[draft.offer_number] = draft
+    stale_line = CustomerOfferLine(
+        position_number="1.1",
+        description="Nitrilhandschuhe blau Gr. M",
+        quantity=Decimal("10.0000"),
+        unit=UnitOfMeasure.KARTON,
+        cost_unit_price_net=Decimal("9.0000"),
+        margin_rate=Decimal("0.15"),
+        unit_price_net=q4(Decimal("9.0000") * Decimal("1.15")),
+        total_net=q2(Decimal("10.0000") * q4(Decimal("9.0000") * Decimal("1.15"))),
+    )
+    net = stale_line.total_net
+    vat = q2(net * Decimal("0.19"))
+    stale = draft.model_copy(
+        update={
+            "lines": [stale_line],
+            "total_net": net,
+            "total_vat": vat,
+            "total_gross": q2(net + vat),
+        }
+    )
+
+    response = api.client.post(
+        "/api/v1/approvals/approve",
+        json=approval_body(stale),
+        headers=auth(APPROVER),
+    )
+
+    assert response.status_code == 409
+    assert "stale" in response.text and "price drift" in response.text
+    persisted = api.repository.offers[draft.offer_number]
+    assert persisted.total_net == draft.total_net
+    assert persisted.status is CustomerOfferStatus.DRAFT
+    assert persisted.ed25519_approval_signature is None
 
 
 def test_send_requires_an_approved_offer_and_a_recipient(api: Any) -> None:

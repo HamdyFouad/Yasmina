@@ -804,6 +804,39 @@ async def test_payment_entry_job_uses_payload_amount() -> None:
     assert sales_invoice_name == stored.invoice.invoice_number
 
 
+async def test_payment_entry_job_resolves_invoice_from_payload_and_generates_fallback_reference() -> None:
+    stored = make_stored_invoice(paid_amount=Decimal("136.85"))
+    event_id = uuid4()
+    job = make_job(
+        doctype="Payment Entry",
+        reference_type="customer_invoice",
+        reference_id=event_id,
+        reference=stored.invoice.invoice_number,
+        payload={"amount": "50.00", "invoice_id": str(stored.id)},
+    )
+    client = FakeClient()
+
+    class StrictInvoices:
+        async def get_by_id(self, invoice_id: UUID) -> StoredInvoice | None:
+            return stored if invoice_id == stored.id else None
+
+    summary = await _process_one(
+        job,
+        jobs=FakeJobs(),  # type: ignore[arg-type]
+        offers=FakeOffers(None),  # type: ignore[arg-type]
+        audit=FakeAudit(),  # type: ignore[arg-type]
+        client=client,  # type: ignore[arg-type]
+        settings=make_settings(),
+        invoices=StrictInvoices(),  # type: ignore[arg-type]
+    )
+
+    assert summary["status"] == "succeeded"
+    _, amount, reference, sales_invoice_name = client.calls[0][1]
+    assert amount == Decimal("50.00")
+    assert reference == f"{stored.invoice.invoice_number}-PAY-{event_id}"
+    assert sales_invoice_name == stored.invoice.invoice_number
+
+
 async def test_payment_entry_job_uses_the_synced_sales_invoice_docname() -> None:
     stored = make_stored_invoice(paid_amount=Decimal("136.85"))
     job = make_job(

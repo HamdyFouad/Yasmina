@@ -243,6 +243,17 @@ def test_delivery_note_pdf_is_branded_and_contains_quantities() -> None:
     assert "Nitrilhandschuhe" in text
 
 
+def test_offer_xlsx_preserves_four_decimal_unit_price_format() -> None:
+    offer = _offer([_line(cost="9.0000", margin="0.125", quantity="2.0000")])
+    content = build_offer_xlsx(offer)
+    workbook = load_workbook(BytesIO(content))
+    sheet = workbook["Leistungsverzeichnis"]
+
+    assert sheet["E9"].value == pytest.approx(10.125)
+    assert sheet["E9"].number_format == "#,##0.0000"
+    assert sheet["F9"].number_format == "#,##0.00"
+
+
 def test_offer_xlsx_contains_positions_totals_and_surcharges() -> None:
     freight = CustomerOfferLine(
         position_number="FREIGHT",

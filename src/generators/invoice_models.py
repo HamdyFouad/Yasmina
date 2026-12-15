@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 from src.models.enums import Currency, UnitOfMeasure
 from src.models.schemas import q2
 
-__all__ = ["Invoice", "InvoiceLine", "InvoiceParty"]
+__all__ = ["Invoice", "InvoiceLine", "InvoiceParty", "vat_tax_groups"]
 
 VatRate = Annotated[Decimal, Field(ge=0, le=1)]
 Money = Annotated[Decimal, Field(ge=0, decimal_places=2)]
@@ -94,8 +94,36 @@ class Invoice(BaseModel):
         for line in self.lines:
             by_rate[line.vat_rate] = by_rate.get(line.vat_rate, Decimal("0.00")) + line.line_total
         vat = q2(sum((q2(base * rate) for rate, base in by_rate.items()), start=Decimal("0.00")))
-        if self.total_vat != vat:
+        # Reverse-VAT credit notes derive tax from the gross amount, so a
+        # 2-decimal gross can legitimately differ from forward per-rate VAT by
+        # one cent per VAT rate. Larger drift remains rejected.
+        tolerance = Decimal("0.01") * max(1, len(by_rate))
+        if abs(self.total_vat - vat) > tolerance:
             raise ValueError(f"total_vat {self.total_vat} does not equal computed VAT {vat}")
-        if self.total_gross != q2(net + vat):
+        if self.total_gross != q2(net + self.total_vat):
             raise ValueError(f"total_gross {self.total_gross} does not equal net+VAT")
         return self
+
+
+def vat_tax_groups(invoice: Invoice) -> list[tuple[Decimal, Decimal, Decimal]]:
+    """Return ``(rate, taxable, tax)`` groups whose taxes sum to ``total_vat``.
+
+    Per-rate forward VAT matches the invoice for regular invoices. For a
+    reverse-VAT credit note the difference is at most the validation tolerance
+    and is assigned deterministically to the highest-rate group so XML/PDF tax
+    breakdowns reconcile with the header total.
+    """
+
+    grouped: dict[Decimal, Decimal] = {}
+    for line in invoice.lines:
+        grouped[line.vat_rate] = grouped.get(line.vat_rate, Decimal("0.00")) + line.line_total
+    rows: list[tuple[Decimal, Decimal, Decimal]] = []
+    for rate in sorted(grouped):
+        taxable = q2(grouped[rate])
+        rows.append((rate, taxable, q2(taxable * rate)))
+    calculated = q2(sum((tax for _, _, tax in rows), start=Decimal("0.00")))
+    difference = q2(invoice.total_vat - calculated)
+    if difference and rows:
+        rate, taxable, tax = rows[-1]
+        rows[-1] = (rate, taxable, q2(tax + difference))
+    return rows

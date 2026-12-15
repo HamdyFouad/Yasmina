@@ -136,6 +136,41 @@ async def test_password_reset_delivery_prefers_smtp(monkeypatch) -> None:  # typ
     ]
 
 
+async def test_smtp_offer_delivery_failure_raises() -> None:
+    notifier = SmtpNotifier(
+        make_settings(),
+        sender=FakeSender(error=OSError("relay refused offer")),
+    )
+
+    with pytest.raises(SmtpError, match="relay refused offer"):
+        await notifier.send_offer(
+            "buyer@example.test",
+            offer_number="AN-2026-0001",
+            customer_name="Stadt Muster",
+            pdf=b"%PDF-1.7 offer",
+        )
+
+
+async def test_smtp_offer_delivery_succeeds_with_pdf_and_x84() -> None:
+    sender = FakeSender()
+    notifier = SmtpNotifier(make_settings(), sender=sender)
+
+    assert await notifier.send_offer(
+        "buyer@example.test",
+        offer_number="AN-2026-0001",
+        customer_name="Stadt Muster",
+        pdf=b"%PDF-1.7 offer",
+        x84=b"<GAEB/>",
+        x84_filename="AN-2026-0001.x84",
+    )
+    message, _ = sender.calls[0]
+    attachments = list(message.iter_attachments())  # type: ignore[attr-defined]
+    assert [part.get_filename() for part in attachments] == [
+        "Angebot-AN-2026-0001.pdf",
+        "AN-2026-0001.x84",
+    ]
+
+
 async def test_smtp_invoice_delivery_attaches_pdf_and_xml() -> None:
     sender = FakeSender()
     notifier = SmtpNotifier(make_settings(), sender=sender)

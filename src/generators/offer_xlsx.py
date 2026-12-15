@@ -81,7 +81,7 @@ def build_offer_xlsx(offer: CustomerOffer) -> bytes:
         sheet.cell(row=row_number, column=5, value=float(line.unit_price_net))
         sheet.cell(row=row_number, column=6, value=float(line.total_net))
         sheet.cell(row=row_number, column=7, value=float(line.vat_rate))
-        sheet.cell(row=row_number, column=5).number_format = "#,##0.00"
+        sheet.cell(row=row_number, column=5).number_format = "#,##0.0000"
         sheet.cell(row=row_number, column=6).number_format = "#,##0.00"
         sheet.cell(row=row_number, column=7).number_format = "0.00%"
         row_number += 1

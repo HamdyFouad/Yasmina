@@ -251,6 +251,7 @@ class FakeInvoiceRepository:
         offer_id: Any,
         actor: str | None = None,
         allow_reissue: bool = False,
+        commit: bool = True,
     ) -> Any:
         numbered = invoice.model_copy(update={"invoice_number": "INV-2026-0001"})
         record = SimpleNamespace(id=uuid4(), invoice=numbered)
@@ -1030,6 +1031,101 @@ def test_pricing_route_gross_margin_discount_and_moq_tier_preview(api, workspace
     assert preview["margin_mode"] == "gross"
     assert preview["discount_rate"] == "0.1900"
     assert preview["moq"] == "50.0000"
+
+
+def test_gross_margin_at_or_above_one_hundred_percent_returns_422(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]
+    client, _, _ = api
+    uploaded = upload_gaeb(client, workspace_tmp)
+    item_id = uploaded["tender"]["items"][0]["id"]
+    body = {
+        "supplier_quotes": [quote_payload(item_id)],
+        "offer_request": {
+            **offer_request_payload(),
+            "margin_mode": "gross",
+            "margin_rate": "1.0000",
+        },
+    }
+
+    priced = client.post(
+        f"/api/v1/tenders/{uploaded['tender_id']}/price",
+        json=body,
+        headers=auth(SALES_TOKEN),
+    )
+    workflow = client.post(
+        f"/api/v1/tenders/{uploaded['tender_id']}/workflow",
+        json=body,
+        headers=auth(SALES_TOKEN),
+    )
+
+    assert priced.status_code == 422, priced.text
+    assert "gross margin_rate" in priced.text
+    assert workflow.status_code == 422, workflow.text
+    assert "gross margin_rate" in workflow.text
+
+
+def test_workflow_four_eyes_blocks_export_before_writing(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]
+    client, _, _ = api
+    uploaded = upload_gaeb(client, workspace_tmp)
+    item_id = uploaded["tender"]["items"][0]["id"]
+    body = {
+        "supplier_quotes": [quote_payload(item_id)],
+        "offer_request": offer_request_payload(),
+    }
+    pending = client.post(
+        f"/api/v1/tenders/{uploaded['tender_id']}/workflow",
+        json=body,
+        headers=auth(SALES_TOKEN),
+    )
+    assert pending.status_code == 200, pending.text
+    offer = CustomerOffer.model_validate_json(json.dumps(pending.json()["offer"])).model_copy(
+        update={"self_approved": True}
+    )
+    self_approved = sign_offer(
+        offer,
+        PRIVATE_KEY_HEX,
+        approver=offer.owner or "sales-user",
+        approved_at=datetime(2026, 1, 15, 9, 0, tzinfo=UTC),
+    )
+    export_name = "blocked-four-eyes.x84"
+
+    blocked = client.post(
+        f"/api/v1/tenders/{uploaded['tender_id']}/workflow",
+        json={
+            **body,
+            "offer": self_approved.model_dump(mode="json"),
+            "export_path": export_name,
+        },
+        headers=auth(SALES_TOKEN),
+    )
+
+    assert blocked.status_code == 403, blocked.text
+    assert "four-eyes" in blocked.text
+    assert not (workspace_tmp / "gaeb-exports" / export_name).exists()
+
+
+def test_workflow_preserves_the_tender_owner_on_the_draft(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]
+    client, app, _ = api
+    app.dependency_overrides[get_user_repository] = lambda: FakeUserRepository()
+    uploaded = upload_gaeb(client, workspace_tmp)
+    item_id = uploaded["tender"]["items"][0]["id"]
+    owner_response = client.patch(
+        f"/api/v1/tenders/{uploaded['tender_id']}/owner",
+        json={"owner": "sales-b"},
+        headers=auth(ADMIN_TOKEN),
+    )
+    assert owner_response.status_code == 200, owner_response.text
+
+    pending = client.post(
+        f"/api/v1/tenders/{uploaded['tender_id']}/workflow",
+        json={
+            "supplier_quotes": [quote_payload(item_id)],
+            "offer_request": offer_request_payload(),
+        },
+        headers=auth(ADMIN_TOKEN),
+    )
+
+    assert pending.status_code == 200, pending.text
+    assert pending.json()["offer"]["owner"] == "sales-b"
 
 
 def test_approval_rbac_and_verification(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]

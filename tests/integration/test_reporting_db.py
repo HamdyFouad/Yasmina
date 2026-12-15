@@ -31,6 +31,7 @@ from src.models.orm import (
     SupplierInvoice,
     Tender,
 )
+from src.repositories.ops_repository import OpsRepository
 from src.repositories.reporting_repository import ReportingRepository
 
 DATABASE_URL = os.getenv("YASMINA_TEST_DATABASE_URL")
@@ -271,6 +272,16 @@ async def test_reporting_aging_includes_standalone_invoices_and_owner_scope() ->
             own_summary = await repository.summary(owner=standalone_owner)
             other_aging = await repository.aging(owner=other_owner, today=today)
             everyone_aging = await repository.aging(today=today)
+            ops = OpsRepository(session)
+            ops_own_summary = await ops.summary(owner=standalone_owner)
+            ops_everyone_summary = await ops.summary()
+
+            assert ops_own_summary["invoices"] == 1
+            assert ops_own_summary["overdue_invoices"] == 1
+            assert ops_own_summary["gross_invoiced"] == "238.00"
+            assert ops_own_summary["gross_paid"] == "0"
+            assert ops_everyone_summary["invoices"] >= 2
+            assert ops_everyone_summary["overdue_invoices"] >= 1
 
             assert own_aging.invoice_count == 1
             assert own_aging.overdue_total == Decimal("238.00")

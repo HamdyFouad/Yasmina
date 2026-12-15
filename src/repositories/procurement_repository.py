@@ -675,8 +675,6 @@ class ProcurementRepository:
         row.status = target
         if target == PurchaseOrderStatus.DELIVERED:
             row.delivered_at = datetime.now(UTC)
-        if delivery_date is not None:
-            row.expected_delivery_date = delivery_date
         if note:
             existing = row.notes.strip() if row.notes else ""
             entry = f"Wareneingang: {note.strip()}"

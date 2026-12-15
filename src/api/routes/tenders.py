@@ -97,6 +97,7 @@ from src.repositories.tender_repository import (
     build_manual_tender,
 )
 from src.repositories.user_repository import UserRepository
+from src.services.approval_service import ApprovalService
 from src.services.audit_service import AuditService, AuditServiceError
 from src.services.cpv_registry import (
     CPV_CATEGORY_BY_SLUG,
@@ -115,6 +116,7 @@ from src.services.matching_service import (
     tender_item_embedding_text,
 )
 from src.services.portal_fetcher import PortalDocumentFetcher
+from src.services.pricing_service import PricingError
 from src.services.tender_documents import (
     DocumentIngestionError,
     DocumentIngestor,
@@ -1396,7 +1398,13 @@ async def price_tender(
         request=payload.offer_request.to_request(),
         gaeb_document=stored.document,
     )
-    result = price_offer(state, context)
+    try:
+        result = price_offer(state, context)
+    except PricingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
     offer = result.get("offer")
     if offer is None:
         raise HTTPException(
@@ -1452,6 +1460,27 @@ async def run_tender_workflow(
     except ValidationError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
+    existing_offer = await offer_repository.get_by_number(offer.offer_number) if offer is not None else None
+    effective_owner = (
+        (existing_offer.offer.owner if existing_offer is not None else None)
+        or (offer.owner if offer is not None else None)
+        or stored.tender.owner
+        or principal.sub
+    )
+    workflow_self_approved = False
+    if offer is not None and offer.approved_by:
+        approver_key = offer.approved_by.strip().casefold()
+        if approver_key in {
+            effective_owner.strip().casefold(),
+            principal.sub.strip().casefold(),
+        }:
+            if not settings.allow_self_approval:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="four-eyes principle: the offer owner cannot approve their own offer",
+                )
+            workflow_self_approved = True
+
     export_path = _export_target(settings, payload.export_path) if payload.export_path else None
     context = build_agent_context(settings)
     state = initial_state(
@@ -1462,35 +1491,35 @@ async def run_tender_workflow(
         gaeb_document=stored.document,
         export_path=str(export_path) if export_path else None,
     )
-    result = await _run_workflow_observed(
-        state,
-        context,
-        checkpointer=checkpointer,
-        config={"configurable": {"thread_id": f"tender:{tender_id}:{payload.offer_request.offer_number}"}},
-    )
+    try:
+        result = await _run_workflow_observed(
+            state,
+            context,
+            checkpointer=checkpointer,
+            config={
+                "configurable": {"thread_id": f"tender:{tender_id}:{payload.offer_request.offer_number}"}
+            },
+        )
+    except PricingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
     result_offer: CustomerOffer | None = result.get("offer")
     if result_offer is not None:
-        effective_owner = result_offer.owner or principal.sub
-        self_approved = False
-        if result_offer.approved_by:
-            approver_key = result_offer.approved_by.strip().casefold()
-            if approver_key in {
-                effective_owner.strip().casefold(),
-                principal.sub.strip().casefold(),
-            }:
-                if not settings.allow_self_approval:
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail="four-eyes principle: the offer owner cannot approve their own offer",
-                    )
-                self_approved = True
-        result_offer = result_offer.model_copy(
-            update={
-                "owner": principal.sub,
-                "gaeb_export_path": result.get("exported_path") or result_offer.gaeb_export_path,
-                "self_approved": self_approved,
-            }
-        )
+        updates: dict[str, Any] = {
+            "gaeb_export_path": result.get("exported_path") or result_offer.gaeb_export_path,
+        }
+        if result_offer.ed25519_approval_signature is None:
+            updates["owner"] = result_offer.owner or effective_owner
+            if result_offer.self_approved or workflow_self_approved:
+                updates["self_approved"] = True
+        elif result_offer.owner is None and effective_owner is not None:
+            candidate = result_offer.model_copy(update={"owner": effective_owner})
+            verifier = ApprovalService(settings.ed25519_approval_public_key)
+            if verifier.configured and verifier.verify(candidate):
+                updates["owner"] = effective_owner
+        result_offer = result_offer.model_copy(update=updates)
         # Offer lines reference supplier-quote lines by id, so the quotes used
         # for pricing must exist before the offer row is inserted. This also
         # makes dashboard-created manual quotes visible to the sourcing APIs.

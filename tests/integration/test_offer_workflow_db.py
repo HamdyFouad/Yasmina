@@ -43,7 +43,7 @@ from src.models.schemas import (
     q2,
     q4,
 )
-from src.repositories.offer_repository import OfferRepository
+from src.repositories.offer_repository import OfferRepository, OfferRepositoryConflict
 from src.repositories.tender_repository import TenderRepository
 from src.services.approval_service import (
     ApprovalService,
@@ -341,6 +341,71 @@ async def test_self_approved_offer_persists_the_signed_marker() -> None:
                 is True
             )
             await repository.delete(signed.id)
+    finally:
+        await dispose_engine()
+
+
+async def test_offer_lifecycle_allows_lost_expired_but_blocks_accepted_downgrade() -> None:
+    private_key, _ = generate_keypair()
+    settings_value = settings()
+    factory = get_session_factory(settings_value)
+    approved_offer = make_offer(offer_number=f"DB-LOST-{uuid4().hex[:10]}")
+    sent_offer = make_offer(offer_number=f"DB-EXP-{uuid4().hex[:10]}")
+    accepted_offer = make_offer(offer_number=f"DB-WON-{uuid4().hex[:10]}")
+    try:
+        async with factory() as session:
+            repository = OfferRepository(session)
+            stored = await repository.save(
+                sign_offer(
+                    approved_offer.model_copy(update={"owner": "sales-db"}),
+                    private_key,
+                    approver="Tester",
+                    approved_at=NOW,
+                )
+            )
+            rejected = await repository.save(
+                stored.offer.model_copy(update={"status": CustomerOfferStatus.REJECTED})
+            )
+            assert rejected.offer.status is CustomerOfferStatus.REJECTED
+
+            expired_source = await repository.save(
+                sign_offer(
+                    sent_offer.model_copy(update={"owner": "sales-db"}),
+                    private_key,
+                    approver="Tester",
+                    approved_at=NOW,
+                )
+            )
+            sent = await repository.save(
+                expired_source.offer.model_copy(update={"status": CustomerOfferStatus.SENT})
+            )
+            expired = await repository.save(
+                sent.offer.model_copy(update={"status": CustomerOfferStatus.EXPIRED})
+            )
+            assert expired.offer.status is CustomerOfferStatus.EXPIRED
+
+            accepted_source = await repository.save(
+                sign_offer(
+                    accepted_offer.model_copy(update={"owner": "sales-db"}),
+                    private_key,
+                    approver="Tester",
+                    approved_at=NOW,
+                )
+            )
+            accepted = await repository.save(
+                accepted_source.offer.model_copy(update={"status": CustomerOfferStatus.ACCEPTED})
+            )
+            with pytest.raises(OfferRepositoryConflict, match="downgraded"):
+                await repository.save(
+                    accepted.offer.model_copy(update={"status": CustomerOfferStatus.REJECTED})
+                )
+        async with factory() as session:
+            await session.execute(
+                delete(CustomerOfferORM).where(
+                    CustomerOfferORM.id.in_((approved_offer.id, sent_offer.id, accepted_offer.id))
+                )
+            )
+            await session.commit()
     finally:
         await dispose_engine()
 

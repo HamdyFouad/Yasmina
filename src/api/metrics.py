@@ -93,9 +93,13 @@ def reset_metrics() -> None:
         HTTP_DURATION,
         WORKFLOW_RUNS,
         WORKFLOW_DURATION,
-        WORKFLOW_ERRORS,
     ):
         metric.clear()
+    errors_value = getattr(WORKFLOW_ERRORS, "_value", None)
+    if errors_value is not None:
+        errors_value.set(0)
+    else:  # pragma: no cover - older prometheus_client layouts
+        WORKFLOW_ERRORS.clear()
 
 
 def _route_template(scope: dict[str, Any]) -> str:

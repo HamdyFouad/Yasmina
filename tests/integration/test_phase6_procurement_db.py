@@ -170,6 +170,8 @@ async def test_goods_receipts_partial_then_full_and_3way_match() -> None:
             po_id = po.id
             await procurement.transition_purchase_order(po.id, PurchaseOrderStatus.SENT)
 
+            original_expected = po.expected_delivery_date
+            assert original_expected is not None
             partial = await procurement.record_goods_receipt(
                 po.id,
                 (
@@ -178,11 +180,13 @@ async def test_goods_receipts_partial_then_full_and_3way_match() -> None:
                         received_quantity=Decimal("4.0000"),
                     ),
                 ),
+                delivery_date=today - timedelta(days=1),
                 note="pallet 1",
             )
             assert partial.status == PurchaseOrderStatus.PARTIALLY_DELIVERED.value
             assert partial.lines[0].received_quantity == Decimal("4.0000")
             assert partial.delivered_at is None
+            assert partial.expected_delivery_date == original_expected
 
             with pytest.raises(ProcurementValidationError):
                 await procurement.record_goods_receipt(
@@ -245,6 +249,7 @@ async def test_goods_receipts_partial_then_full_and_3way_match() -> None:
             assert delivered.status == PurchaseOrderStatus.DELIVERED.value
             assert delivered.lines[0].received_quantity == Decimal("10.0000")
             assert delivered.delivered_at is not None
+            assert delivered.expected_delivery_date == original_expected
     finally:
         async with factory() as session:
             if po_id is not None:

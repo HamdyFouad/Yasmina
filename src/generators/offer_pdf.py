@@ -81,6 +81,12 @@ def _money(value: Decimal | str | None, currency: str = "EUR") -> str:
     return f"{formatted} {currency}"
 
 
+def _unit_price(value: Decimal | str, currency: str = "EUR") -> str:
+    amount = Decimal(str(value))
+    formatted = f"{amount:,.4f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{formatted} {currency}"
+
+
 def _quantity(value: Decimal | str, unit: str) -> str:
     amount = Decimal(str(value))
     formatted = f"{amount:f}".rstrip("0").rstrip(".") or "0"
@@ -255,7 +261,7 @@ def build_offer_pdf(offer: CustomerOffer, settings: Settings) -> bytes:
                 Paragraph(_esc(line.position_number), body),
                 Paragraph(_esc(line.description), body),
                 Paragraph(_quantity(line.quantity, line.unit.value), right),
-                Paragraph(_money(line.unit_price_net, offer.currency.value), right),
+                Paragraph(_unit_price(line.unit_price_net, offer.currency.value), right),
                 Paragraph(_money(line.total_net, offer.currency.value), right),
                 Paragraph(_rate(line.vat_rate), right),
             ]

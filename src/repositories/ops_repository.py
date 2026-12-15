@@ -89,20 +89,21 @@ class OpsRepository:
                 func.coalesce(func.sum(InvoiceORM.paid_amount), 0),
             )
             .select_from(InvoiceORM)
-            .join(CustomerOfferORM, InvoiceORM.offer_id == CustomerOfferORM.id)
+            .outerjoin(CustomerOfferORM, InvoiceORM.offer_id == CustomerOfferORM.id)
         )
         overdue_statement = (
             select(func.count(InvoiceORM.id))
             .select_from(InvoiceORM)
-            .join(CustomerOfferORM, InvoiceORM.offer_id == CustomerOfferORM.id)
+            .outerjoin(CustomerOfferORM, InvoiceORM.offer_id == CustomerOfferORM.id)
             .where(InvoiceORM.status == InvoiceStatus.OVERDUE)
         )
         if owner is not None:
             tender_statement = tender_statement.where(TenderORM.owner == owner)
             offer_statement = offer_statement.where(CustomerOfferORM.owner == owner)
             pending_statement = pending_statement.where(CustomerOfferORM.owner == owner)
-            invoice_statement = invoice_statement.where(CustomerOfferORM.owner == owner)
-            overdue_statement = overdue_statement.where(CustomerOfferORM.owner == owner)
+            invoice_owner = func.coalesce(CustomerOfferORM.owner, InvoiceORM.owner) == owner
+            invoice_statement = invoice_statement.where(invoice_owner)
+            overdue_statement = overdue_statement.where(invoice_owner)
 
         invoice_count, gross_invoiced, gross_paid = (await self.session.execute(invoice_statement)).one()
         return {

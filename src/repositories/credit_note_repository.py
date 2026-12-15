@@ -13,6 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.models.enums import InvoiceStatus
 from src.models.orm import (
     CreditNote,
     CreditNoteNumberSequence,
@@ -109,6 +110,7 @@ class CreditNoteRepository:
         reason: str,
         issue_date: date | None = None,
         actor: str | None = None,
+        commit: bool = True,
     ) -> StoredCreditNote:
         reason = reason.strip()
         if not reason:
@@ -125,6 +127,10 @@ class CreditNoteRepository:
             )
             if invoice is None:
                 raise CreditNoteRepositoryError(f"invoice {invoice_id} does not exist")
+            if invoice.status in {InvoiceStatus.DRAFT, InvoiceStatus.CANCELLED}:
+                raise CreditNoteRepositoryError(
+                    f"cannot issue a credit note for a {invoice.status.value} invoice"
+                )
             outstanding = q2(invoice.total_gross - invoice.paid_amount - invoice.credited_amount)
             value = q2(amount) if amount is not None else outstanding
             if value <= 0:
@@ -162,7 +168,10 @@ class CreditNoteRepository:
                 reference=number,
                 commit=False,
             )
-            await self.session.commit()
+            if commit:
+                await self.session.commit()
+            else:
+                await self.session.flush()
         except IntegrityError as exc:
             await self.session.rollback()
             raise CreditNoteRepositoryError(f"credit note persistence failed: {exc}") from exc
@@ -203,6 +212,11 @@ class CreditNoteRepository:
         row.artifacts = dict(artifacts)
         await self.session.commit()
         return _stored(row)
+
+    async def rollback(self) -> None:
+        """Roll back the active credit-note transaction."""
+
+        await self.session.rollback()
 
     async def _allocate_number(self, year: int) -> tuple[str, int]:
         if not 2000 <= year <= 2200:

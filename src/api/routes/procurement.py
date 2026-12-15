@@ -529,7 +529,9 @@ async def list_supplier_invoices(
 @router.post("/supplier-invoices", status_code=status.HTTP_201_CREATED)
 async def create_supplier_invoice(
     payload: SupplierInvoicePayload,
+    settings: Settings = Depends(get_app_settings),
     repository: ProcurementRepository = Depends(get_procurement_repository),
+    sync_jobs: QuotationSyncJobRepository = Depends(get_quotation_sync_repository),
     audit: AuditService = Depends(get_audit_service),
     principal: Principal = Depends(require_roles(*WRITE_ROLES)),
 ) -> dict[str, object]:
@@ -570,7 +572,17 @@ async def create_supplier_invoice(
             "exception_codes": list(invoice.exception_codes),
         },
     )
-    return {"supplier_invoice": invoice.as_dict()}
+    erpnext_result: dict[str, object] | None = None
+    if invoice.status == SupplierInvoiceStatus.MATCHED.value:
+        erpnext_result = await queue_erpnext_document(
+            sync_jobs,
+            settings,
+            doctype="Purchase Invoice",
+            reference_type="supplier_invoice",
+            reference_id=invoice.id,
+            reference=invoice.invoice_number,
+        )
+    return {"supplier_invoice": invoice.as_dict(), "erpnext": erpnext_result}
 
 
 @router.get("/supplier-invoices/{invoice_id}")
@@ -588,7 +600,9 @@ async def get_supplier_invoice(
 @router.post("/supplier-invoices/{invoice_id}/rematch")
 async def rematch_supplier_invoice(
     invoice_id: UUID,
+    settings: Settings = Depends(get_app_settings),
     repository: ProcurementRepository = Depends(get_procurement_repository),
+    sync_jobs: QuotationSyncJobRepository = Depends(get_quotation_sync_repository),
     audit: AuditService = Depends(get_audit_service),
     principal: Principal = Depends(require_roles(*WRITE_ROLES)),
 ) -> dict[str, object]:
@@ -608,7 +622,17 @@ async def rematch_supplier_invoice(
             "variance_net": str(invoice.variance_net),
         },
     )
-    return {"supplier_invoice": invoice.as_dict()}
+    erpnext_result: dict[str, object] | None = None
+    if invoice.status == SupplierInvoiceStatus.MATCHED.value:
+        erpnext_result = await queue_erpnext_document(
+            sync_jobs,
+            settings,
+            doctype="Purchase Invoice",
+            reference_type="supplier_invoice",
+            reference_id=invoice.id,
+            reference=invoice.invoice_number,
+        )
+    return {"supplier_invoice": invoice.as_dict(), "erpnext": erpnext_result}
 
 
 @router.post("/supplier-invoices/{invoice_id}/approve")

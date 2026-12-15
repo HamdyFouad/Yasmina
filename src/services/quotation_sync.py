@@ -439,7 +439,14 @@ async def _resolve_document(
         if invoices is None:
             await jobs.skip(job.id, "invoice repository unavailable")
             return None
-        stored_invoice = await invoices.get_by_id(job.reference_id)
+        invoice_reference = job.reference_id
+        if job.doctype == "Payment Entry" and job.payload.get("invoice_id"):
+            try:
+                invoice_reference = UUID(str(job.payload["invoice_id"]))
+            except (TypeError, ValueError, AttributeError):
+                await jobs.skip(job.id, "payment job has an invalid invoice reference")
+                return None
+        stored_invoice = await invoices.get_by_id(invoice_reference)
         if stored_invoice is None:
             await jobs.skip(job.id, "invoice row disappeared")
             return None
@@ -454,7 +461,9 @@ async def _resolve_document(
                 stored_invoice, stored_offer.offer if stored_offer is not None else None
             )
         amount = _payment_amount(job, stored_invoice)
-        reference = str(job.payload.get("reference") or "") or None
+        reference = str(job.payload.get("reference") or "").strip() or None
+        if reference is None:
+            reference = f"{stored_invoice.invoice.invoice_number}-PAY-{job.reference_id}"
         sales_invoice_name = await _sales_invoice_document_name(
             jobs,
             stored_invoice.id,

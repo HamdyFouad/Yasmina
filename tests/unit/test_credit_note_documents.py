@@ -7,6 +7,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 from src.generators.invoice_models import Invoice, InvoiceLine, InvoiceParty
+from src.generators.xrechnung_generator import XRechnungGenerator
 from src.models.enums import Currency, InvoiceStatus, UnitOfMeasure
 from src.repositories.credit_note_repository import StoredCreditNote
 from src.repositories.invoice_repository import StoredInvoice
@@ -117,6 +118,47 @@ def test_credit_note_document_is_a_credit_note_with_reference() -> None:
     assert document.preceding_invoice_number == "INV-2099-0001"
     assert document.preceding_invoice_date == date(2099, 1, 15)
     assert document.total_gross == Decimal("11.90")
+
+
+def test_partial_credit_note_with_reverse_vat_rounding_builds_and_validates() -> None:
+    from lxml import etree
+
+    original = make_original()
+    note = StoredCreditNote(
+        id=uuid4(),
+        invoice_id=original.id,
+        credit_note_number="GS-2099-0002",
+        issue_date=date(2099, 2, 2),
+        status="APPLIED",
+        reason="Teilgutschrift",
+        total_net=Decimal("8.45"),
+        total_vat=Decimal("1.60"),
+        total_gross=Decimal("10.05"),
+        vat_breakdown=({"rate": "0.19", "taxable_amount": "8.45", "tax_amount": "1.60"},),
+        lines=(
+            {
+                "description": "Korrektur zu Rechnung INV-2099-0001 (19,0 %)",
+                "net_amount": "8.45",
+                "vat_rate": "0.19",
+                "tax_amount": "1.60",
+                "gross_amount": "10.05",
+            },
+        ),
+        artifacts={},
+    )
+
+    document = build_credit_note_invoice(note, original)
+    assert document.total_net == Decimal("8.45")
+    assert document.total_vat == Decimal("1.60")
+    assert document.total_gross == Decimal("10.05")
+    xml = XRechnungGenerator().build(document)
+    root = etree.fromstring(xml)
+    ns = {"cbc": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"}
+    tax_total = root.find(
+        "{urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2}TaxTotal"
+    )
+    assert tax_total is not None
+    assert tax_total.findtext("cbc:TaxAmount", namespaces=ns) == "1.60"
 
 
 async def test_credit_note_artifacts_are_generated_and_uploaded() -> None:

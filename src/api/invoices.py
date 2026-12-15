@@ -14,6 +14,7 @@ from src.generators.xrechnung_generator import XRechnungGenerator
 from src.generators.zugferd_generator import ZUGFeRDGenerator
 from src.integrations.minio_client import (
     MinioObjectStorage,
+    ObjectStorageError,
     object_name_for_invoice,
     object_name_for_invoice_number,
 )
@@ -47,6 +48,17 @@ _INVOICE_COMPANY_FIELDS: tuple[tuple[str, str], ...] = (
 
 class InvoiceWiringError(ValueError):
     """Raised when an approved offer cannot be converted into an e-invoice."""
+
+
+async def _rollback_repository(repository: Any) -> None:
+    rollback = getattr(repository, "rollback", None)
+    if callable(rollback):
+        await rollback()
+        return
+    session = getattr(repository, "session", None)
+    session_rollback = getattr(session, "rollback", None)
+    if callable(session_rollback):
+        await session_rollback()
 
 
 def apply_active_invoice_state(
@@ -315,6 +327,7 @@ async def generate_invoice_artifacts(
     invoice = build_invoice(offer, settings, request)
     stored_invoice = None
     reissue = False
+    created_new = False
     if invoice_repository is not None:
         try:
             stored_invoice = await invoice_repository.get_by_offer(offer.id)
@@ -324,30 +337,43 @@ async def generate_invoice_artifacts(
                     offer_id=offer.id,
                     actor=actor,
                     allow_reissue=True,
+                    commit=False,
                 )
+                created_new = True
             elif stored_invoice.status in {InvoiceStatus.CANCELLED, InvoiceStatus.CREDITED}:
                 stored_invoice = await invoice_repository.create(
                     invoice,
                     offer_id=offer.id,
                     actor=actor,
                     allow_reissue=True,
+                    commit=False,
                 )
+                created_new = True
                 reissue = True
             invoice = stored_invoice.invoice
         except InvoiceRepositoryError as exc:
             raise InvoiceWiringError(f"invoice persistence failed: {exc}") from exc
 
-    artifacts = await _generate_and_store(
-        invoice,
-        offer.offer_number,
-        storage,
-        reissue=reissue,
-    )
+    try:
+        artifacts = await _generate_and_store(
+            invoice,
+            offer.offer_number,
+            storage,
+            reissue=reissue,
+        )
+    except Exception:
+        if created_new and invoice_repository is not None:
+            await _rollback_repository(invoice_repository)
+        raise
     if invoice_repository is not None and stored_invoice is not None:
         try:
             await invoice_repository.attach_artifacts(stored_invoice.id, artifacts)
-        except InvoiceRepositoryError as exc:
-            raise InvoiceWiringError(f"invoice artifact persistence failed: {exc}") from exc
+        except Exception as exc:
+            if created_new:
+                await _rollback_repository(invoice_repository)
+            if isinstance(exc, InvoiceRepositoryError):
+                raise InvoiceWiringError(f"invoice artifact persistence failed: {exc}") from exc
+            raise
     return artifacts
 
 
@@ -382,20 +408,26 @@ async def create_invoice_from_offer(
             offer_id=offer.id,
             actor=actor,
             allow_reissue=True,
+            commit=False,
         )
     except InvoiceRepositoryError as exc:
         raise InvoiceWiringError(f"invoice persistence failed: {exc}") from exc
 
-    artifacts = await _generate_and_store(
-        stored.invoice,
-        offer.offer_number,
-        storage,
-        reissue=existing is not None,
-    )
     try:
+        artifacts = await _generate_and_store(
+            stored.invoice,
+            offer.offer_number,
+            storage,
+            reissue=existing is not None,
+        )
         stored = await invoice_repository.attach_artifacts(stored.id, artifacts)
-    except InvoiceRepositoryError as exc:
-        raise InvoiceWiringError(f"invoice artifact persistence failed: {exc}") from exc
+    except Exception as exc:
+        await _rollback_repository(invoice_repository)
+        if isinstance(exc, (InvoiceWiringError, ObjectStorageError)):
+            raise
+        if isinstance(exc, InvoiceRepositoryError):
+            raise InvoiceWiringError(f"invoice artifact persistence failed: {exc}") from exc
+        raise InvoiceWiringError(f"invoice artifact generation failed: {exc}") from exc
     return stored, artifacts
 
 
@@ -417,18 +449,24 @@ async def create_standalone_invoice(
             actor=actor,
             owner=actor,
             allow_reissue=True,
+            commit=False,
         )
     except InvoiceRepositoryError as exc:
         raise InvoiceWiringError(f"invoice persistence failed: {exc}") from exc
-    artifacts = await _generate_and_store(
-        stored.invoice,
-        stored.invoice.invoice_number,
-        storage,
-        reissue=False,
-        invoice_id=stored.id,
-    )
     try:
+        artifacts = await _generate_and_store(
+            stored.invoice,
+            stored.invoice.invoice_number,
+            storage,
+            reissue=False,
+            invoice_id=stored.id,
+        )
         stored = await invoice_repository.attach_artifacts(stored.id, artifacts)
-    except InvoiceRepositoryError as exc:
-        raise InvoiceWiringError(f"invoice artifact persistence failed: {exc}") from exc
+    except Exception as exc:
+        await _rollback_repository(invoice_repository)
+        if isinstance(exc, (InvoiceWiringError, ObjectStorageError)):
+            raise
+        if isinstance(exc, InvoiceRepositoryError):
+            raise InvoiceWiringError(f"invoice artifact persistence failed: {exc}") from exc
+        raise InvoiceWiringError(f"invoice artifact generation failed: {exc}") from exc
     return stored, artifacts

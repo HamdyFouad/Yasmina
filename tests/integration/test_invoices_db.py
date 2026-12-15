@@ -10,10 +10,13 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, text
 
+from src.api.invoices import InvoiceWiringError, create_invoice_from_offer
+from src.api.schemas import InvoiceBuyerPayload, InvoiceRequestPayload
 from src.config import Settings
 from src.db import dispose_engine, get_session_factory
 from src.generators.invoice_models import Invoice, InvoiceLine, InvoiceParty
 from src.generators.xrechnung_generator import XRechnungGenerator
+from src.integrations.minio_client import ObjectStorageError
 from src.models.enums import CustomerOfferStatus, InvoiceStatus, UnitOfMeasure
 from src.models.orm import (
     CustomerOffer as CustomerOfferORM,
@@ -33,6 +36,10 @@ from src.models.orm import (
     InvoiceLine as InvoiceLineORM,
 )
 from src.models.schemas import CustomerOffer, CustomerOfferLine, q2, q4
+from src.repositories.credit_note_repository import (
+    CreditNoteRepository,
+    CreditNoteRepositoryError,
+)
 from src.repositories.invoice_repository import InvoiceRepository, InvoiceRepositoryError
 from src.repositories.offer_repository import OfferRepository
 
@@ -373,6 +380,161 @@ async def test_overdue_batch_marks_only_past_due_eligible_invoices() -> None:
                 "STATUS_CHANGED"
             )
             assert await repository.mark_overdue_batch(today=date(2099, 3, 2)) == []
+    finally:
+        async with factory() as session:
+            await _cleanup(session)
+        await dispose_engine()
+
+
+async def test_payment_and_credit_guards_reject_cancelled_and_draft_invoices() -> None:
+    factory = get_session_factory(settings())
+    try:
+        async with factory() as session:
+            await _cleanup(session)
+            offers = OfferRepository(session)
+            invoices = InvoiceRepository(session)
+            credits = CreditNoteRepository(session)
+
+            cancelled_offer = (await offers.save(make_offer())).offer
+            cancelled_invoice = await invoices.create(make_invoice(), offer_id=cancelled_offer.id)
+            await invoices.cancel(
+                cancelled_invoice.id,
+                actor="admin-user",
+                reason="Duplicate delivery",
+            )
+            with pytest.raises(InvoiceRepositoryError, match="cannot record a payment"):
+                await invoices.record_payment(cancelled_invoice.id, Decimal("10.00"))
+            await session.rollback()
+            with pytest.raises(InvoiceRepositoryError, match="cannot record a credit"):
+                await invoices.record_credit(
+                    cancelled_invoice.id,
+                    Decimal("10.00"),
+                    credit_note_number="GS-2099-9999",
+                )
+            await session.rollback()
+            with pytest.raises(CreditNoteRepositoryError, match="cannot issue a credit note"):
+                await credits.issue(
+                    cancelled_invoice.id,
+                    amount=Decimal("10.00"),
+                    reason="Retoure",
+                )
+
+            draft_offer = (await offers.save(make_offer())).offer
+            draft_invoice = await invoices.create(make_invoice(), offer_id=draft_offer.id)
+            row = await session.get(InvoiceORM, draft_invoice.id)
+            assert row is not None
+            row.status = InvoiceStatus.DRAFT
+            await session.commit()
+            with pytest.raises(InvoiceRepositoryError, match="cannot record a payment"):
+                await invoices.record_payment(draft_invoice.id, Decimal("10.00"))
+            await session.rollback()
+            with pytest.raises(InvoiceRepositoryError, match="cannot record a credit"):
+                await invoices.record_credit(
+                    draft_invoice.id,
+                    Decimal("10.00"),
+                    credit_note_number="GS-2099-9999",
+                )
+            await session.rollback()
+            with pytest.raises(CreditNoteRepositoryError, match="cannot issue a credit note"):
+                await credits.issue(
+                    draft_invoice.id,
+                    amount=Decimal("10.00"),
+                    reason="Retoure",
+                )
+    finally:
+        async with factory() as session:
+            await _cleanup(session)
+        await dispose_engine()
+
+
+async def test_failed_invoice_generation_rolls_back_number_and_row() -> None:
+    class FailingStorage:
+        async def put_bytes(self, object_name: str, data: bytes, content_type: str) -> str:
+            raise ObjectStorageError("MinIO unavailable")
+
+    class MemoryStorage:
+        def __init__(self) -> None:
+            self.objects: dict[str, bytes] = {}
+
+        async def put_bytes(self, object_name: str, data: bytes, content_type: str) -> str:
+            self.objects[object_name] = data
+            return object_name
+
+    invoice_settings = Settings(
+        _env_file=None,
+        database_url=DATABASE_URL,
+        app_env="test",
+        jwt_secret_key="live-test-jwt-secret-with-at-least-32-bytes",
+        api_admin_password="test-admin-password",
+        company_name="Yasmina GmbH",
+        company_street="Hauptstr. 1",
+        company_postal_code="10115",
+        company_city="Berlin",
+        company_vat_id="DE123456789",
+        company_iban="DE89370400440532013000",
+    )
+    factory = get_session_factory(settings())
+    try:
+        async with factory() as session:
+            await _cleanup(session)
+            offer = (await OfferRepository(session).save(make_offer())).offer
+            invoices = InvoiceRepository(session)
+            buyer = InvoiceBuyerPayload(
+                street="Rathausstr. 2",
+                city="Musterstadt",
+                postal_code="12345",
+            )
+
+            invalid_leitweg = InvoiceRequestPayload(
+                buyer=buyer,
+                buyer_reference="991-03730-20",
+                due_date=date(YEAR, 2, 14),
+                issue_date=date(YEAR, 1, 15),
+            )
+            with pytest.raises(InvoiceWiringError, match="check digit"):
+                await create_invoice_from_offer(
+                    offer,
+                    invoice_settings,
+                    invalid_leitweg,
+                    MemoryStorage(),  # type: ignore[arg-type]
+                    invoice_repository=invoices,
+                    actor="billing-test",
+                )
+            assert await invoices.get_by_offer(offer.id) is None
+            sequence = await session.get(InvoiceNumberSequence, YEAR)
+            assert sequence is None or sequence.last_value == 0
+
+            valid_request = InvoiceRequestPayload(
+                buyer=buyer,
+                buyer_reference="991-03730-19",
+                due_date=date(YEAR, 2, 14),
+                issue_date=date(YEAR, 1, 15),
+            )
+            with pytest.raises(ObjectStorageError, match="MinIO unavailable"):
+                await create_invoice_from_offer(
+                    offer,
+                    invoice_settings,
+                    valid_request,
+                    FailingStorage(),  # type: ignore[arg-type]
+                    invoice_repository=invoices,
+                    actor="billing-test",
+                )
+            assert await invoices.get_by_offer(offer.id) is None
+            sequence = await session.get(InvoiceNumberSequence, YEAR)
+            assert sequence is None or sequence.last_value == 0
+
+            storage = MemoryStorage()
+            stored, artifacts = await create_invoice_from_offer(
+                offer,
+                invoice_settings,
+                valid_request,
+                storage,  # type: ignore[arg-type]
+                invoice_repository=invoices,
+                actor="billing-test",
+            )
+            assert stored.invoice.invoice_number == "INV-2099-0001"
+            assert set(artifacts) == {"xrechnung", "zugferd"}
+            assert len(storage.objects) == 2
     finally:
         async with factory() as session:
             await _cleanup(session)

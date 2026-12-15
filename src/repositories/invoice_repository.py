@@ -329,13 +329,16 @@ class InvoiceRepository:
         actor: str | None = None,
         owner: str | None = None,
         allow_reissue: bool = False,
+        commit: bool = True,
     ) -> StoredInvoice:
         """Allocate the next number and persist the invoice in one transaction.
 
         The counter row is locked until commit, so a rollback also rolls back
         the consumed number and the sequence remains gapless. A new invoice for
         the same offer is only allowed after the previous one was cancelled or
-        fully credited.
+        fully credited. Callers that must validate/generate documents before
+        committing can pass ``commit=False`` and finalize via
+        :meth:`attach_artifacts`.
         """
 
         existing = await self.get_by_offer(offer_id) if offer_id is not None else None
@@ -367,7 +370,10 @@ class InvoiceRepository:
                     "total_gross": format(row.total_gross, "f"),
                 },
             )
-            await self.session.commit()
+            if commit:
+                await self.session.commit()
+            else:
+                await self.session.flush()
         except IntegrityError as exc:
             await self.session.rollback()
             raise InvoiceRepositoryConflict(f"invoice number or offer conflict: {exc}") from exc
@@ -478,6 +484,11 @@ class InvoiceRepository:
         await self.session.commit()
         return _stored(row)
 
+    async def rollback(self) -> None:
+        """Roll back the active invoice transaction (used after failed artifacts)."""
+
+        await self.session.rollback()
+
     async def record_payment(
         self,
         invoice_id: UUID,
@@ -489,6 +500,8 @@ class InvoiceRepository:
         """Add a payment, append its event and derive the payment status."""
 
         row = await self._get_row(invoice_id, lock=True)
+        if row.status in {InvoiceStatus.DRAFT, InvoiceStatus.CANCELLED}:
+            raise InvoiceRepositoryError(f"cannot record a payment on a {row.status.value} invoice")
         value = q2(amount)
         if value <= 0:
             raise InvoiceRepositoryError("payment amount must be positive")
@@ -529,6 +542,8 @@ class InvoiceRepository:
         """Record a credit note against the invoice without reusing the number."""
 
         row = await self._get_row(invoice_id, lock=True)
+        if row.status in {InvoiceStatus.DRAFT, InvoiceStatus.CANCELLED}:
+            raise InvoiceRepositoryError(f"cannot record a credit on a {row.status.value} invoice")
         value = q2(amount)
         if value <= 0:
             raise InvoiceRepositoryError("credit amount must be positive")

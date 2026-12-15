@@ -113,6 +113,17 @@ def _stored_object_name(invoice: StoredInvoice, document_format: str) -> str | N
     return None
 
 
+async def _rollback_repository(repository: Any) -> None:
+    rollback = getattr(repository, "rollback", None)
+    if callable(rollback):
+        await rollback()
+        return
+    session = getattr(repository, "session", None)
+    session_rollback = getattr(session, "rollback", None)
+    if callable(session_rollback):
+        await session_rollback()
+
+
 @router.get("")
 async def list_invoices(
     limit: int = Query(default=50, ge=1, le=200),
@@ -461,22 +472,33 @@ async def record_invoice_payment(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         ) from exc
+    events = await repository.events(invoice_id)
+    payment_event_id: UUID | None = None
+    for event in reversed(events):
+        if event.get("event_type") != "PAYMENT_RECORDED":
+            continue
+        try:
+            payment_event_id = UUID(str(event.get("id")))
+        except (TypeError, ValueError, AttributeError):
+            payment_event_id = None
+        break
     erpnext_result = await queue_erpnext_document(
         sync_jobs,
         settings,
         doctype="Payment Entry",
         reference_type="customer_invoice",
-        reference_id=invoice_id,
+        reference_id=payment_event_id or invoice_id,
         reference=invoice.invoice.invoice_number,
         offer_id=invoice.offer_id,
         payload={
             "amount": format(payload.amount, "f"),
             "reference": payload.reference,
+            "invoice_id": str(invoice_id),
         },
     )
     return {
         "invoice": invoice.as_dict(),
-        "events": await repository.events(invoice_id),
+        "events": events,
         "erpnext": erpnext_result,
     }
 
@@ -666,6 +688,7 @@ async def generate_invoice_credit(
     sync_jobs: QuotationSyncJobRepository = Depends(get_quotation_sync_repository),
     principal: Principal = Depends(require_roles(Role.ADMIN)),
 ) -> dict[str, Any]:
+    original_invoice = await invoices.get_by_id(invoice_id)
     try:
         credit_note = await repository.issue(
             invoice_id,
@@ -673,29 +696,37 @@ async def generate_invoice_credit(
             reason=payload.reason,
             issue_date=payload.issue_date,
             actor=principal.sub,
+            commit=False,
         )
     except CreditNoteRepositoryError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         ) from exc
-    invoice = await invoices.get_by_id(invoice_id)
-    if invoice is not None:
-        try:
+    try:
+        if original_invoice is not None:
             artifacts = await generate_credit_note_documents(
                 credit_note,
-                invoice,
+                original_invoice,
                 storage,
                 validate_schematron=True,
             )
             credit_note = await repository.attach_artifacts(credit_note.id, artifacts)
-        except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=(
-                    f"the credit note was issued, but its PDF/XML documents could not be generated: {exc}"
-                ),
-            ) from exc
+        else:
+            await repository.attach_artifacts(
+                credit_note.id,
+                dict(getattr(credit_note, "artifacts", {}) or {}),
+            )
+    except Exception as exc:
+        await _rollback_repository(repository)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "the credit note could not be issued because its PDF/XML documents "
+                f"could not be generated: {exc}"
+            ),
+        ) from exc
+    invoice = await invoices.get_by_id(invoice_id)
     note_payload = credit_note.as_dict()
     credit_note_number = str(
         getattr(credit_note, "credit_note_number", None) or note_payload.get("credit_note_number") or ""

@@ -397,6 +397,36 @@ def test_admin_creates_po_and_invoice_and_reads_margin() -> None:
     ]
 
 
+def test_matched_supplier_invoice_queues_purchase_invoice_outbox() -> None:
+    client, repo, _ = make_client()
+    matched = replace(
+        repo.invoice,
+        status="MATCHED",
+        exception_codes=(),
+        variance_net=Decimal("0.00"),
+    )
+    repo.invoice = matched
+    with client:
+        created = client.post(
+            "/api/v1/procurement/supplier-invoices",
+            json=invoice_payload(),
+            headers=ADMIN,
+        )
+        rematched = client.post(
+            f"/api/v1/procurement/supplier-invoices/{INVOICE_ID}/rematch",
+            headers=ADMIN,
+        )
+
+    assert created.status_code == 201, created.text
+    created_erp = created.json()["erpnext"]
+    assert created_erp["status"] == "queued"
+    assert created_erp["doctype"] == "Purchase Invoice"
+    assert created_erp["reference"] == matched.invoice_number
+    assert rematched.status_code == 200, rematched.text
+    assert rematched.json()["erpnext"]["doctype"] == "Purchase Invoice"
+    assert rematched.json()["erpnext"]["status"] == "queued"
+
+
 def test_po_transition_conflict_returns_409() -> None:
     client, _, audit = make_client(FailingProcurement())
     with client:

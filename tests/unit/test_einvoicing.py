@@ -86,6 +86,31 @@ def test_invoice_rejects_inconsistent_totals() -> None:
         make_invoice(total_net=Decimal("99.00"))
 
 
+def test_invoice_allows_one_cent_forward_vat_rounding_but_rejects_larger_drift() -> None:
+    line = InvoiceLine(
+        line_id=1,
+        name="Korrektur",
+        quantity=Decimal("1"),
+        unit=UnitOfMeasure.STUECK,
+        unit_price=Decimal("8.45"),
+        line_total=Decimal("8.45"),
+        vat_rate=Decimal("0.19"),
+    )
+    make_invoice(
+        lines=[line],
+        total_net=Decimal("8.45"),
+        total_vat=Decimal("1.60"),
+        total_gross=Decimal("10.05"),
+    )
+    with pytest.raises(ValidationError, match="total_vat"):
+        make_invoice(
+            lines=[line],
+            total_net=Decimal("8.45"),
+            total_vat=Decimal("1.63"),
+            total_gross=Decimal("10.08"),
+        )
+
+
 def test_xrechnung_generates_valid_ubl(workspace_tmp) -> None:  # type: ignore[no-untyped-def]
     invoice = make_invoice()
     output = workspace_tmp / "invoice.xml"
@@ -293,3 +318,102 @@ def test_cii_xml_is_schema_valid() -> None:
 
     assert facturx.xml_check_xsd(xml, flavor="factur-x", level="en16931") is True
     assert b"CrossIndustryInvoice" in xml
+
+
+def test_credit_note_reverse_vat_rounding_is_consistent() -> None:
+    invoice = make_invoice(
+        document_type_code="381",
+        preceding_invoice_number="INV-2025-009",
+        preceding_invoice_date=date(2025, 12, 1),
+        order_reference=None,
+        lines=[
+            InvoiceLine(
+                line_id=1,
+                name="Korrektur zu Rechnung INV-2025-009",
+                description="Korrektur zu Rechnung INV-2025-009 (19,0 %)",
+                quantity=Decimal("1"),
+                unit=UnitOfMeasure.STUECK,
+                unit_price=Decimal("8.45"),
+                line_total=Decimal("8.45"),
+                vat_rate=Decimal("0.19"),
+            )
+        ],
+        total_net=Decimal("8.45"),
+        total_vat=Decimal("1.60"),
+        total_gross=Decimal("10.05"),
+    )
+
+    xml = XRechnungGenerator().build(invoice)
+    root = etree.fromstring(xml)
+    ns = {
+        "cac": "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2",
+        "cbc": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2",
+    }
+    tax_total = root.find("cac:TaxTotal", namespaces=ns)
+    assert tax_total is not None
+    assert tax_total.findtext("cbc:TaxAmount", namespaces=ns) == "1.60"
+    subtotal = tax_total.find("cac:TaxSubtotal", namespaces=ns)
+    assert subtotal is not None
+    assert subtotal.findtext("cbc:TaxableAmount", namespaces=ns) == "8.45"
+    assert subtotal.findtext("cbc:TaxAmount", namespaces=ns) == "1.60"
+    assert KoSITSchematronValidator().validate(xml, syntax="ubl").valid is True
+
+    cii_xml = build_cii_xml(invoice)
+    cii_root = etree.fromstring(cii_xml)
+    cii_ns = {"ram": "urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100"}
+    group_tax = cii_root.find(
+        ".//ram:ApplicableHeaderTradeSettlement/ram:ApplicableTradeTax",
+        namespaces=cii_ns,
+    )
+    assert group_tax is not None
+    assert group_tax.findtext("ram:CalculatedAmount", namespaces=cii_ns) == "1.60"
+    assert facturx.xml_check_xsd(cii_xml, flavor="factur-x", level="en16931") is True
+
+
+def test_four_decimal_unit_prices_are_preserved_in_xml_and_pdf() -> None:
+    from io import BytesIO
+
+    from pypdf import PdfReader
+
+    invoice = make_invoice(
+        lines=[
+            InvoiceLine(
+                line_id=1,
+                name="Nitrilhandschuhe blau Gr. M",
+                quantity=Decimal("10"),
+                unit=UnitOfMeasure.STUECK,
+                unit_price=Decimal("10.1250"),
+                line_total=Decimal("101.25"),
+                vat_rate=Decimal("0.19"),
+            )
+        ],
+        total_net=Decimal("101.25"),
+        total_vat=Decimal("19.24"),
+        total_gross=Decimal("120.49"),
+    )
+
+    xml = XRechnungGenerator().build(invoice)
+    root = etree.fromstring(xml)
+    ns = {
+        "cac": "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2",
+        "cbc": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2",
+    }
+    price = root.find(".//cac:InvoiceLine/cac:Price", namespaces=ns)
+    assert price is not None
+    assert price.findtext("cbc:PriceAmount", namespaces=ns) == "10.1250"
+
+    cii_xml = build_cii_xml(invoice)
+    cii_root = etree.fromstring(cii_xml)
+    cii_ns = {"ram": "urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100"}
+    assert (
+        cii_root.findtext(
+            ".//ram:NetPriceProductTradePrice/ram:ChargeAmount",
+            namespaces=cii_ns,
+        )
+        == "10.1250"
+    )
+    assert facturx.xml_check_xsd(cii_xml, flavor="factur-x", level="en16931") is True
+
+    pdf_bytes = ZUGFeRDGenerator().build(invoice)
+    text = "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(pdf_bytes)).pages)
+    assert "10,1250" in text

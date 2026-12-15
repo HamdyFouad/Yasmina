@@ -88,6 +88,7 @@ class FakeAudit:
 class FakeSyncJobs:
     def __init__(self) -> None:
         self.documents: list[dict[str, Any]] = []
+        self._jobs: dict[tuple[str, str, UUID], SimpleNamespace] = {}
 
     async def enqueue_document(
         self,
@@ -101,6 +102,10 @@ class FakeSyncJobs:
         max_attempts: int = 6,
         commit: bool = True,
     ) -> tuple[SimpleNamespace, bool]:
+        key = (doctype, reference_type, reference_id)
+        existing = self._jobs.get(key)
+        if existing is not None:
+            return existing, False
         record = {
             "doctype": doctype,
             "reference_type": reference_type,
@@ -110,7 +115,9 @@ class FakeSyncJobs:
             "payload": payload,
         }
         self.documents.append(record)
-        return SimpleNamespace(id=uuid4(), **record), True
+        job = SimpleNamespace(id=uuid4(), **record)
+        self._jobs[key] = job
+        return job, True
 
 
 class FakeOfferRepository:
@@ -342,6 +349,7 @@ class FakeInvoiceRepository:
     def __init__(self, invoice_id: UUID) -> None:
         self.invoice_id = invoice_id
         self.payments: list[tuple[UUID, Decimal, str | None]] = []
+        self.payment_events: list[dict[str, Any]] = []
 
     async def record_payment(
         self,
@@ -352,6 +360,13 @@ class FakeInvoiceRepository:
         reference: str | None = None,
     ) -> SimpleNamespace:
         self.payments.append((invoice_id, amount, reference))
+        self.payment_events.append(
+            {
+                "id": str(uuid4()),
+                "event_type": "PAYMENT_RECORDED",
+                "sequence": len(self.payment_events) + 2,
+            }
+        )
         return SimpleNamespace(
             offer_id=uuid4(),
             invoice=SimpleNamespace(invoice_number="INV-2026-0001"),
@@ -359,7 +374,7 @@ class FakeInvoiceRepository:
         )
 
     async def events(self, invoice_id: UUID) -> list[dict[str, Any]]:
-        return []
+        return list(self.payment_events)
 
 
 async def test_recording_a_payment_queues_a_payment_entry() -> None:
@@ -377,8 +392,43 @@ async def test_recording_a_payment_queues_a_payment_entry() -> None:
     )
 
     assert response["erpnext"]["doctype"] == "Payment Entry"
-    assert sync_jobs.documents[0]["reference_id"] == invoice_id
-    assert sync_jobs.documents[0]["payload"] == {"amount": "50.00", "reference": "TRX-77"}
+    assert sync_jobs.documents[0]["reference_id"] == UUID(repository.payment_events[0]["id"])
+    assert sync_jobs.documents[0]["payload"] == {
+        "amount": "50.00",
+        "reference": "TRX-77",
+        "invoice_id": str(invoice_id),
+    }
+
+
+async def test_multiple_payments_queue_distinct_payment_entry_jobs() -> None:
+    invoice_id = uuid4()
+    sync_jobs = FakeSyncJobs()
+    repository = FakeInvoiceRepository(invoice_id)
+
+    first = await record_invoice_payment(
+        invoice_id,
+        InvoicePaymentPayload(amount=Decimal("50.00"), reference="TRX-77"),
+        settings=make_settings(),
+        repository=repository,  # type: ignore[arg-type]
+        sync_jobs=sync_jobs,  # type: ignore[arg-type]
+        principal=ADMIN,
+    )
+    second = await record_invoice_payment(
+        invoice_id,
+        InvoicePaymentPayload(amount=Decimal("69.00"), reference="TRX-78"),
+        settings=make_settings(),
+        repository=repository,  # type: ignore[arg-type]
+        sync_jobs=sync_jobs,  # type: ignore[arg-type]
+        principal=ADMIN,
+    )
+
+    assert first["erpnext"]["created"] is True
+    assert second["erpnext"]["created"] is True
+    assert len(sync_jobs.documents) == 2
+    assert {job["reference_id"] for job in sync_jobs.documents} == {
+        UUID(event["id"]) for event in repository.payment_events
+    }
+    assert all(job["payload"]["invoice_id"] == str(invoice_id) for job in sync_jobs.documents)
 
 
 class FakeOffersForInvoice:

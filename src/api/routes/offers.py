@@ -1023,7 +1023,7 @@ async def send_customer_offer(
                     detail="no connected Zoho Mail account and SMTP is not configured",
                 )
             try:
-                await smtp.send_offer(
+                delivered = await smtp.send_offer(
                     recipient,
                     offer_number=offer.offer_number,
                     customer_name=offer.customer_name,
@@ -1039,6 +1039,11 @@ async def send_customer_offer(
                     status_code=status.HTTP_502_BAD_GATEWAY,
                     detail=f"SMTP delivery failed: {exc}",
                 ) from exc
+            if not delivered:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="the offer e-mail could not be delivered",
+                )
             channel = "smtp"
     else:
         channel = "external"

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +34,7 @@ from src.integrations.minio_client import (
     ObjectStorageError,
     object_name_for_invoice,
 )
-from src.models.enums import AuditEventType
+from src.models.enums import AuditEventType, CustomerOfferStatus
 from src.models.schemas import CustomerOffer
 from src.repositories.invoice_repository import InvoiceRepository
 from src.repositories.offer_repository import (
@@ -169,9 +169,23 @@ def _replayed_approval(
     if stored_payload != candidate_payload:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="offer_number is already approved with a different payload",
+            detail=("offer_number is already approved with a different payload (stale offer or price drift)"),
         )
     return current
+
+
+def _comparison_payload(offer: CustomerOffer) -> dict[str, Any]:
+    """Canonical commercial content used to detect stale approval submissions."""
+
+    comparable = offer.model_copy(update={"self_approved": False})
+    try:
+        return approval_payload(
+            comparable,
+            approver="__comparison__",
+            approved_at=datetime(2000, 1, 1, tzinfo=UTC),
+        )
+    except ApprovalError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
 
 @router.post("/verify")
@@ -230,67 +244,89 @@ async def approve_offer_endpoint(
     """
 
     try:
-        offer = parse_customer_offer(payload.offer)
+        submitted = parse_customer_offer(payload.offer)
     except ValidationError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
     service = _signing_service(settings)
 
-    existing = await repository.get_by_number(offer.offer_number)
+    existing = await repository.get_by_number(submitted.offer_number)
+    if existing is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="offer not found; only a persisted draft can be approved",
+        )
+    current = existing.offer
+    if current.id != submitted.id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="offer_number is already persisted with a different offer id",
+        )
+    if current.status in {CustomerOfferStatus.REJECTED, CustomerOfferStatus.EXPIRED}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"a {current.status.value} offer cannot be approved",
+        )
+
     tender_owner: str | None = None
-    if offer.tender_id is not None:
-        tender = await tenders.get(offer.tender_id)
+    tender_id = current.tender_id or submitted.tender_id
+    if tender_id is not None:
+        tender = await tenders.get(tender_id)
         if tender is not None:
             tender_owner = tender.tender.owner
-    effective_owner = (
-        (existing.offer.owner if existing is not None else None)
-        or payload.owner
-        or offer.owner
-        or tender_owner
-    )
-    if effective_owner is not None:
-        offer = offer.model_copy(update={"owner": effective_owner})
+    effective_owner = current.owner or payload.owner or submitted.owner or tender_owner
     self_approved = _assert_four_eyes(
         principal,
-        offer.approved_by,
+        principal.sub,
         owner=effective_owner,
         allow_self_approval=settings.allow_self_approval,
     )
-    if self_approved:
-        offer = offer.model_copy(update={"self_approved": True})
+    already_approved = bool(current.ed25519_approval_signature)
 
-    if existing is not None:
-        current = existing.offer
-        if current.id != offer.id:
+    if current.ed25519_approval_signature:
+        if current.status not in {
+            CustomerOfferStatus.APPROVED,
+            CustomerOfferStatus.SENT,
+            CustomerOfferStatus.ACCEPTED,
+        }:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="offer_number is already persisted with a different offer id",
+                detail=f"cannot approve a {current.status.value} offer",
             )
-        if current.ed25519_approval_signature:
-            approved = _replayed_approval(
-                service,
-                current=current,
-                candidate=offer.model_copy(
-                    update={
-                        "owner": current.owner,
-                        "self_approved": current.self_approved,
-                    }
+        approved = _replayed_approval(
+            service,
+            current=current,
+            candidate=submitted.model_copy(
+                update={
+                    "owner": current.owner,
+                    "self_approved": current.self_approved,
+                }
+            ),
+        )
+    else:
+        if current.status not in {
+            CustomerOfferStatus.DRAFT,
+            CustomerOfferStatus.PENDING_APPROVAL,
+        }:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "only a persisted DRAFT or PENDING_APPROVAL offer can be approved; "
+                    f"this offer is {current.status.value}"
                 ),
             )
-        else:
-            approved = _sign(service, offer, principal, payload.approved_at).model_copy(
-                update={
-                    "id": current.id,
-                    "owner": current.owner or effective_owner,
-                    "created_at": current.created_at,
-                    "invoice_artifacts": dict(current.invoice_artifacts),
-                    "erpnext_quotation_name": current.erpnext_quotation_name,
-                }
+        if _comparison_payload(submitted) != _comparison_payload(current):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=("submitted offer is stale or has price drift relative to the persisted draft"),
             )
-    else:
-        approved = _sign(service, offer, principal, payload.approved_at)
-        if effective_owner is not None:
-            approved = approved.model_copy(update={"owner": effective_owner})
+        updates: dict[str, Any] = {}
+        if current.owner is None and effective_owner is not None:
+            updates["owner"] = effective_owner
+        if self_approved:
+            updates["self_approved"] = True
+        base = current.model_copy(update=updates) if updates else current
+        approved = _sign(service, base, principal, payload.approved_at)
 
     # Persist the cryptographically approved state before external side effects,
     # so a failed invoice/ERP call can be retried by submitting the same offer.
@@ -381,7 +417,7 @@ async def approve_offer_endpoint(
                 "offer_number": persisted.offer_number,
                 "approver": persisted.approved_by,
                 "owner": persisted.owner,
-                "self_approved": self_approved,
+                "self_approved": persisted.self_approved,
                 "invoice_artifacts": sorted(artifacts) if artifacts else [],
                 "erpnext_status": erpnext_result["status"],
             },
@@ -397,7 +433,7 @@ async def approve_offer_endpoint(
         "artifacts": artifacts,
         "erpnext": erpnext_result,
         "erpnext_invoice": invoice_sync,
-        "created": stored.created,
+        "created": stored.created or not already_approved,
     }
 
 

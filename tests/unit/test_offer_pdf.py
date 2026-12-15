@@ -130,6 +130,17 @@ def test_pdf_is_a_branded_angebot_with_company_and_totals() -> None:
     assert "Lieferung / Delivery: frei Haus" in text
 
 
+def test_pdf_preserves_four_decimal_unit_prices() -> None:
+    line = make_line(quantity="2.0000", cost="9.0000", margin="0.1250")
+    assert line.unit_price_net == Decimal("10.1250")
+    offer = make_offer(lines=[line])
+
+    text = extract_text(build_offer_pdf(offer, make_settings()))
+
+    assert "10,1250 EUR" in text
+    assert "20,25 EUR" in text
+
+
 def test_pdf_renders_the_multi_rate_vat_breakdown() -> None:
     lines = [
         make_line(position="1.1", vat="0.1900"),

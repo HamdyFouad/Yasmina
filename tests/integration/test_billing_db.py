@@ -8,12 +8,18 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import delete, select, text
 from sqlalchemy.exc import DBAPIError
 
+from src.api.routes.invoices import generate_invoice_credit
+from src.api.schemas import InvoiceCreditPayload
+from src.api.security import Principal, Role
 from src.config import Settings
 from src.db import dispose_engine, get_session_factory
 from src.generators.invoice_models import Invoice, InvoiceLine, InvoiceParty
+from src.generators.xrechnung_generator import XRechnungGenerator
+from src.integrations.minio_client import ObjectStorageError
 from src.models.enums import CustomerOfferStatus, InvoiceStatus, UnitOfMeasure
 from src.models.orm import (
     CreditNote,
@@ -38,6 +44,7 @@ from src.models.schemas import CustomerOffer, CustomerOfferLine, q2, q4
 from src.repositories.credit_note_repository import CreditNoteRepository
 from src.repositories.invoice_repository import InvoiceRepository
 from src.repositories.offer_repository import OfferRepository
+from src.services.credit_note_documents import build_credit_note_invoice
 
 DATABASE_URL = os.getenv("YASMINA_TEST_DATABASE_URL")
 
@@ -234,6 +241,109 @@ async def test_credit_notes_gaplessly_numbered_and_events_hash_chained() -> None
                     {"invoice_id": invoice.id},
                 )
             await session.rollback()
+    finally:
+        async with factory() as session:
+            await _cleanup(session)
+        await dispose_engine()
+
+
+async def test_credit_note_document_failure_rolls_back_number_and_invoice_update() -> None:
+    class FailingStorage:
+        async def put_bytes(self, object_name: str, data: bytes, content_type: str) -> str:
+            raise ObjectStorageError("MinIO unavailable")
+
+    factory = get_session_factory(settings())
+    try:
+        async with factory() as session:
+            await _cleanup(session)
+            offer = (await OfferRepository(session).save(make_offer())).offer
+            invoices = InvoiceRepository(session)
+            invoice = await invoices.create(make_invoice(), offer_id=offer.id)
+            credits = CreditNoteRepository(session)
+
+            with pytest.raises(HTTPException) as excinfo:
+                await generate_invoice_credit(
+                    invoice.id,
+                    InvoiceCreditPayload(amount=Decimal("10.05"), reason="Teilgutschrift"),
+                    settings=settings(),
+                    repository=credits,
+                    invoices=invoices,
+                    storage=FailingStorage(),  # type: ignore[arg-type]
+                    sync_jobs=None,  # type: ignore[arg-type]
+                    principal=Principal(sub="admin-user", roles=[Role.ADMIN]),
+                )
+            assert excinfo.value.status_code == 422
+            assert "could not be generated" in str(excinfo.value.detail)
+
+            refreshed = await invoices.get_by_id(invoice.id)
+            assert refreshed is not None
+            assert refreshed.status is InvoiceStatus.ISSUED
+            assert refreshed.credited_amount == Decimal("0.00")
+            assert await credits.list_for_invoice(invoice.id) == []
+            sequence = await session.get(CreditNoteNumberSequence, YEAR)
+            assert sequence is None or sequence.last_value == 0
+
+            note = await credits.issue(
+                invoice.id,
+                amount=Decimal("10.05"),
+                reason="Teilgutschrift",
+                issue_date=date(YEAR, 3, 2),
+                actor="billing-test",
+            )
+            assert note.credit_note_number == "GS-2099-0001"
+    finally:
+        async with factory() as session:
+            await _cleanup(session)
+        await dispose_engine()
+
+
+async def test_partial_credit_note_gross_rounding_produces_valid_documents() -> None:
+    factory = get_session_factory(settings())
+    try:
+        async with factory() as session:
+            await _cleanup(session)
+            offer = (await OfferRepository(session).save(make_offer())).offer
+            invoices = InvoiceRepository(session)
+            single_rate_invoice = make_invoice().model_copy(
+                update={
+                    "lines": [
+                        InvoiceLine(
+                            line_id=1,
+                            name="Nitrilhandschuhe",
+                            quantity=Decimal("10"),
+                            unit=UnitOfMeasure.STUECK,
+                            unit_price=Decimal("10.00"),
+                            line_total=Decimal("100.00"),
+                            vat_rate=Decimal("0.19"),
+                        )
+                    ],
+                    "total_net": Decimal("100.00"),
+                    "total_vat": Decimal("19.00"),
+                    "total_gross": Decimal("119.00"),
+                }
+            )
+            invoice = await invoices.create(single_rate_invoice, offer_id=offer.id)
+            credits = CreditNoteRepository(session)
+
+            note = await credits.issue(
+                invoice.id,
+                amount=Decimal("10.05"),
+                reason="Teilgutschrift",
+                issue_date=date(YEAR, 3, 2),
+                actor="billing-test",
+            )
+            assert note.total_gross == Decimal("10.05")
+            assert note.total_net == Decimal("8.45")
+            assert note.total_vat == Decimal("1.60")
+            document = build_credit_note_invoice(note, invoice)
+            assert document.total_gross == Decimal("10.05")
+            xml = XRechnungGenerator().build(document)
+            assert b"GS-2099-0001" in xml
+
+            refreshed = await invoices.get_by_id(invoice.id)
+            assert refreshed is not None
+            assert refreshed.status is InvoiceStatus.PARTIALLY_CREDITED
+            assert refreshed.credited_amount == Decimal("10.05")
     finally:
         async with factory() as session:
             await _cleanup(session)

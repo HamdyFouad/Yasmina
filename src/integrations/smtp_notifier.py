@@ -196,7 +196,10 @@ class SmtpNotifier:
                 subtype="xml",
                 filename=x84_filename,
             )
-        return await self._send(message, context="offer")
+        error = await self._deliver(message, context="offer")
+        if error is not None:
+            raise SmtpError(error)
+        return True
 
     async def send_purchase_order(
         self,

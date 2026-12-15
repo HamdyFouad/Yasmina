@@ -8,7 +8,7 @@ from typing import cast
 
 from lxml import etree
 
-from src.generators.invoice_models import Invoice, InvoiceLine, InvoiceParty
+from src.generators.invoice_models import Invoice, InvoiceParty, vat_tax_groups
 from src.generators.leitweg import LeitwegIdError, validate_leitweg_id
 from src.generators.schematron import (
     KoSITSchematronError,
@@ -17,7 +17,6 @@ from src.generators.schematron import (
     SchematronUnavailableError,
 )
 from src.models.enums import UnitOfMeasure
-from src.models.schemas import q2
 
 __all__ = ["InvoiceGenerationError", "XRechnungGenerator"]
 
@@ -58,6 +57,10 @@ def _sub(
 
 def _amount(value: Decimal) -> str:
     return f"{value:.2f}"
+
+
+def _unit_price(value: Decimal) -> str:
+    return f"{value:.4f}"
 
 
 def _quantity(value: Decimal) -> str:
@@ -192,13 +195,8 @@ class XRechnungGenerator:
         tax_total = _sub(root, UBL_CAC, "TaxTotal")
         _sub(tax_total, UBL_CBC, "TaxAmount", _amount(invoice.total_vat), currencyID=invoice.currency.value)
 
-        groups: dict[Decimal, list[InvoiceLine]] = {}
-        for line in invoice.lines:
-            groups.setdefault(line.vat_rate, []).append(line)
-        for rate, lines in sorted(groups.items()):
+        for rate, taxable, tax in vat_tax_groups(invoice):
             subtotal = _sub(tax_total, UBL_CAC, "TaxSubtotal")
-            taxable = q2(sum((line.line_total for line in lines), start=Decimal("0.00")))
-            tax = q2(taxable * rate)
             _sub(subtotal, UBL_CBC, "TaxableAmount", _amount(taxable), currencyID=invoice.currency.value)
             _sub(subtotal, UBL_CBC, "TaxAmount", _amount(tax), currencyID=invoice.currency.value)
             category = _sub(subtotal, UBL_CAC, "TaxCategory")
@@ -267,7 +265,13 @@ class XRechnungGenerator:
             scheme = _sub(category, UBL_CAC, "TaxScheme")
             _sub(scheme, UBL_CBC, "ID", "VAT")
             price = _sub(line_el, UBL_CAC, "Price")
-            _sub(price, UBL_CBC, "PriceAmount", _amount(line.unit_price), currencyID=invoice.currency.value)
+            _sub(
+                price,
+                UBL_CBC,
+                "PriceAmount",
+                _unit_price(line.unit_price),
+                currencyID=invoice.currency.value,
+            )
 
         xml = cast(
             bytes,

@@ -28,7 +28,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
-from src.generators.invoice_models import Invoice
+from src.generators.invoice_models import Invoice, vat_tax_groups
 from src.models.schemas import q2
 
 __all__ = ["build_branded_pdf"]
@@ -63,6 +63,11 @@ _SRGB_ICC = base64.b64decode(
 
 def _money(value: Decimal) -> str:
     text = f"{q2(value):,.2f}"
+    return text.replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _unit_price(value: Decimal) -> str:
+    text = f"{value:,.4f}"
     return text.replace(",", "X").replace(".", ",").replace("X", ".")
 
 
@@ -244,7 +249,7 @@ def _draw_lines(page: _Page, invoice: Invoice) -> None:
         for offset, text in enumerate(wrapped):
             page.text(_LEFT + 40, line_y - offset * 11, 8, text)
         page.text(_LEFT + 318, line_y, 8, f"{line.quantity.normalize():f}".replace(".", ","))
-        page.text(_LEFT + 370, line_y, 8, _money(line.unit_price))
+        page.text(_LEFT + 370, line_y, 8, _unit_price(line.unit_price))
         page.text(_LEFT + 445, line_y, 8, _rate(line.vat_rate))
         page.text(_LEFT + 485, line_y, 8, _money(line.line_total))
         page.y -= needed
@@ -264,12 +269,7 @@ def _draw_totals(page: _Page, invoice: Invoice) -> None:
     page.y -= 8
     page.text(_LEFT, page.y, 9, "Umsatzsteueraufteilung", bold=True)
     page.y -= 16
-    grouped: dict[Decimal, Decimal] = {}
-    for line in invoice.lines:
-        grouped[line.vat_rate] = grouped.get(line.vat_rate, Decimal("0.00")) + line.line_total
-    for rate in sorted(grouped, reverse=True):
-        taxable = q2(grouped[rate])
-        tax = q2(taxable * rate)
+    for rate, taxable, tax in reversed(vat_tax_groups(invoice)):
         page.text(_LEFT, page.y, 8, f"{_rate(rate)} auf {_money(taxable)} EUR")
         page.text(_LEFT + 250, page.y, 8, f"USt. {_money(tax)} EUR")
         page.text(_LEFT + 360, page.y, 8, f"Brutto {_money(q2(taxable + tax))} EUR")

@@ -214,6 +214,7 @@ class FakeInvoiceRepository:
         offer_id: UUID,
         actor: str | None = None,
         allow_reissue: bool = False,
+        commit: bool = True,
     ) -> SimpleNamespace:
         number = f"INV-2026-{len(self.created) + 1:04d}"
         numbered = invoice.model_copy(update={"invoice_number": number})
