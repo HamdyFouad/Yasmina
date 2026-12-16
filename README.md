@@ -213,9 +213,15 @@ docs/
 .github/workflows/       # CI gates + staging deploy (GHCR build, SSH rollout)
 deploy/n8n/              # importable RFQ → supplier-quote relay workflow + setup notes
 scripts/
+  bootstrap.py           # one-command fresh-clone install/migrate/seed/diagnostics
+  seed_tissue_suppliers.py # idempotent supplier seed (built-in + data/suppliers_seed.csv)
+  seed_private_purchases.py # idempotent private-sector lead seed
   generate_sample_invoice.py # representative invoice PDF for the veraPDF CI gate
   deploy_staging.sh      # VPS rollout: GHCR pull, pg_dump, migrate, smoke, rollback
   smoke_test.sh          # /healthz + authenticated /auth/me staging probe
+data/
+  private_purchases_seed.csv # curated 199-row private-sector source directory
+  suppliers_seed.csv     # cleaned public 74-supplier B2B directory (no personal contacts)
 deploy/
   staging.env.example    # staging secrets template (copy to VPS .env.staging)
 Dockerfile               # multi-stage, non-root production API image
@@ -237,6 +243,34 @@ tests/                   # unit tests (no database required)
 ---
 
 ## Quickstart
+
+### Fresh Clone Setup (100% Feature Parity)
+
+A fresh GitHub clone is intentionally small (~24 MB) because `frontend/node_modules`, `var/`, `.mypy_cache` and `.env` are generated/ignored. All tracked source code and public seed data are already in `origin/main`. Run the idempotent bootstrap from the repository root to install every Python extra, migrate, seed baseline data and build the dashboard:
+
+```powershell
+git clone https://github.com/HamdyFouad/Yasmina.git
+cd Yasmina
+python scripts/bootstrap.py --with-seed --generate-dev-keys
+```
+
+`scripts/bootstrap.py` verifies `git rev-parse --short HEAD`, Python ≥ 3.11, Node/npm and Docker, installs `python -m pip install -e ".[dev,parsing,ai,e-invoicing]"` when extras are missing, creates `.env` from `.env.example` without overwriting existing values, optionally generates local-only Ed25519 approval and `EMAIL_TOKEN_ENCRYPTION_KEY` values (`--generate-dev-keys`), prints the **Feature Readiness Matrix**, runs `python -m alembic upgrade head`, seeds `data/private_purchases_seed.csv` + `data/suppliers_seed.csv` + the default Company Profile, and runs `npm ci`/`npm run build` in `frontend/`. Use `--check-only` to inspect prerequisites/extras/feature readiness without changing anything, or `--skip-frontend` to skip the Node build.
+
+After bootstrap, copy the non-local secrets securely from the existing machine or vault into `.env` (never commit `.env`):
+
+- Zoho OAuth: `ZOHO_OAUTH_CLIENT_ID`, `ZOHO_OAUTH_CLIENT_SECRET`, `EMAIL_TOKEN_ENCRYPTION_KEY`
+- DeepSeek AI: `DEEPSEEK_API_KEY` (and `DEEPSEEK_ENABLED=true`)
+- Company invoice profile: `COMPANY_NAME`, `COMPANY_STREET`, `COMPANY_POSTAL_CODE`, `COMPANY_CITY`, `COMPANY_VAT_ID`, `COMPANY_IBAN`
+- Production approval keys: `ED25519_APPROVAL_PRIVATE_KEY` / `ED25519_APPROVAL_PUBLIC_KEY`
+- Optional integrations: `ERPNEXT_API_KEY`/`ERPNEXT_API_SECRET`, `SMTP_*`, `N8N_WEBHOOK_HMAC_SECRET`
+
+The bootstrap/API startup log prints a concise `feature readiness` summary, and admins can call `GET /api/v1/ops/system-info` to see the current commit/version, Alembic head sync state and boolean flags (`zoho_oauth_configured`, `deepseek_configured`, `ed25519_configured`, `seller_profile_complete`, `parsing_extras_installed`, `einvoicing_extras_installed`, `alembic_head_synced`, plus ERPNext/SMTP/n8n extras). No secret values are exposed.
+
+When running the containerized production stack, always rebuild local images so Docker never silently serves a stale cache:
+
+```powershell
+docker compose -f docker-compose.prod.yml up -d --build
+```
 
 ### Prerequisites
 
@@ -326,6 +360,7 @@ PostgreSQL, pgvector, MinIO authentication or ClamAV fail, startup aborts with a
 - `GET /healthz` — process liveness
 - `GET /healthz/worker` — latest scrape/ingestion run, duration, item/error counts and outbox queue state
 - `GET /readyz` — startup preflight results
+- `GET /api/v1/ops/system-info` — admin-only commit/version, Alembic sync and non-secret feature flags
 - `GET /docs` — OpenAPI UI
 
 ### 6b. Run the operations dashboard
@@ -434,6 +469,7 @@ All business routes live under `/api/v1` and require a JWT bearer token.
 | GET | `/ops/summary` | sales (owner-scoped), viewer/admin (global) |
 | GET | `/ops/activity` | admin/viewer only |
 | GET | `/ops/outbox-status` | admin/viewer only; ERPNext quotation outbox counts |
+| GET | `/ops/system-info` | admin only; commit/version, Alembic sync and non-secret feature readiness flags |
 | GET | `/ops/outbox` | admin/approver/viewer; paginated jobs with `last_error` and status filter |
 | POST | `/ops/outbox/{job_id}/retry` | admin/approver; reset a failed job to pending with 0 attempts |
 | GET | `/ops/worker-runs` | admin only; paginated scrape/ingestion run history with type/status filters |

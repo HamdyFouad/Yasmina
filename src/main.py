@@ -8,6 +8,7 @@ automation service only produces a warning.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -43,6 +44,11 @@ from src.config import Settings, ensure_env_file, get_settings, reset_settings_c
 from src.db import dispose_engine
 from src.logging_config import configure_logging
 from src.preflight import CheckResult, PreflightOptions, run_preflight
+from src.services.system_diagnostics import (
+    app_version,
+    git_commit_info,
+    startup_feature_summary,
+)
 
 __all__ = ["app", "create_app"]
 
@@ -73,6 +79,18 @@ def create_app(settings: Settings | None = None, *, run_startup_checks: bool = T
         app.state.settings = current
         configure_logging(current.log_level, json_format=current.log_format == "json")
         validate_security_configuration(current)
+        short_commit, _ = git_commit_info()
+        logger.info(
+            "feature readiness %s",
+            json.dumps(
+                {
+                    "git_commit": short_commit,
+                    "app_version": app_version(),
+                    **startup_feature_summary(current),
+                },
+                sort_keys=True,
+            ),
+        )
         if run_startup_checks:
             checks = await run_preflight(
                 current,

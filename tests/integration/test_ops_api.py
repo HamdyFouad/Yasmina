@@ -25,14 +25,16 @@ from src.repositories.quotation_sync_repository import (
 )
 
 
-def make_settings() -> Settings:
-    return Settings(
-        _env_file=None,
-        database_url=None,
-        app_env="test",
-        jwt_secret_key="ops-api-jwt-secret-with-at-least-32-bytes",
-        api_admin_password="test-admin-password",
-    )
+def make_settings(**overrides: Any) -> Settings:
+    values: dict[str, Any] = {
+        "_env_file": None,
+        "database_url": None,
+        "app_env": "test",
+        "jwt_secret_key": "ops-api-jwt-secret-with-at-least-32-bytes",
+        "api_admin_password": "test-admin-password",
+    }
+    values.update(overrides)
+    return Settings(**values)
 
 
 class FakeSession:
@@ -273,6 +275,52 @@ def test_outbox_status_is_visible_to_admin_and_viewer_only() -> None:
     assert payload["total"] == 13
     assert viewer_response.status_code == 200
     assert sales_response.status_code == 403
+
+
+def test_admin_reads_non_secret_system_info_and_other_roles_are_forbidden() -> None:
+    settings = make_settings(
+        deepseek_api_key="super-secret-deepseek",
+        zoho_oauth_client_id="zoho-client",
+        zoho_oauth_client_secret="super-secret-zoho",
+        company_street="Hauptstr. 1",
+        company_postal_code="10115",
+    )
+    app = create_app(settings, run_startup_checks=False)
+    app.dependency_overrides[get_session] = lambda: FakeSession()
+    app.dependency_overrides[get_ops_repository] = lambda: FakeOpsRepository()
+    admin = auth(settings, "admin-user", [Role.ADMIN])
+    sales = auth(settings, "sales-a", [Role.SALES])
+    viewer = auth(settings, "viewer-user", [Role.VIEWER])
+
+    with TestClient(app) as client:
+        admin_response = client.get("/api/v1/ops/system-info", headers=admin)
+        sales_response = client.get("/api/v1/ops/system-info", headers=sales)
+        viewer_response = client.get("/api/v1/ops/system-info", headers=viewer)
+
+    assert admin_response.status_code == 200, admin_response.text
+    assert sales_response.status_code == 403
+    assert viewer_response.status_code == 403
+    body = admin_response.json()
+    assert body["status"] == "ok"
+    assert isinstance(body["git_commit"], str) and body["git_commit"]
+    assert isinstance(body["git_commit_full"], str) and body["git_commit_full"]
+    assert isinstance(body["app_version"], str) and body["app_version"]
+    features = body["features"]
+    for name in (
+        "zoho_oauth_configured",
+        "deepseek_configured",
+        "ed25519_configured",
+        "seller_profile_complete",
+        "parsing_extras_installed",
+        "einvoicing_extras_installed",
+        "alembic_head_synced",
+    ):
+        assert isinstance(features[name], bool)
+        assert body[name] is features[name]
+    assert body["deepseek_configured"] is True
+    assert features["zoho_oauth_configured"] is True
+    assert "super-secret" not in admin_response.text
+    assert "zoho-client" not in admin_response.text
 
 
 def test_dashboard_endpoints_require_a_token() -> None:

@@ -8,6 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import JSONResponse
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.deps import (
     get_app_settings,
@@ -16,6 +17,7 @@ from src.api.deps import (
     get_notification_repository,
     get_ops_repository,
     get_quotation_sync_repository,
+    get_session,
     get_worker_command_launcher,
     get_worker_command_repository,
     get_worker_health_service,
@@ -58,6 +60,7 @@ from src.scrapers.source_registry import (
     source_registry_summary,
 )
 from src.services.audit_service import AuditService
+from src.services.system_diagnostics import collect_system_info
 from src.services.worker_command import WorkerCommandError, WorkerCommandLauncher
 from src.services.worker_metrics import WorkerHealthService
 
@@ -628,6 +631,17 @@ async def probe_portal_target(
         },
     )
     return payload
+
+
+@api_router.get("/system-info")
+async def system_info(
+    settings: Settings = Depends(get_app_settings),
+    session: AsyncSession = Depends(get_session),
+    _: Principal = Depends(require_roles(Role.ADMIN)),
+) -> dict[str, object]:
+    """Runtime parity diagnostic: commit/version, migration sync and feature flags."""
+
+    return await collect_system_info(settings, session=session)
 
 
 @api_router.get("/activity")

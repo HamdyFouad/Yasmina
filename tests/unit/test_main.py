@@ -32,6 +32,24 @@ def test_health_and_readiness_endpoints(monkeypatch) -> None:  # type: ignore[no
         assert len(readiness.json()["checks"]) == 2
 
 
+def test_startup_logs_feature_readiness(monkeypatch, capsys) -> None:  # type: ignore[no-untyped-def]
+    async def fake_preflight(settings, options):  # type: ignore[no-untyped-def]
+        return [CheckResult("postgres", "ok", "PostgreSQL test")]
+
+    monkeypatch.setattr("src.main.run_preflight", fake_preflight)
+    app = create_app(make_settings())
+
+    with TestClient(app):
+        pass
+
+    logged = capsys.readouterr().err
+    assert "feature readiness" in logged
+    assert "zoho_oauth_configured" in logged
+    assert "parsing_extras_installed" in logged
+    assert "einvoicing_extras_installed" in logged
+    assert "alembic_head_synced" not in logged
+
+
 def test_startup_fails_when_preflight_fails(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     async def fake_preflight(settings, options):  # type: ignore[no-untyped-def]
         return [CheckResult("postgres", "fail", "connection refused")]
