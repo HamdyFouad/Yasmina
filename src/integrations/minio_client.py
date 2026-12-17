@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from src.config import Settings
 
@@ -85,7 +85,7 @@ class MinioObjectStorage:
         try:
             response: Any = await asyncio.to_thread(self._client.get_object, self.bucket, object_name)
             try:
-                return await asyncio.to_thread(response.read)
+                return cast(bytes, await asyncio.to_thread(response.read))
             finally:
                 response.close()
                 response.release_conn()

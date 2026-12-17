@@ -514,7 +514,7 @@ class EmailMessageRepository:
             .offset(offset)
             .limit(limit)
         )
-        rows = (await self.session.execute(statement)).all()
+        rows = cast(list[Any], (await self.session.execute(statement)).all())
         return [
             EmailMessageView(
                 id=row[0].id,

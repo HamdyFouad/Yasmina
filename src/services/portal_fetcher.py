@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -122,7 +123,7 @@ class PortalDocumentFetcher:
             (BaseScraper,),
             {"portal_name": portal_name, "portal_code": portal_code},
         )
-        self.fetcher = scraper_cls(self.settings, self.storage, public_only=True)
+        self.fetcher = cast(BaseScraper, scraper_cls(self.settings, self.storage, public_only=True))
         return self.fetcher
 
     @staticmethod
