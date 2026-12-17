@@ -9,6 +9,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.deps import (
@@ -233,46 +234,54 @@ async def update_supplier_quote(
         lines = []
         for line in lines_payload:
             existing_line = existing_by_number.get(line.line_number)
-            lines.append(
-                SupplierQuoteLine(
-                    id=existing_line.id if existing_line is not None else uuid4(),
-                    supplier_quote_id=existing.id,
-                    line_number=line.line_number,
-                    description=line.description,
-                    tender_item_id=line.tender_item_id,
-                    material=existing_line.material if existing_line is not None else None,
-                    color=existing_line.color if existing_line is not None else None,
-                    glove_size=(
-                        existing_line.glove_size if existing_line is not None else GloveSize.NOT_APPLICABLE
-                    ),
-                    quantity=line.quantity,
-                    unit=line.unit,
-                    unit_price_net=line.unit_price_net,
-                    moq=line.moq,
-                    tiers=[
-                        PriceTier(
-                            min_quantity=tier.min_quantity,
-                            unit_price_net=tier.unit_price_net,
-                        )
-                        for tier in line.volume_tiers
-                    ],
-                    pack_size=line.pack_size,
-                    gtin=existing_line.gtin if existing_line is not None else None,
-                    delivery_days=line.delivery_days,
-                    notes=line.notes,
-                    attributes=(
-                        merge_packaging_attributes(existing_line.attributes, line.attributes)
-                        if existing_line is not None and line.attributes is not None
-                        else (
-                            dict(line.attributes)
-                            if line.attributes is not None
-                            else (dict(existing_line.attributes) if existing_line is not None else {})
-                        )
-                    ),
-                    is_accepted=existing_line.is_accepted if existing_line is not None else False,
-                    accepted_at=existing_line.accepted_at if existing_line is not None else None,
+            try:
+                lines.append(
+                    SupplierQuoteLine(
+                        id=existing_line.id if existing_line is not None else uuid4(),
+                        supplier_quote_id=existing.id,
+                        line_number=line.line_number,
+                        description=line.description,
+                        tender_item_id=line.tender_item_id,
+                        material=existing_line.material if existing_line is not None else None,
+                        color=existing_line.color if existing_line is not None else None,
+                        glove_size=(
+                            existing_line.glove_size
+                            if existing_line is not None
+                            else GloveSize.NOT_APPLICABLE
+                        ),
+                        quantity=line.quantity,
+                        unit=line.unit,
+                        unit_price_net=line.unit_price_net,
+                        moq=line.moq,
+                        tiers=[
+                            PriceTier(
+                                min_quantity=tier.min_quantity,
+                                unit_price_net=tier.unit_price_net,
+                            )
+                            for tier in line.volume_tiers
+                        ],
+                        pack_size=line.pack_size,
+                        gtin=existing_line.gtin if existing_line is not None else None,
+                        delivery_days=line.delivery_days,
+                        notes=line.notes,
+                        attributes=(
+                            merge_packaging_attributes(existing_line.attributes, line.attributes)
+                            if existing_line is not None and line.attributes is not None
+                            else (
+                                dict(line.attributes)
+                                if line.attributes is not None
+                                else (dict(existing_line.attributes) if existing_line is not None else {})
+                            )
+                        ),
+                        is_accepted=existing_line.is_accepted if existing_line is not None else False,
+                        accepted_at=existing_line.accepted_at if existing_line is not None else None,
+                    )
                 )
-            )
+            except ValidationError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"invalid supplier quote line {line.line_number}: {exc}",
+                ) from exc
         total_net = q2(
             sum(
                 (line.quantity * line.unit_price_net for line in lines),
@@ -419,53 +428,59 @@ async def create_supplier_quote(
         )
 
     quote_id = uuid4()
-    lines = [
-        SupplierQuoteLine(
-            supplier_quote_id=quote_id,
-            line_number=line.line_number,
-            description=line.description,
-            tender_item_id=line.tender_item_id,
-            quantity=line.quantity,
-            unit=line.unit,
-            unit_price_net=line.unit_price_net,
-            moq=line.moq,
-            pack_size=line.pack_size,
-            delivery_days=line.delivery_days,
-            notes=line.notes,
-            tiers=[
-                PriceTier(
-                    min_quantity=tier.min_quantity,
-                    unit_price_net=tier.unit_price_net,
-                )
-                for tier in line.volume_tiers
-            ],
-            attributes=dict(line.attributes),
-        )
-        for line in payload.lines
-    ]
-    quote = SupplierQuote(
-        id=quote_id,
-        supplier_name=payload.supplier_name,
-        supplier_contact_email=str(payload.supplier_contact_email)
-        if payload.supplier_contact_email
-        else None,
-        quote_reference=payload.quote_reference,
-        tender_id=payload.tender_id,
-        status=SupplierQuoteStatus.RECEIVED,
-        currency=stored.tender.currency,
-        valid_until=payload.valid_until,
-        payment_terms=payload.payment_terms,
-        incoterms=payload.incoterms,
-        delivery_days=payload.delivery_days,
-        lines=lines,
-        total_net=q2(
-            sum(
-                (line.quantity * line.unit_price_net for line in lines),
-                start=Decimal("0.00"),
+    try:
+        lines = [
+            SupplierQuoteLine(
+                supplier_quote_id=quote_id,
+                line_number=line.line_number,
+                description=line.description,
+                tender_item_id=line.tender_item_id,
+                quantity=line.quantity,
+                unit=line.unit,
+                unit_price_net=line.unit_price_net,
+                moq=line.moq,
+                pack_size=line.pack_size,
+                delivery_days=line.delivery_days,
+                notes=line.notes,
+                tiers=[
+                    PriceTier(
+                        min_quantity=tier.min_quantity,
+                        unit_price_net=tier.unit_price_net,
+                    )
+                    for tier in line.volume_tiers
+                ],
+                attributes=dict(line.attributes),
             )
-        ),
-        raw_extraction={"source": "dashboard"},
-    )
+            for line in payload.lines
+        ]
+        quote = SupplierQuote(
+            id=quote_id,
+            supplier_name=payload.supplier_name,
+            supplier_contact_email=str(payload.supplier_contact_email)
+            if payload.supplier_contact_email
+            else None,
+            quote_reference=payload.quote_reference,
+            tender_id=payload.tender_id,
+            status=SupplierQuoteStatus.RECEIVED,
+            currency=stored.tender.currency,
+            valid_until=payload.valid_until,
+            payment_terms=payload.payment_terms,
+            incoterms=payload.incoterms,
+            delivery_days=payload.delivery_days,
+            lines=lines,
+            total_net=q2(
+                sum(
+                    (line.quantity * line.unit_price_net for line in lines),
+                    start=Decimal("0.00"),
+                )
+            ),
+            raw_extraction={"source": "dashboard"},
+        )
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"invalid supplier quote: {exc}",
+        ) from exc
 
     try:
         stored_quote = await repository.save(quote)

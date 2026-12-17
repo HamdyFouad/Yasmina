@@ -170,6 +170,10 @@ export interface EmailReparseResponse {
   status: EmailQuoteParseStatus
   draft_offer_created?: boolean
   supplier_quote_created?: boolean
+  supplier_quote_updated?: boolean
+  updated?: boolean
+  skipped_reason?: string | null
+  warning?: string | null
   supplier_quote_id?: string | null
   message: EmailMessage
 }

@@ -50,23 +50,29 @@ test('operational alerts deep-link to their remediation queues', async ({ page }
   const openAlerts = async (): Promise<void> => {
     await page.getByRole('button', { name: 'Notifications (4)' }).click()
   }
+  const clickAlert = async (name: RegExp): Promise<void> => {
+    const link = page.getByRole('link', { name })
+    await link.waitFor({ state: 'visible' })
+    await link.evaluate((element) => element.scrollIntoView({ block: 'center', inline: 'center' }))
+    await link.click({ force: true })
+  }
   await openAlerts()
-  await page.getByRole('link', { name: /ClamAV quarantines/ }).click()
+  await clickAlert(/ClamAV quarantines/)
   await expect(page).toHaveURL(/\/ops\/workers#ingestion-quarantine$/)
   await expect(page.getByRole('heading', { name: 'Quarantined tenders' })).toBeVisible()
 
   await openAlerts()
-  await page.getByRole('link', { name: /Dead-letter queue/ }).click()
+  await clickAlert(/Dead-letter queue/)
   await expect(page).toHaveURL(/\/ops\/workers#ingestion-dead-letter$/)
   await expect(page.getByRole('heading', { name: 'Dead-letter queue' })).toBeVisible()
 
   await openAlerts()
-  await page.getByRole('link', { name: /ERPNext outbox failures/ }).click()
+  await clickAlert(/ERPNext outbox failures/)
   await expect(page).toHaveURL(/\/ops\/outbox\?status=failed$/)
   await expect(page.getByRole('combobox', { name: 'Status' })).toContainText('Failed')
 
   await openAlerts()
-  await page.getByRole('link', { name: /Supplier replies/ }).click()
+  await clickAlert(/Supplier replies/)
   await expect(page).toHaveURL(/\/email-accounts\?filter=supplier/)
   await expect(page.getByRole('heading', { name: 'Connected Email Accounts', level: 1 })).toBeVisible()
 })

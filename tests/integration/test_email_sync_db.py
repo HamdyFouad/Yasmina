@@ -40,7 +40,11 @@ from src.models.orm import (
 from src.repositories.email_repository import EmailAccountRepository
 from src.repositories.notification_repository import NotificationRepository
 from src.repositories.supplier_quote_repository import SupplierQuoteRepository
-from src.services.email_accounts import EmailAccountService, EmailAccountServiceError
+from src.services.email_accounts import (
+    EmailAccountService,
+    EmailAccountServiceError,
+    EmailReparseError,
+)
 from src.services.email_oauth import (
     EmailTokenCipher,
     OAuthToken,
@@ -799,6 +803,36 @@ class AttachmentMail(QuoteFakeMail):
         return b'Pos.,Artikel,Menge,VE,Preis je VE\n1,Toilettenpapier 3-lagig,10,Karton,"12,50"\n'
 
 
+class FailableAttachmentMail(AttachmentMail):
+    def __init__(self, tender_number: str, **kwargs: object) -> None:
+        super().__init__(tender_number, **kwargs)  # type: ignore[arg-type]
+        self.fail_content = False
+
+    async def message_content(  # type: ignore[no-untyped-def]
+        self,
+        token: str,
+        account_id: str,
+        message_id: str,
+        *,
+        folder_id: str | None = None,
+    ):
+        if self.fail_content:
+            raise ZohoMailError("Zoho Mail network unavailable")
+        return await super().message_content(
+            token,
+            account_id,
+            message_id,
+            folder_id=folder_id,
+        )
+
+    async def attachment_info(  # type: ignore[no-untyped-def]
+        self, *args: object, **kwargs: object
+    ):
+        if self.fail_content:
+            raise ZohoMailError("Zoho Mail attachment endpoint unavailable")
+        return await super().attachment_info(*args, **kwargs)
+
+
 class FakeScanner:
     async def scan_bytes(self, data: bytes) -> ClamAVResult:
         assert data
@@ -1437,6 +1471,122 @@ async def test_email_sync_records_scanned_pdf_status_and_keeps_full_body() -> No
         if account_id is not None:
             async with factory() as session:
                 await EmailAccountRepository(session).delete(account_id)
+                await session.execute(delete(Tender).where(Tender.id == tender_id))
+                await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
+                await session.commit()
+        await dispose_engine()
+
+
+async def test_reparse_preserves_extracted_pdf_quote_when_zoho_fetch_fails() -> None:
+    suffix = datetime.now(UTC).strftime("%H%M%S%f")
+    config = settings()
+    factory = get_session_factory(config)
+    supplier_id = uuid4()
+    tender_id = uuid4()
+    account_id = None
+    try:
+        async with factory() as session:
+            supplier = Supplier(
+                id=supplier_id,
+                name=f"REPARSE-SUP-{suffix}",
+                email=f"reparse-supplier-{suffix}@example.de",
+                country_code="DE",
+            )
+            tender = Tender(
+                id=tender_id,
+                tender_number=f"TENDER-REPARSE-{suffix}",
+                title="Hygiene paper",
+                client_name="Stadt Muster",
+                procedure=ProcurementProcedure.OPEN_PROCEDURE,
+                source_format=TenderSourceFormat.PORTAL,
+                submission_deadline=datetime.now(UTC) + timedelta(days=10),
+                currency=Currency.EUR,
+                status=TenderStatus.PUBLISHED,
+                vat_rate=Decimal("0.1900"),
+                cpv_codes=["33760000"],
+                metadata_json={},
+            )
+            session.add_all([supplier, tender])
+            await session.commit()
+
+            cipher = EmailTokenCipher.from_settings(config)
+            accounts = EmailAccountRepository(session)
+            account = await accounts.upsert_connected(
+                email_address=f"sales+reparse-{suffix}@oneeuro.net",
+                display_name="Sales reparse",
+                provider_account_id=f"reparse-{suffix}",
+                scopes=("ZohoMail.accounts.READ", "ZohoMail.messages.ALL"),
+                encrypted_access_token=cipher.encrypt("access-1"),
+                encrypted_refresh_token=cipher.encrypt("refresh-1"),
+                token_expires_at=datetime.now(UTC) + timedelta(hours=1),
+                connected_by="admin",
+            )
+            account_id = account.id
+            mail = FailableAttachmentMail(
+                tender.tender_number,
+                filename="angebot.pdf",
+                payload=_quote_pdf_bytes(),
+                from_email=f"reparse-supplier-{suffix}@example.de",
+                body_text="Please find the attached quotation.",
+            )
+            service = EmailAccountService(
+                session,
+                config,
+                oauth=FakeOAuth(),  # type: ignore[arg-type]
+                mail=mail,  # type: ignore[arg-type]
+                cipher=cipher,
+                scanner=FakeScanner(),  # type: ignore[arg-type]
+            )
+
+            synced = await service.sync_account(account.id, actor="test")
+            assert synced.quotes_extracted == 1
+            messages = await service.messages.list_messages(tender_id=tender_id)
+            message = messages[0]
+            original_parsed = dict(message.parsed_quote_json or {})
+            original_quote_id = message.supplier_quote_id
+            assert message.attachments[0]["text_status"] == "extracted"
+
+            mail.fail_content = True
+            outcome = await service.reparse_message(message.id, actor="test")
+            assert outcome.extracted is True
+            assert outcome.created is False
+            assert outcome.updated is False
+            assert outcome.skipped_reason == "attachment_refresh_failed"
+            assert outcome.warning is not None
+            assert "kept the previous quote" in outcome.warning
+            assert outcome.view.supplier_quote_id == original_quote_id
+
+            reloaded = (await service.messages.list_messages(message_id=message.id, limit=1))[0]
+            assert reloaded.quote_parse_status == "extracted"
+            assert reloaded.parsed_quote_json == original_parsed
+            assert reloaded.attachments[0]["text_status"] == "extracted"
+
+            mail.fail_content = False
+            sent = await service.send_message(
+                account.id,
+                to_emails=("supplier@example.de",),
+                subject=f"Re: {tender.tender_number}",
+                body_text="Thank you for the offer.",
+                actor="test",
+                tender_id=tender_id,
+            )
+            assert sent.direction == "outbound"
+            with pytest.raises(EmailReparseError, match="inbound"):
+                await service.reparse_message(sent.id, actor="test")
+
+            await accounts.delete(account.id)
+            account_id = None
+            await session.execute(delete(SupplierQuote).where(SupplierQuote.tender_id == tender_id))
+            await session.execute(delete(CustomerOffer).where(CustomerOffer.tender_id == tender_id))
+            await session.execute(delete(Tender).where(Tender.id == tender_id))
+            await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
+            await session.commit()
+    finally:
+        if account_id is not None:
+            async with factory() as session:
+                await EmailAccountRepository(session).delete(account_id)
+                await session.execute(delete(SupplierQuote).where(SupplierQuote.tender_id == tender_id))
+                await session.execute(delete(CustomerOffer).where(CustomerOffer.tender_id == tender_id))
                 await session.execute(delete(Tender).where(Tender.id == tender_id))
                 await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
                 await session.commit()

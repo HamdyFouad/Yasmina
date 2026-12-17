@@ -331,10 +331,23 @@ function TenderDetailBody({
   }
 
   const { tender, document } = detail.data
-  const matchResults = match.data?.tender_id === tenderId ? match.data.matches : null
+  const matchData = match.data?.tender_id === tenderId ? match.data : null
+  const matchResults = matchData?.matches ?? null
+  const matchGroups =
+    matchData === null
+      ? null
+      : matchData.match_groups !== undefined && matchData.match_groups.length > 0
+        ? matchData.match_groups
+        : Object.entries(matchData.matches).map(([position, matches]) => ({
+            position_number: position,
+            lot_number: null,
+            tender_item_id: '',
+            matches,
+          }))
   const tenderItemsByPosition = new Map(
     tender.items.map((item) => [item.position_number, item] as const),
   )
+  const tenderItemsById = new Map(tender.items.map((item) => [item.id, item] as const))
   const offerList = offers.data?.offers ?? []
   const canCreateOffer = hasRole('sales', 'admin') && tender.items.length > 0
   const canEditSourcing = hasRole('sales', 'admin')
@@ -612,23 +625,30 @@ function TenderDetailBody({
           <p className="text-sm text-muted-foreground">
             Run the matcher to rank catalogue articles for every position.
           </p>
-        ) : Object.keys(matchResults).length === 0 ? (
+        ) : matchGroups === null || matchGroups.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             No catalogue candidates passed the relevance threshold for this tender.
           </p>
         ) : (
           <div className="space-y-4">
-            {Object.entries(matchResults).map(([position, candidates]) => {
-              const tenderItem = tenderItemsByPosition.get(position)
+            {matchGroups.map((group) => {
+              const position = group.position_number
+              const tenderItem =
+                (group.tender_item_id ? tenderItemsById.get(group.tender_item_id) : undefined) ??
+                tenderItemsByPosition.get(position)
+              const groupKey = `${group.tender_item_id || position}:${group.lot_number ?? ''}`
               return (
-                <div key={position} className="space-y-2">
-                  <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                    Position {position}
+                <div key={groupKey} className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    <span>Position {position}</span>
+                    {group.lot_number !== null && group.lot_number.length > 0 ? (
+                      <Badge variant="secondary">Lot {group.lot_number}</Badge>
+                    ) : null}
                   </div>
                   <div className="space-y-2">
-                    {candidates.map((candidate) => (
+                    {group.matches.map((candidate) => (
                       <div
-                        key={candidate.article_number}
+                        key={`${candidate.catalog_article_id ?? candidate.supplier_id ?? ''}-${candidate.article_number}`}
                         className="rounded-md border border-border bg-background p-3"
                       >
                         <div className="flex flex-wrap items-start justify-between gap-2">
@@ -642,10 +662,14 @@ function TenderDetailBody({
                                 {candidate.supplier_name}
                               </div>
                             ) : null}
-                            {candidate.unit_price_net !== null ||
+                            {candidate.unit !== null ||
+                            candidate.unit_price_net !== null ||
                             candidate.pack_size !== null ||
                             candidate.moq !== null ? (
                               <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                                {candidate.unit !== null ? (
+                                  <span>Unit {unitLabel(candidate.unit)}</span>
+                                ) : null}
                                 {candidate.unit_price_net !== null ? (
                                   <span>
                                     Article price {formatCurrency(candidate.unit_price_net)}
@@ -678,6 +702,7 @@ function TenderDetailBody({
                                     unitPriceNet: candidate.unit_price_net,
                                     packSize: candidate.pack_size,
                                     moq: candidate.moq,
+                                    unit: candidate.unit,
                                   })
                                 }
                               >

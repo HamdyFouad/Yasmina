@@ -30,6 +30,8 @@ from src.services.email_accounts import (
     EmailAttachmentUnavailable,
     EmailLinkError,
     EmailNotFoundError,
+    EmailReparseError,
+    EmailReparseOutcome,
     EmailSyncResult,
 )
 from src.services.email_oauth import (
@@ -478,6 +480,47 @@ def test_link_email_rejects_non_inbound_messages() -> None:
         )
     assert response.status_code == 422
     assert "inbound" in response.json()["detail"]
+
+
+def test_reparse_rejects_outbound_messages_and_reports_skip_metadata() -> None:
+    client, _, _, settings, _ = make_client()
+
+    class OutboundReparseService(FakeService):
+        async def reparse_message(self, message_id, *, actor: str):
+            raise EmailReparseError("only inbound supplier messages can be reparsed")
+
+    client.app.dependency_overrides[get_email_account_service] = lambda: OutboundReparseService()
+    with client:
+        rejected = client.post(
+            f"/api/v1/email-accounts/messages/{MESSAGE.id}/reparse",
+            headers=auth(settings, Role.ADMIN),
+        )
+    assert rejected.status_code == 422
+    assert "inbound" in rejected.json()["detail"]
+
+    class SkippedReparseService(FakeService):
+        async def reparse_message(self, message_id, *, actor: str):
+            return EmailReparseOutcome(
+                MESSAGE,
+                False,
+                True,
+                updated=False,
+                skipped_reason="accepted supplier quote is immutable and was not overwritten",
+                warning="kept the previously extracted quote",
+            )
+
+    client.app.dependency_overrides[get_email_account_service] = lambda: SkippedReparseService()
+    with client:
+        skipped = client.post(
+            f"/api/v1/email-accounts/messages/{MESSAGE.id}/reparse",
+            headers=auth(settings, Role.ADMIN),
+        )
+    assert skipped.status_code == 200, skipped.text
+    body = skipped.json()
+    assert body["status"] == "extracted"
+    assert body["updated"] is False
+    assert "accepted supplier quote" in body["skipped_reason"]
+    assert "previous" in body["warning"]
 
 
 def test_mark_supplier_reply_read_for_all_mailbox_roles() -> None:

@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
 
 from src.config import Settings
-from src.models.email_quotes import ExtractedQuoteLine, ExtractedSupplierQuote
+from src.models.email_quotes import ExtractedQuoteLine, ExtractedQuoteTier, ExtractedSupplierQuote
 from src.models.enums import EmailQuoteParseStatus
 from src.services.email_accounts import strip_html
 from src.services.email_quote_parser import (
     EmailQuoteParser,
     QuoteAttachmentText,
+    _parse_decimal,
     parse_supplier_quote,
 )
 
@@ -273,3 +276,91 @@ def test_english_pipe_table_headers_map_qty_and_prices() -> None:
     assert line.unit_price_net == "12.5"
     assert line.total_net == "1250"
     assert parsed.quote.total_amount_net == "1250"
+
+
+def test_parse_decimal_preserves_three_and_four_decimal_prices() -> None:
+    assert _parse_decimal("0.045") == Decimal("0.045")
+    assert _parse_decimal("0.0450") == Decimal("0.0450")
+    assert _parse_decimal("-0.045") == Decimal("-0.045")
+    assert _parse_decimal("0,0450") == Decimal("0.0450")
+    # Non-zero integer prefixes followed by three digits remain thousands.
+    assert _parse_decimal("1.250") == Decimal("1250")
+    assert _parse_decimal("1.250,00") == Decimal("1250.00")
+    assert _parse_decimal("1250.00") == Decimal("1250.00")
+
+
+def test_volume_tiers_support_four_decimals_and_high_prices() -> None:
+    parsed = parse_supplier_quote(
+        subject="Supplier quotation",
+        body_text=(
+            "Pos. | Artikel | Menge | VE | Preis je VE | Staffelpreis\n"
+            "1 | Toilettenpapier 3-lagig | 100 | Karton | 0,0450 | "
+            "Ab 100: 0,0450; Ab 1000: 1.250,00\n"
+        ),
+    )
+
+    line = parsed.quote.line_items[0]
+    assert line.unit_price_net == "0.045"
+    assert [(tier.min_quantity, tier.unit_price_net) for tier in line.volume_tiers] == [
+        ("100", "0.045"),
+        ("1000", "1250"),
+    ]
+
+
+def test_non_tabular_quote_extracts_pack_size_tiers_and_incoterms() -> None:
+    parsed = parse_supplier_quote(
+        subject="Supplier quotation",
+        body_text=(
+            "Incoterms: DAP\n"
+            "Toilettenpapier 3-lagig 10 Karton 12,50\n"
+            "Pack size: 64\n"
+            "Staffelpreis: Ab 30 Kartons: 10,50\n"
+        ),
+    )
+
+    assert parsed.status is EmailQuoteParseStatus.EXTRACTED
+    line = parsed.quote.line_items[0]
+    assert line.pack_size == 64
+    assert [(tier.min_quantity, tier.unit_price_net) for tier in line.volume_tiers] == [("30", "10.5")]
+    assert parsed.quote.incoterms == "DAP"
+
+
+@pytest.mark.asyncio
+async def test_llm_enrichment_merges_line_pack_size_tiers_and_incoterms() -> None:
+    class FakeLLM:
+        def extract_supplier_quote(self, *, content: str, context: str) -> ExtractedSupplierQuote:
+            assert "TENDER-PACK" in content
+            return ExtractedSupplierQuote(
+                line_items=[
+                    ExtractedQuoteLine(
+                        description="Toilettenpapier 3-lagig",
+                        quantity="10",
+                        unit="Karton",
+                        unit_price_net="12.50",
+                        total_net="125.00",
+                        pack_size=64,
+                        volume_tiers=[ExtractedQuoteTier(min_quantity="30", unit_price_net="11.00")],
+                        source="email_body",
+                    )
+                ],
+                incoterms="DAP",
+                confidence=0.8,
+                source_evidence=["LLM tier"],
+            )
+
+    parser = EmailQuoteParser(
+        Settings(_env_file=None, deepseek_api_key="test-key"),
+        llm=FakeLLM(),  # type: ignore[arg-type]
+    )
+    parsed = await parser.parse(
+        subject="RFQ TENDER-PACK",
+        body_text=(
+            "Pos. | Artikel | Menge | VE | Preis je VE\n1 | Toilettenpapier 3-lagig | 10 | Karton | 12,50\n"
+        ),
+        context="Supplier: Example GmbH",
+    )
+
+    line = parsed.quote.line_items[0]
+    assert line.pack_size == 64
+    assert [(tier.min_quantity, tier.unit_price_net) for tier in line.volume_tiers] == [("30", "11.00")]
+    assert parsed.quote.incoterms == "DAP"

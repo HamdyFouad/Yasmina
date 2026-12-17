@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Loader2, Save, Trash2 } from 'lucide-react'
+import { Loader2, Plus, Save, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
@@ -25,12 +25,19 @@ import { Textarea } from '@/components/ui/textarea'
 import { apiErrorMessage } from '@/lib/api-error'
 import { unitLabel } from '@/lib/labels'
 import { updateSupplierQuote } from '@/lib/sourcing-api'
-import { packagingFromAttributes, parsePackagingValues } from '@/features/tenders/packaging'
+import {
+  PACKAGING_FIELDS,
+  packagingFieldError,
+  packagingFromAttributes,
+  parsePackagingValues,
+} from '@/features/tenders/packaging'
+import type { PackagingKey, PackagingValues } from '@/features/tenders/packaging'
 import type {
   Currency,
   SupplierQuote,
   SupplierQuoteLine,
   SupplierQuoteUpdateRequest,
+  TenderItem,
   UnitOfMeasure,
 } from '@/types/domain'
 
@@ -66,7 +73,9 @@ interface LineForm {
   tiers: string
   unitsPerPack: string
   packsPerCarton: string
+  unitsPerCarton: string
   unitsPerPalette: string
+  cartonsPerPalette: string
   metersPerRoll: string
 }
 
@@ -89,8 +98,61 @@ function lineToForm(line: SupplierQuoteLine): LineForm {
       .join(', '),
     unitsPerPack: packaging.units_per_pack,
     packsPerCarton: packaging.packs_per_carton,
+    unitsPerCarton: packaging.units_per_carton,
     unitsPerPalette: packaging.units_per_palette,
+    cartonsPerPalette: packaging.cartons_per_palette,
     metersPerRoll: packaging.meters_per_roll,
+  }
+}
+
+function emptyLineForm(lineNumber: number): LineForm {
+  return {
+    key: `new-quote-line-${Date.now()}-${lineNumber}`,
+    lineNumber,
+    description: '',
+    tenderItemId: null,
+    quantity: '1.0000',
+    unit: 'STUECK',
+    unitPriceNet: '',
+    moq: '',
+    packSize: '',
+    deliveryDays: '',
+    notes: '',
+    tiers: '',
+    unitsPerPack: '',
+    packsPerCarton: '',
+    unitsPerCarton: '',
+    unitsPerPalette: '',
+    cartonsPerPalette: '',
+    metersPerRoll: '',
+  }
+}
+
+function linePackagingValues(line: LineForm): PackagingValues {
+  return {
+    units_per_pack: line.unitsPerPack,
+    packs_per_carton: line.packsPerCarton,
+    units_per_carton: line.unitsPerCarton,
+    units_per_palette: line.unitsPerPalette,
+    cartons_per_palette: line.cartonsPerPalette,
+    meters_per_roll: line.metersPerRoll,
+  }
+}
+
+function packagingPatch(key: PackagingKey, value: string): Partial<LineForm> {
+  switch (key) {
+    case 'units_per_pack':
+      return { unitsPerPack: value }
+    case 'packs_per_carton':
+      return { packsPerCarton: value }
+    case 'units_per_carton':
+      return { unitsPerCarton: value }
+    case 'units_per_palette':
+      return { unitsPerPalette: value }
+    case 'cartons_per_palette':
+      return { cartonsPerPalette: value }
+    case 'meters_per_roll':
+      return { metersPerRoll: value }
   }
 }
 
@@ -148,10 +210,12 @@ function parseTiers(raw: string): { min_quantity: string; unit_price_net: string
 export function EditSupplierQuoteDialog({
   quote,
   tenderId,
+  tenderItems,
   onClose,
 }: {
   quote: SupplierQuote
   tenderId: string
+  tenderItems: TenderItem[]
   onClose: () => void
 }) {
   const queryClient = useQueryClient()
@@ -166,6 +230,8 @@ export function EditSupplierQuoteDialog({
   const [headerNotes, setHeaderNotes] = React.useState(quote.notes ?? '')
   const [lines, setLines] = React.useState<LineForm[]>(() => quote.lines.map(lineToForm))
   const [formError, setFormError] = React.useState<string | null>(null)
+  const [attempted, setAttempted] = React.useState(false)
+  const [touched, setTouched] = React.useState<ReadonlySet<string>>(new Set())
 
   const update = useMutation({
     mutationFn: (payload: SupplierQuoteUpdateRequest) => updateSupplierQuote(quote.id, payload),
@@ -192,11 +258,28 @@ export function EditSupplierQuoteDialog({
     setLines((current) => current.filter((line) => line.key !== key))
   }
 
+  const addLine = (): void => {
+    setLines((current) => {
+      const nextNumber = Math.max(0, ...current.map((line) => line.lineNumber)) + 1
+      return [...current, emptyLineForm(nextNumber)]
+    })
+  }
+
+  const markTouched = (field: string): void => {
+    setTouched((current) => new Set(current).add(field))
+  }
+
+  const packagingErrorFor = (line: LineForm, key: PackagingKey): string | undefined => {
+    const message = packagingFieldError(key, linePackagingValues(line)[key])
+    return message === null ? undefined : attempted || touched.has(`pkg-${line.key}-${key}`) ? message : undefined
+  }
+
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>): void => {
     event.preventDefault()
     if (update.isPending) {
       return
     }
+    setAttempted(true)
     setFormError(null)
     const name = supplierName.trim()
     const reference = quoteReference.trim()
@@ -274,12 +357,7 @@ export function EditSupplierQuoteDialog({
         )
         return
       }
-      const packaging = parsePackagingValues({
-        units_per_pack: line.unitsPerPack,
-        packs_per_carton: line.packsPerCarton,
-        units_per_palette: line.unitsPerPalette,
-        meters_per_roll: line.metersPerRoll,
-      })
+      const packaging = parsePackagingValues(linePackagingValues(line))
       if (packaging.error !== null) {
         setFormError(`Position ${line.lineNumber}: ${packaging.error}`)
         return
@@ -435,14 +513,34 @@ export function EditSupplierQuoteDialog({
           </div>
 
           <fieldset className="space-y-2">
-            <legend className="text-sm font-semibold">Quote lines</legend>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <legend className="text-sm font-semibold">Quote lines</legend>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={addLine}
+                disabled={update.isPending}
+              >
+                <Plus />
+                Add line
+              </Button>
+            </div>
+            {formError !== null ? (
+              <p role="alert" className="text-xs text-destructive">
+                {formError}
+              </p>
+            ) : null}
             <div className="max-h-80 overflow-auto rounded-md border border-border">
-              <table className="w-full min-w-[1560px] border-collapse text-left text-sm">
+              <table className="w-full min-w-[2100px] border-collapse text-left text-sm">
                 <caption className="sr-only">Supplier quote lines to edit</caption>
                 <thead className="sticky top-0 z-10 bg-card">
                   <tr className="border-b border-border">
                     <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
                       Pos.
+                    </th>
+                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
+                      Tender position
                     </th>
                     <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
                       Description
@@ -468,18 +566,15 @@ export function EditSupplierQuoteDialog({
                     <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
                       Volume tiers
                     </th>
-                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
-                      Units/pack
-                    </th>
-                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
-                      Packs/carton
-                    </th>
-                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
-                      Units/palette
-                    </th>
-                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
-                      Meters/roll
-                    </th>
+                    {PACKAGING_FIELDS.map((field) => (
+                      <th
+                        key={field.key}
+                        scope="col"
+                        className="px-3 py-2 text-xs font-medium uppercase"
+                      >
+                        {field.label}
+                      </th>
+                    ))}
                     <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
                       Notes
                     </th>
@@ -492,6 +587,32 @@ export function EditSupplierQuoteDialog({
                   {lines.map((line) => (
                     <tr key={line.key} className="border-b border-border last:border-0">
                       <td className="px-3 py-2 align-top font-mono text-xs">{line.lineNumber}</td>
+                      <td className="px-3 py-2 align-top">
+                        <Select
+                          value={line.tenderItemId ?? '__unmapped__'}
+                          onValueChange={(value) =>
+                            updateLine(line.key, {
+                              tenderItemId: value === '__unmapped__' ? null : value,
+                            })
+                          }
+                          disabled={update.isPending}
+                        >
+                          <SelectTrigger
+                            aria-label={`Tender position for position ${line.lineNumber}`}
+                            className="w-56"
+                          >
+                            <SelectValue placeholder="Unmapped" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__unmapped__">Unmapped (not linked)</SelectItem>
+                            {tenderItems.map((item) => (
+                              <SelectItem key={item.id} value={item.id}>
+                                {item.position_number} · {item.short_text}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </td>
                       <td className="px-3 py-2 align-top">
                         <Label htmlFor={`edit-line-description-${line.key}`} className="sr-only">
                           Description for position {line.lineNumber}
@@ -597,58 +718,40 @@ export function EditSupplierQuoteDialog({
                           disabled={update.isPending}
                         />
                       </td>
-                      <td className="px-3 py-2 align-top">
-                        <Input
-                          aria-label={`Units per pack for position ${line.lineNumber}`}
-                          className="w-24"
-                          inputMode="numeric"
-                          placeholder="optional"
-                          value={line.unitsPerPack}
-                          onChange={(event) =>
-                            updateLine(line.key, { unitsPerPack: event.target.value })
-                          }
-                          disabled={update.isPending}
-                        />
-                      </td>
-                      <td className="px-3 py-2 align-top">
-                        <Input
-                          aria-label={`Packs per carton for position ${line.lineNumber}`}
-                          className="w-24"
-                          inputMode="numeric"
-                          placeholder="optional"
-                          value={line.packsPerCarton}
-                          onChange={(event) =>
-                            updateLine(line.key, { packsPerCarton: event.target.value })
-                          }
-                          disabled={update.isPending}
-                        />
-                      </td>
-                      <td className="px-3 py-2 align-top">
-                        <Input
-                          aria-label={`Units per palette for position ${line.lineNumber}`}
-                          className="w-24"
-                          inputMode="numeric"
-                          placeholder="optional"
-                          value={line.unitsPerPalette}
-                          onChange={(event) =>
-                            updateLine(line.key, { unitsPerPalette: event.target.value })
-                          }
-                          disabled={update.isPending}
-                        />
-                      </td>
-                      <td className="px-3 py-2 align-top">
-                        <Input
-                          aria-label={`Meters per roll for position ${line.lineNumber}`}
-                          className="w-24"
-                          inputMode="decimal"
-                          placeholder="optional"
-                          value={line.metersPerRoll}
-                          onChange={(event) =>
-                            updateLine(line.key, { metersPerRoll: event.target.value })
-                          }
-                          disabled={update.isPending}
-                        />
-                      </td>
+                      {PACKAGING_FIELDS.map((field) => {
+                        const fieldId = `edit-quote-pkg-${line.key}-${field.key}`
+                        const fieldError = packagingErrorFor(line, field.key)
+                        return (
+                          <td key={field.key} className="px-3 py-2 align-top">
+                            <Input
+                              id={fieldId}
+                              aria-label={`${field.label} for position ${line.lineNumber}`}
+                              className="w-24"
+                              inputMode={field.integer ? 'numeric' : 'decimal'}
+                              placeholder="optional"
+                              value={linePackagingValues(line)[field.key]}
+                              onChange={(event) =>
+                                updateLine(line.key, packagingPatch(field.key, event.target.value))
+                              }
+                              onBlur={() => markTouched(`pkg-${line.key}-${field.key}`)}
+                              aria-invalid={fieldError !== undefined ? true : undefined}
+                              aria-describedby={
+                                fieldError !== undefined ? `${fieldId}-error` : undefined
+                              }
+                              disabled={update.isPending}
+                            />
+                            {fieldError !== undefined ? (
+                              <p
+                                id={`${fieldId}-error`}
+                                role="alert"
+                                className="mt-1 max-w-32 text-xs text-destructive"
+                              >
+                                {fieldError}
+                              </p>
+                            ) : null}
+                          </td>
+                        )
+                      })}
                       <td className="px-3 py-2 align-top">
                         <Input
                           aria-label={`Notes for position ${line.lineNumber}`}
@@ -678,7 +781,8 @@ export function EditSupplierQuoteDialog({
             <p className="text-xs text-muted-foreground">
               Volume tiers use comma-separated <span className="font-mono">quantity=price</span>{' '}
               pairs with increasing quantities. Packaging conversion factors store the auditable
-              unit factors used when pricing a tender in a different unit.
+              unit factors used when pricing a tender in a different unit. Unmapped lines can be
+              assigned to a tender position above.
             </p>
           </fieldset>
 

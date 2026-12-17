@@ -397,3 +397,55 @@ def test_edit_adds_and_removes_draft_lines() -> None:
         edit_draft_offer(offer, remove_positions=["9.9"])
     with pytest.raises(OfferEditError, match="at least one line"):
         edit_draft_offer(offer, remove_positions=[line.position_number for line in offer.lines])
+
+
+def test_edit_derives_margin_for_high_value_cost_two_decimal_price() -> None:
+    offer = make_offer(lines=[make_line(cost="150.0000", margin="0.0000")])
+
+    updated = edit_draft_offer(
+        offer,
+        lines=[OfferLineEdit(position_number="1.1", unit_price_net=Decimal("175.00"))],
+    )
+
+    line = updated.lines[0]
+    assert line.margin_rate == Decimal("0.1667")
+    assert line.unit_price_net == Decimal("175.0000")
+    assert line.total_net == Decimal("1750.00")
+
+
+def test_new_line_accepts_typed_unit_price_and_derives_margin() -> None:
+    offer = make_offer(lines=[make_line(cost="150.0000", margin="0.0000")])
+
+    updated = edit_draft_offer(
+        offer,
+        add_lines=[
+            OfferLineCreate(
+                position_number="2.1",
+                description="High value item",
+                quantity=Decimal("2"),
+                unit=UnitOfMeasure.KARTON,
+                cost_unit_price_net=Decimal("150.0000"),
+                unit_price_net=Decimal("175.00"),
+            )
+        ],
+    )
+
+    line = next(item for item in updated.lines if item.position_number == "2.1")
+    assert line.margin_rate == Decimal("0.1667")
+    assert line.unit_price_net == Decimal("175.0000")
+    assert line.total_net == Decimal("350.00")
+
+
+def test_edit_can_clear_customer_contact_email_explicitly() -> None:
+    offer = make_offer()
+    preserved = edit_draft_offer(offer, customer_name="Stadt Neu")
+    assert preserved.customer_contact_email == "einkauf@example.com"
+
+    cleared = edit_draft_offer(
+        offer,
+        customer_contact_email=None,
+    )
+    assert cleared.customer_contact_email is None
+
+    blank = edit_draft_offer(offer, customer_contact_email="   ")
+    assert blank.customer_contact_email is None

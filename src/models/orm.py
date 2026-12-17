@@ -1100,6 +1100,9 @@ class CustomerOffer(Base, TimestampMixin):
     self_approved: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
+    rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    rejected_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     owner: Mapped[str | None] = mapped_column(String(128), nullable=True)
     erpnext_quotation_name: Mapped[str | None] = mapped_column(String(140), nullable=True, unique=True)

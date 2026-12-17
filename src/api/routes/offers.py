@@ -47,7 +47,7 @@ from src.models.enums import (
     TenderStatus,
     UnitOfMeasure,
 )
-from src.models.schemas import CustomerOffer, CustomerOfferLine, q2
+from src.models.schemas import CustomerOffer, CustomerOfferLine, q2, selling_price_tolerance
 from src.parsers.gaeb_parser import GaebExportError, write_x84
 from src.repositories.invoice_repository import InvoiceRepository
 from src.repositories.offer_repository import (
@@ -196,18 +196,22 @@ async def create_offer(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                     detail=f"line {position}: {exc}",
                 ) from exc
-            if payload_line.unit_price_net is not None and payload_line.unit_price_net != expected_price:
-                formula = "cost/(1-margin)" if line_mode.value == "gross" else "cost*(1+margin)"
-                if line_discount:
-                    formula += "*(1-discount)"
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail=(
-                        f"line {position}: unit_price_net {payload_line.unit_price_net} does not "
-                        f"equal {formula} = {expected_price}"
-                    ),
-                )
-            unit_price = expected_price
+            if payload_line.unit_price_net is not None:
+                tolerance = selling_price_tolerance(cost, margin, line_mode, line_discount)
+                if abs(payload_line.unit_price_net - expected_price) > tolerance:
+                    formula = "cost/(1-margin)" if line_mode.value == "gross" else "cost*(1+margin)"
+                    if line_discount:
+                        formula += "*(1-discount)"
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail=(
+                            f"line {position}: unit_price_net {payload_line.unit_price_net} does not "
+                            f"equal {formula} = {expected_price}"
+                        ),
+                    )
+                unit_price = payload_line.unit_price_net
+            else:
+                unit_price = expected_price
         else:
             assert payload_line.unit_price_net is not None
             cost = payload_line.unit_price_net
@@ -562,16 +566,20 @@ async def update_draft_offer(
             margin_mode=line.margin_mode,
             discount_rate=line.discount_rate,
             vat_rate=line.vat_rate,
+            unit_price_net=line.unit_price_net,
         )
         for line in payload.add_lines
     ]
+    email = (
+        (str(payload.customer_contact_email) if payload.customer_contact_email else None)
+        if "customer_contact_email" in payload.model_fields_set
+        else offer.customer_contact_email
+    )
     try:
         updated = edit_draft_offer(
             offer,
             customer_name=payload.customer_name,
-            customer_contact_email=(
-                str(payload.customer_contact_email) if payload.customer_contact_email else None
-            ),
+            customer_contact_email=email,
             valid_until=payload.valid_until,
             freight_flat_net=payload.freight_flat_net,
             pallet_unit_net=payload.pallet_unit_net,
@@ -788,6 +796,9 @@ async def revise_offer(
             "approved_by": None,
             "approved_at": None,
             "self_approved": False,
+            "rejection_reason": None,
+            "rejected_by": None,
+            "rejected_at": None,
             "owner": principal.sub,
             "erpnext_quotation_name": None,
             "invoice_artifacts": {},
@@ -824,6 +835,63 @@ async def revise_offer(
     }
 
 
+@router.post("/{offer_id}/submit")
+async def submit_offer_for_approval(
+    offer_id: UUID,
+    repository: OfferRepository = Depends(get_offer_repository),
+    audit: AuditService = Depends(get_audit_service),
+    principal: Principal = Depends(require_roles(Role.SALES, Role.ADMIN)),
+) -> dict[str, Any]:
+    """Submit a DRAFT offer to the approval queue (DRAFT -> PENDING_APPROVAL)."""
+
+    stored = await repository.get(offer_id)
+    if stored is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="offer not found")
+    offer = stored.offer
+    _ensure_offer_access(offer, principal)
+    if offer.status is not CustomerOfferStatus.DRAFT:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"only DRAFT offers can be submitted for approval; this offer is {offer.status.value}",
+        )
+    now = datetime.now(UTC)
+    updated = offer.model_copy(
+        update={
+            "status": CustomerOfferStatus.PENDING_APPROVAL,
+            "rejection_reason": None,
+            "rejected_by": None,
+            "rejected_at": None,
+            "updated_at": now,
+        }
+    )
+    try:
+        saved = await repository.save(updated)
+    except OfferRepositoryConflict as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except OfferRepositoryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    await audit.append(
+        event_type=AuditEventType.OFFER_SUBMITTED_FOR_APPROVAL,
+        actor=principal.sub,
+        entity_type="customer_offer",
+        entity_id=str(offer_id),
+        payload={
+            "offer_number": offer.offer_number,
+            "from_status": offer.status.value,
+            "to_status": CustomerOfferStatus.PENDING_APPROVAL.value,
+            "total_net": str(saved.offer.total_net),
+            "total_gross": str(saved.offer.total_gross),
+        },
+    )
+    return {
+        "offer": saved.offer.model_dump(mode="json"),
+        "vat_breakdown": _vat_breakdown(saved.offer),
+    }
+
+
 @router.post("/{offer_id}/reject")
 async def reject_pending_offer(
     offer_id: UUID,
@@ -848,6 +916,7 @@ async def reject_pending_offer(
             ),
         )
     target = CustomerOfferStatus.DRAFT if payload.return_to_draft else CustomerOfferStatus.REJECTED
+    now = datetime.now(UTC)
     updated = offer.model_copy(
         update={
             "status": target,
@@ -856,7 +925,10 @@ async def reject_pending_offer(
             "approved_by": None,
             "approved_at": None,
             "self_approved": False,
-            "updated_at": datetime.now(UTC),
+            "rejection_reason": payload.reason.strip(),
+            "rejected_by": principal.sub[:128],
+            "rejected_at": now,
+            "updated_at": now,
         }
     )
     try:

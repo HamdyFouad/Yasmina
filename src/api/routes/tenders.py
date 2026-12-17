@@ -140,7 +140,12 @@ _EXPORT_LIMIT = 1_000_000
 logger = logging.getLogger("yasmina.api.tenders")
 
 
-def _match_payload(result: MatchResult) -> dict[str, Any]:
+def _match_payload(
+    result: MatchResult,
+    *,
+    tender_item_id: str | None = None,
+    lot_number: str | None = None,
+) -> dict[str, Any]:
     candidate = result.candidate
     return {
         "catalog_article_id": candidate.id or None,
@@ -159,6 +164,8 @@ def _match_payload(result: MatchResult) -> dict[str, Any]:
         "semantic_score": result.semantic_score,
         "matched_attributes": list(result.matched_attributes),
         "reasons": list(result.reasons),
+        "tender_item_id": tender_item_id,
+        "lot_number": lot_number,
     }
 
 
@@ -1349,8 +1356,9 @@ async def match_tender(
     _ensure_tender_access(stored.tender, principal)
     embeddings = await _tender_query_embeddings(stored.tender.items, payload, settings)
 
-    matcher = HybridMatchingService()
+    matcher = HybridMatchingService(embedding_model=settings.embedding_model)
     matches: dict[str, list[dict[str, Any]]] = {}
+    match_groups: list[dict[str, Any]] = []
     try:
         for item, query_embedding in zip(stored.tender.items, embeddings, strict=True):
             results = await matcher.match_database(
@@ -1358,9 +1366,35 @@ async def match_tender(
                 item,
                 query_embedding=query_embedding,
                 limit=payload.limit,
+                embedding_model=settings.embedding_model,
             )
-            if results:
-                matches[item.position_number] = [_match_payload(result) for result in results]
+            if not results:
+                continue
+            candidates = [
+                _match_payload(
+                    result,
+                    tender_item_id=str(item.id),
+                    lot_number=item.lot,
+                )
+                for result in results
+            ]
+            match_groups.append(
+                {
+                    "position_number": item.position_number,
+                    "lot_number": item.lot,
+                    "tender_item_id": str(item.id),
+                    "matches": candidates,
+                }
+            )
+            key = item.position_number
+            if key in matches:
+                suffix = item.lot or str(item.id)
+                key = f"{item.position_number} [{suffix}]"
+                counter = 2
+                while key in matches:
+                    key = f"{item.position_number} [{suffix} #{counter}]"
+                    counter += 1
+            matches[key] = candidates
     except MatchingError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     except SQLAlchemyError as exc:
@@ -1369,7 +1403,7 @@ async def match_tender(
             detail=f"catalogue database unavailable: {exc}",
         ) from exc
 
-    return {"tender_id": str(tender_id), "matches": matches}
+    return {"tender_id": str(tender_id), "matches": matches, "match_groups": match_groups}
 
 
 @router.post("/{tender_id}/price")

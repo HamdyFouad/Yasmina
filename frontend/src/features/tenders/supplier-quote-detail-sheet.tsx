@@ -52,7 +52,7 @@ import {
   rejectSupplierQuote,
 } from '@/lib/sourcing-api'
 import { formatCurrency, formatDate, formatDateTime, formatQuantity } from '@/lib/utils'
-import type { SupplierQuote } from '@/types/domain'
+import type { SupplierQuote, TenderItem } from '@/types/domain'
 
 const EDITABLE_STATUSES = new Set(['RECEIVED', 'NORMALIZED', 'VALIDATED'])
 
@@ -148,14 +148,20 @@ function DeliveryMeta({ quote }: { quote: SupplierQuote }) {
 export function SupplierQuoteDetailSheet({
   quoteId,
   tenderId,
+  tenderItems,
   canEdit,
   onClose,
 }: {
   quoteId: string | null
   tenderId: string
+  tenderItems: TenderItem[]
   canEdit: boolean
   onClose: () => void
 }) {
+  const tenderItemById = React.useMemo(
+    () => new Map(tenderItems.map((item) => [item.id, item] as const)),
+    [tenderItems],
+  )
   const queryClient = useQueryClient()
   const [editOpen, setEditOpen] = React.useState(false)
   const [rejectOpen, setRejectOpen] = React.useState(false)
@@ -308,16 +314,35 @@ export function SupplierQuoteDetailSheet({
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {quote.lines.map((line) => (
-                          <TableRow key={line.id}>
+                        {quote.lines.map((line) => {
+                          const mappedItem =
+                            line.tender_item_id !== null
+                              ? tenderItemById.get(line.tender_item_id)
+                              : undefined
+                          const unmapped = mappedItem === undefined
+                          return (
+                          <TableRow
+                            key={line.id}
+                            className={unmapped ? 'bg-warning/5' : undefined}
+                          >
                             <TableCell className="font-mono text-xs">{line.line_number}</TableCell>
                             <TableCell className="min-w-48 align-top">
                               <span className="block font-medium">{line.description}</span>
-                              {line.tender_item_id ? (
-                                <span className="block font-mono text-[11px] text-muted-foreground">
-                                  {line.tender_item_id}
+                              {mappedItem !== undefined ? (
+                                <span className="mt-1 block text-[11px] text-muted-foreground">
+                                  <Badge variant="secondary">
+                                    Pos. {mappedItem.position_number}
+                                  </Badge>{' '}
+                                  {mappedItem.short_text}
                                 </span>
-                              ) : null}
+                              ) : (
+                                <span className="mt-1 flex flex-wrap items-center gap-1">
+                                  <Badge variant="warning">Unmapped</Badge>
+                                  <span className="text-[11px] text-muted-foreground">
+                                    Not linked to a tender position
+                                  </span>
+                                </span>
+                              )}
                             </TableCell>
                             <TableCell className="whitespace-nowrap text-right align-top text-xs">
                               {formatQuantity(line.quantity)} {unitLabel(line.unit)}
@@ -364,7 +389,8 @@ export function SupplierQuoteDetailSheet({
                               {line.tiers.length === 0 && !line.notes ? '—' : null}
                             </TableCell>
                           </TableRow>
-                        ))}
+                          )
+                        })}
                       </TableBody>
                     </Table>
                   </div>
@@ -438,6 +464,7 @@ export function SupplierQuoteDetailSheet({
         <EditSupplierQuoteDialog
           quote={quote}
           tenderId={tenderId}
+          tenderItems={tenderItems}
           onClose={() => setEditOpen(false)}
         />
       ) : null}

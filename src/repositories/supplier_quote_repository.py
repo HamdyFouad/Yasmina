@@ -20,6 +20,7 @@ from src.models.orm import SupplierQuoteTier as SupplierQuoteTierORM
 from src.models.orm import Tender as TenderORM
 from src.models.orm import TenderItem as TenderItemORM
 from src.models.schemas import PriceTier, SupplierQuote, SupplierQuoteLine
+from src.services.quote_packaging import PACKAGING_CONVERSION_KEYS
 
 _EDITABLE_QUOTE_STATUSES = {
     SupplierQuoteStatus.RECEIVED,
@@ -44,6 +45,7 @@ class StoredSupplierQuote:
     quote_id: UUID
     created: bool
     updated: bool = True
+    skipped_reason: str | None = None
 
 
 def quote_to_schema(orm: SupplierQuoteORM) -> SupplierQuote:
@@ -497,10 +499,38 @@ class SupplierQuoteRepository:
                     quote = quote.model_copy(update={"quote_reference": disambiguated})
 
         if existing is not None:
-            if existing.status is SupplierQuoteStatus.ACCEPTED:
-                # Accepted quotes and their lines are immutable; a later e-mail
-                # re-parse must never rewrite an approved commercial baseline.
-                return StoredSupplierQuote(quote_id=existing.id, created=False, updated=False)
+            if existing.status in {
+                SupplierQuoteStatus.ACCEPTED,
+                SupplierQuoteStatus.REJECTED,
+                SupplierQuoteStatus.EXPIRED,
+            }:
+                # Accepted, rejected and expired quotes are immutable commercial
+                # baselines; a later e-mail re-parse must preserve them.
+                status_label = existing.status.value.lower()
+                return StoredSupplierQuote(
+                    quote_id=existing.id,
+                    created=False,
+                    updated=False,
+                    skipped_reason=(f"{status_label} supplier quote is immutable and was not overwritten"),
+                )
+            existing_by_number = {line.line_number: line for line in existing.lines}
+            existing_by_tender: dict[tuple[str, str], SupplierQuoteLineORM] = {}
+            existing_by_tender_item: dict[str, SupplierQuoteLineORM] = {}
+            for existing_line in existing.lines:
+                if existing_line.tender_item_id is not None:
+                    existing_by_tender[
+                        (
+                            str(existing_line.tender_item_id),
+                            " ".join(existing_line.description.casefold().split()),
+                        )
+                    ] = existing_line
+                    tender_key = str(existing_line.tender_item_id)
+                    if tender_key in existing_by_tender_item:
+                        # Ambiguous (multiple lines for one position): only
+                        # use the position fallback when it is unique.
+                        existing_by_tender_item.pop(tender_key, None)
+                    else:
+                        existing_by_tender_item[tender_key] = existing_line
             now = datetime.now(UTC)
             existing.supplier_id = supplier.id
             existing.supplier_name = quote.supplier_name
@@ -522,6 +552,23 @@ class SupplierQuoteRepository:
             existing.lines.clear()
             await self.session.flush()
             for line in quote.lines:
+                matched: SupplierQuoteLineORM | None = None
+                if line.tender_item_id is not None:
+                    matched = existing_by_tender.get(
+                        (
+                            str(line.tender_item_id),
+                            " ".join(line.description.casefold().split()),
+                        )
+                    )
+                    if matched is None:
+                        matched = existing_by_tender_item.get(str(line.tender_item_id))
+                if matched is None:
+                    matched = existing_by_number.get(line.line_number)
+                attributes = dict(line.attributes)
+                if matched is not None:
+                    for key in PACKAGING_CONVERSION_KEYS:
+                        if key in (matched.attributes or {}) and matched.attributes[key] is not None:
+                            attributes[key] = matched.attributes[key]
                 existing.lines.append(
                     SupplierQuoteLineORM(
                         id=line.id,
@@ -540,7 +587,7 @@ class SupplierQuoteRepository:
                         gtin=line.gtin,
                         delivery_days=line.delivery_days,
                         notes=line.notes,
-                        attributes=dict(line.attributes),
+                        attributes=attributes,
                         is_accepted=False,
                         accepted_at=None,
                         tiers=[

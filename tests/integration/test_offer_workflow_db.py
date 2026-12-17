@@ -443,3 +443,43 @@ async def test_tender_status_can_be_awarded() -> None:
             await session.commit()
     finally:
         await dispose_engine()
+
+
+async def test_offer_rejection_review_fields_roundtrip_and_clear_on_signature() -> None:
+    private_key, _ = generate_keypair()
+    settings_value = settings()
+    factory = get_session_factory(settings_value)
+    offer = make_offer(offer_number=f"DB-REVIEW-{uuid4().hex[:10]}").model_copy(
+        update={
+            "owner": "sales-db",
+            "rejection_reason": "Margin below target",
+            "rejected_by": "sales-db",
+            "rejected_at": NOW,
+        }
+    )
+    try:
+        async with factory() as session:
+            repository = OfferRepository(session)
+            stored = await repository.save(offer)
+            assert stored.offer.rejection_reason == "Margin below target"
+            assert stored.offer.rejected_by == "sales-db"
+            assert stored.offer.rejected_at == NOW
+
+            loaded = await repository.get(offer.id)
+            assert loaded is not None
+            assert loaded.offer.rejection_reason == "Margin below target"
+            assert loaded.offer.rejected_by == "sales-db"
+            assert loaded.offer.rejected_at == NOW
+
+            approved = sign_offer(loaded.offer, private_key, approver="Tester", approved_at=NOW)
+            assert approved.rejection_reason is None
+            assert approved.rejected_by is None
+            assert approved.rejected_at is None
+            saved = await repository.save(approved)
+            assert saved.offer.rejection_reason is None
+            assert saved.offer.rejected_by is None
+            assert saved.offer.rejected_at is None
+
+            await repository.delete(offer.id)
+    finally:
+        await dispose_engine()

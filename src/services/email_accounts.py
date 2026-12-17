@@ -66,6 +66,8 @@ __all__ = [
     "EmailLinkError",
     "EmailNotFoundError",
     "EmailReauthRequired",
+    "EmailReparseError",
+    "EmailReparseOutcome",
     "EmailSyncResult",
     "EmailLinker",
 ]
@@ -97,6 +99,44 @@ class EmailAttachmentBlocked(EmailAccountServiceError):
 
 class EmailLinkError(EmailAccountServiceError):
     """Raised when an email message cannot be linked to a tender."""
+
+
+class EmailReparseError(EmailAccountServiceError):
+    """Raised when an email message cannot be re-parsed safely."""
+
+
+class EmailReparseOutcome:
+    """Result of a manual re-parse that unpacks as ``(view, created, extracted)``."""
+
+    __slots__ = ("view", "created", "extracted", "updated", "skipped_reason", "warning")
+
+    def __init__(
+        self,
+        view: EmailMessageView,
+        created: bool,
+        extracted: bool,
+        *,
+        updated: bool = True,
+        skipped_reason: str | None = None,
+        warning: str | None = None,
+    ) -> None:
+        self.view = view
+        self.created = created
+        self.extracted = extracted
+        self.updated = updated
+        self.skipped_reason = skipped_reason
+        self.warning = warning
+
+    def __iter__(self) -> Any:
+        yield self.view
+        yield self.created
+        yield self.extracted
+
+    def __len__(self) -> int:
+        return 3
+
+    def __getitem__(self, index: int) -> Any:
+        return (self.view, self.created, self.extracted)[index]
 
 
 @dataclass(frozen=True, slots=True)
@@ -898,15 +938,25 @@ class EmailAccountService:
         message_id: UUID,
         *,
         actor: str,
-    ) -> tuple[EmailMessageView, bool, bool]:
+    ) -> EmailReparseOutcome:
         row = await self.messages.get(message_id)
         if row is None:
             raise EmailNotFoundError("email message not found")
+        if row.direction is not EmailDirection.INBOUND:
+            raise EmailReparseError("only inbound supplier messages can be reparsed")
         if row.account_id is None:
             raise EmailNotFoundError("email message is not linked to a connected account")
         account = await self.accounts.get(row.account_id)
         if account is None:
             raise EmailNotFoundError("connected email account not found")
+
+        stored_attachments = tuple(row.attachments_json or ())
+        has_stored_attachments = bool(stored_attachments)
+        existing_extracted = row.quote_parse_status == EmailQuoteParseStatus.EXTRACTED.value and bool(
+            row.parsed_quote_json
+        )
+        refresh_failed = False
+        warning: str | None = None
         attachments: tuple[QuoteAttachmentText, ...] = ()
         body_html: str | None = None
         if account.provider_account_id and account.status is EmailAccountStatus.ACTIVE:
@@ -931,55 +981,116 @@ class EmailAccountService:
                 if folder_id and (
                     row.has_attachments or bool(content.attachments) or summary.has_attachments
                 ):
-                    metadata, attachments, _ = await self._attachment_details(
-                        account,
-                        actor=actor,
-                        summary=summary,
-                        folder_id=folder_id,
-                        content=content,
-                    )
-                    await self.messages.update_attachments(row.id, metadata)
+                    try:
+                        metadata, attachments, _ = await self._attachment_details(
+                            account,
+                            actor=actor,
+                            summary=summary,
+                            folder_id=folder_id,
+                            content=content,
+                        )
+                    except EmailReauthRequired:
+                        raise
+                    except (ZohoMailError, EmailAccountServiceError) as exc:
+                        refresh_failed = has_stored_attachments
+                        warning = (
+                            "Could not refresh attachments from Zoho Mail; kept the previously "
+                            f"extracted quote ({exc})."
+                        )
+                        logger.warning(
+                            "reparse attachment refresh failed message=%s: %s",
+                            message_id,
+                            exc,
+                        )
+                    else:
+                        new_extracted = any(entry.get("text_status") == "extracted" for entry in metadata)
+                        failed_download = any(
+                            entry.get("text_status") in {"download_failed", "failed"} for entry in metadata
+                        )
+                        if has_stored_attachments and not new_extracted and (failed_download or not metadata):
+                            refresh_failed = True
+                            warning = (
+                                "Could not refresh the previously extracted attachment; kept the "
+                                "previous quote."
+                            )
+                            logger.warning(
+                                "reparse attachment download failed message=%s; keeping previous quote",
+                                message_id,
+                            )
+                        else:
+                            await self.messages.update_attachments(row.id, metadata)
                 if content.text and len(content.text) > len(row.body_text or ""):
                     await self.messages.update_body(row.id, content.text)
                     row.body_text = content.text
-            except (ZohoMailError, EmailAccountServiceError) as exc:
+            except (EmailReauthRequired, ZohoMailError, EmailAccountServiceError) as exc:
+                if has_stored_attachments:
+                    refresh_failed = True
+                    warning = (
+                        "Could not refresh the message from Zoho Mail; kept the previously extracted "
+                        f"quote ({exc})."
+                    )
                 logger.warning("reparse refresh failed message=%s: %s", message_id, exc)
-        context = (
-            f"Supplier mailbox: {account.email_address}\n"
-            f"From: {row.from_name or ''} <{row.from_email}>\n"
-            f"Subject: {row.subject}"
-        )
-        parsed = await self.quote_parser.parse(
-            subject=row.subject,
-            body_text=row.body_text or "",
-            body_html=body_html,
-            attachments=attachments,
-            context=context,
-        )
-        await self.messages.update_quote_parse(
-            row.id,
-            parsed_quote_json=parsed.as_json(),
-            quote_parse_status=parsed.status.value,
-            supplier_quote_id=row.supplier_quote_id,
-        )
-        supplier_quote_id = row.supplier_quote_id
-        created = False
-        if parsed.status is EmailQuoteParseStatus.EXTRACTED:
-            supplier_quote_id, created = await upsert_supplier_quote_from_email(
-                self.session,
-                message=row,
-                quote=parsed.quote,
-                settings=self.settings,
-                actor=actor,
-                audit=self.audit,
+
+        if (
+            has_stored_attachments
+            and existing_extracted
+            and (account.status is not EmailAccountStatus.ACTIVE or not account.provider_account_id)
+        ):
+            refresh_failed = True
+            warning = warning or ("Mailbox account is not active; kept the previously extracted quote.")
+
+        if refresh_failed and existing_extracted and has_stored_attachments:
+            parsed = ParsedEmailQuote(
+                status=EmailQuoteParseStatus.EXTRACTED,
+                quote=ExtractedSupplierQuote.model_validate(row.parsed_quote_json or {}),
             )
-            if supplier_quote_id is not None and supplier_quote_id != row.supplier_quote_id:
-                await self.messages.update_quote_parse(
-                    row.id,
-                    parsed_quote_json=parsed.as_json(),
-                    quote_parse_status=parsed.status.value,
-                    supplier_quote_id=supplier_quote_id,
+            supplier_quote_id = row.supplier_quote_id
+            created = False
+            updated = False
+            skipped_reason = "attachment_refresh_failed"
+        else:
+            context = (
+                f"Supplier mailbox: {account.email_address}\n"
+                f"From: {row.from_name or ''} <{row.from_email}>\n"
+                f"Subject: {row.subject}"
+            )
+            parsed = await self.quote_parser.parse(
+                subject=row.subject,
+                body_text=row.body_text or "",
+                body_html=body_html,
+                attachments=attachments,
+                context=context,
+            )
+            await self.messages.update_quote_parse(
+                row.id,
+                parsed_quote_json=parsed.as_json(),
+                quote_parse_status=parsed.status.value,
+                supplier_quote_id=row.supplier_quote_id,
+            )
+            supplier_quote_id = row.supplier_quote_id
+            created = False
+            updated = parsed.status is EmailQuoteParseStatus.EXTRACTED
+            skipped_reason = None
+            if parsed.status is EmailQuoteParseStatus.EXTRACTED:
+                upsert = await upsert_supplier_quote_from_email(
+                    self.session,
+                    message=row,
+                    quote=parsed.quote,
+                    settings=self.settings,
+                    actor=actor,
+                    audit=self.audit,
                 )
+                supplier_quote_id = upsert.quote_id
+                created = upsert.created
+                updated = upsert.updated
+                skipped_reason = upsert.skipped_reason
+                if supplier_quote_id is not None and supplier_quote_id != row.supplier_quote_id:
+                    await self.messages.update_quote_parse(
+                        row.id,
+                        parsed_quote_json=parsed.as_json(),
+                        quote_parse_status=parsed.status.value,
+                        supplier_quote_id=supplier_quote_id,
+                    )
         await self.audit.append(
             event_type=AuditEventType.EMAIL_SYNCED,
             actor=actor,
@@ -989,11 +1100,21 @@ class EmailAccountService:
                 "action": "reparse",
                 "quote_parse_status": parsed.status.value,
                 "supplier_quote_id": str(supplier_quote_id) if supplier_quote_id else None,
+                "supplier_quote_updated": updated,
+                "skipped_reason": skipped_reason,
+                "warning": warning,
             },
         )
         views = await self.messages.list_messages(message_id=row.id, limit=1)
         view = views[0] if views else self._fallback_view(row)
-        return view, created, parsed.status is EmailQuoteParseStatus.EXTRACTED
+        return EmailReparseOutcome(
+            view,
+            created,
+            parsed.status is EmailQuoteParseStatus.EXTRACTED,
+            updated=updated,
+            skipped_reason=skipped_reason,
+            warning=warning,
+        )
 
     async def link_message_to_tender(
         self,
@@ -1001,7 +1122,7 @@ class EmailAccountService:
         *,
         tender_id: UUID,
         actor: str,
-    ) -> tuple[EmailMessageView, bool, bool]:
+    ) -> EmailReparseOutcome:
         """Attach an inbound supplier e-mail to a tender and parse its quote."""
 
         row = await self.messages.get(message_id)

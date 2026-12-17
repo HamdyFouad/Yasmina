@@ -187,3 +187,44 @@ def test_candidate_from_orm_reads_supplier_metadata() -> None:
     assert result.unit_price_net == Decimal("10.5000")
     assert result.pack_size == 100
     assert result.moq == Decimal("5")
+
+
+def test_candidate_from_orm_reads_embedding_model() -> None:
+    class Article:
+        id = "a-1"
+        article_number = "ART-1"
+        description = "Nitrilhandschuhe"
+        embedding = [0.0, 1.0]
+        embedding_model = "BAAI/bge-m3"
+
+    candidate = candidate_from_orm(Article())
+    assert candidate.embedding_model == "BAAI/bge-m3"
+
+
+def test_mismatched_embedding_model_falls_back_to_lexical_only() -> None:
+    service = HybridMatchingService(min_score=0.1, embedding_model="BAAI/bge-m3")
+    item = make_item()
+    mismatched = candidate(
+        "MISMATCH",
+        description="Nitrilhandschuhe blau Größe M",
+        embedding=(1.0, 0.0, 0.0),
+        embedding_model="other-model",
+    )
+    matching = candidate(
+        "MATCH",
+        description="Nitrilhandschuhe blau Größe M",
+        embedding=(1.0, 0.0, 0.0),
+        embedding_model="BAAI/bge-m3",
+    )
+
+    results = service.rank(
+        item,
+        [mismatched, matching],
+        query_embedding=(1.0, 0.0, 0.0),
+    )
+
+    by_number = {result.candidate.article_number: result for result in results}
+    assert by_number["MISMATCH"].semantic_score == 0.0
+    assert "semantic" not in by_number["MISMATCH"].reasons
+    assert "semantic" in by_number["MATCH"].reasons
+    assert by_number["MATCH"].semantic_score == pytest.approx(1.0)

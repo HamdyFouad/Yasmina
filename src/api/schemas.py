@@ -210,6 +210,12 @@ class OfferLinePricingPayload(BaseModel):
                 "each line override needs margin_rate, vat_rate or quantity "
                 "(and optionally margin_mode or discount_rate)"
             )
+        if (
+            self.margin_mode is MarginMode.GROSS
+            and self.margin_rate is not None
+            and self.margin_rate >= Decimal("1")
+        ):
+            raise ValueError("gross margin_rate must be less than 1")
         return self
 
 
@@ -236,6 +242,8 @@ class OfferRequestPayload(BaseModel):
         ]
         if len(keys) != len(set(keys)):
             raise ValueError("line overrides must target unique positions")
+        if self.margin_mode is MarginMode.GROSS and self.margin_rate >= Decimal("1"):
+            raise ValueError("gross margin_rate must be less than 1")
         return self
 
     def to_request(self) -> OfferRequest:
@@ -684,7 +692,7 @@ class ManualSupplierQuoteTierPayload(BaseModel):
     """One volume tier on a manually entered supplier quote line."""
 
     min_quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
-    unit_price_net: Decimal = Field(ge=0, max_digits=18, decimal_places=4)
+    unit_price_net: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
 
 
 class ManualSupplierQuoteLinePayload(BaseModel):
@@ -705,6 +713,17 @@ class ManualSupplierQuoteLinePayload(BaseModel):
     @classmethod
     def _validate_attributes(cls, value: dict[str, Any]) -> dict[str, Any]:
         return normalize_packaging_attributes(value)
+
+    @model_validator(mode="after")
+    def _validate_volume_tiers(self) -> ManualSupplierQuoteLinePayload:
+        previous = Decimal(0)
+        for tier in self.volume_tiers:
+            if tier.min_quantity <= previous:
+                raise ValueError("volume tier min_quantity values must be strictly increasing and unique")
+            if tier.unit_price_net <= 0:
+                raise ValueError("volume tier unit_price_net must be positive")
+            previous = tier.min_quantity
+        return self
 
 
 class ManualSupplierQuotePayload(BaseModel):
@@ -750,6 +769,17 @@ class SupplierQuoteUpdateLinePayload(BaseModel):
         if value is None:
             return None
         return normalize_packaging_attributes(value)
+
+    @model_validator(mode="after")
+    def _validate_volume_tiers(self) -> SupplierQuoteUpdateLinePayload:
+        previous = Decimal(0)
+        for tier in self.volume_tiers:
+            if tier.min_quantity <= previous:
+                raise ValueError("volume tier min_quantity values must be strictly increasing and unique")
+            if tier.unit_price_net <= 0:
+                raise ValueError("volume tier unit_price_net must be positive")
+            previous = tier.min_quantity
+        return self
 
 
 class SupplierQuoteUpdatePayload(BaseModel):
@@ -797,6 +827,12 @@ class OfferLineUpdatePayload(BaseModel):
     def _validate_selector(self) -> OfferLineUpdatePayload:
         if self.line_id is None and not (self.position_number or "").strip():
             raise ValueError("each line update needs line_id or position_number")
+        if (
+            self.margin_mode is MarginMode.GROSS
+            and self.margin_rate is not None
+            and self.margin_rate >= Decimal("1")
+        ):
+            raise ValueError("gross margin_rate must be less than 1")
         return self
 
 
@@ -812,6 +848,17 @@ class OfferLineCreatePayload(BaseModel):
     margin_mode: MarginMode = MarginMode.MARKUP
     discount_rate: Decimal = Field(default=Decimal("0.0000"), ge=0, le=1, max_digits=6, decimal_places=4)
     vat_rate: Decimal | None = Field(default=None, ge=0, le=1, max_digits=6, decimal_places=4)
+    unit_price_net: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4)
+
+    @model_validator(mode="after")
+    def _validate_gross_margin(self) -> OfferLineCreatePayload:
+        if (
+            self.margin_mode is MarginMode.GROSS
+            and self.margin_rate is not None
+            and self.margin_rate >= Decimal("1")
+        ):
+            raise ValueError("gross margin_rate must be less than 1")
+        return self
 
 
 class OfferUpdatePayload(BaseModel):
@@ -827,6 +874,13 @@ class OfferUpdatePayload(BaseModel):
     add_lines: list[OfferLineCreatePayload] = Field(default_factory=list, max_length=500)
     remove_line_ids: list[UUID] = Field(default_factory=list, max_length=500)
     remove_positions: list[str] = Field(default_factory=list, max_length=500)
+
+    @field_validator("customer_contact_email", mode="before")
+    @classmethod
+    def _blank_email_to_none(cls, value: Any) -> Any:
+        if isinstance(value, str) and value.strip() == "":
+            return None
+        return value
 
     @model_validator(mode="after")
     def _validate_added_positions(self) -> OfferUpdatePayload:
@@ -872,6 +926,19 @@ class OfferCreateLinePayload(BaseModel):
     def _validate_price_input(self) -> OfferCreateLinePayload:
         if self.cost_unit_price_net is None and self.unit_price_net is None:
             raise ValueError("each line requires cost_unit_price_net or unit_price_net")
+        normalized_position = self.position_number.strip().upper()
+        if normalized_position in {"FREIGHT", "PALLET"}:
+            raise ValueError(
+                f"position_number {self.position_number!r} is reserved for freight/pallet surcharges"
+            )
+        if (
+            self.margin_mode is MarginMode.GROSS
+            and self.margin_rate is not None
+            and self.margin_rate >= Decimal("1")
+        ):
+            raise ValueError("gross margin_rate must be less than 1")
+        if self.cost_unit_price_net is None and self.discount_rate is not None and self.discount_rate > 0:
+            raise ValueError("discount_rate requires cost_unit_price_net on a unit_price_net-only line")
         return self
 
 
@@ -900,6 +967,15 @@ class OfferCreatePayload(BaseModel):
         positions = [line.position_number for line in self.lines]
         if len(positions) != len(set(positions)):
             raise ValueError("position_number values must be unique")
+        for line in self.lines:
+            if line.position_number.strip().upper() in {"FREIGHT", "PALLET"}:
+                raise ValueError(
+                    f"position_number {line.position_number!r} is reserved for freight/pallet surcharges"
+                )
+        if self.margin_mode is MarginMode.GROSS and self.margin_rate >= Decimal("1"):
+            raise ValueError("gross margin_rate must be less than 1")
+        if self.discount_rate > 0 and any(line.cost_unit_price_net is None for line in self.lines):
+            raise ValueError("offer discount_rate requires cost_unit_price_net on unit_price_net-only lines")
         return self
 
 

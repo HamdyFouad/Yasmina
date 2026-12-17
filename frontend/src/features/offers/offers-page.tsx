@@ -74,6 +74,7 @@ import {
   fetchOffer,
   fetchOffers,
   reviseOffer,
+  submitOffer,
 } from '@/lib/offers-api'
 import { formatCurrency, formatDate, formatDateTime, formatPercent } from '@/lib/utils'
 import type {
@@ -169,14 +170,36 @@ const X84_EXPORT_STATUSES: ReadonlySet<CustomerOfferStatus> = new Set([
 ])
 
 function OfferDetailSheet({ offerId, onClose }: { offerId: string; onClose: () => void }) {
+  const { hasRole } = useAuth()
+  const queryClient = useQueryClient()
   const detail = useQuery({
     queryKey: ['offer', offerId],
     queryFn: () => fetchOffer(offerId),
   })
+  const canWrite = hasRole('sales', 'admin')
   const [downloading, setDownloading] = React.useState(false)
   const [pdfDownloading, setPdfDownloading] = React.useState(false)
   const [xlsxDownloading, setXlsxDownloading] = React.useState(false)
   const data = detail.data
+
+  const submit = useMutation({
+    mutationFn: () => submitOffer(offerId),
+    onSuccess: async (result) => {
+      toast.success(`Offer ${result.offer.offer_number} submitted for approval`, {
+        description: 'Approvers can now review and sign the offer.',
+      })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['offers'] }),
+        queryClient.invalidateQueries({ queryKey: ['offer', offerId] }),
+        queryClient.invalidateQueries({ queryKey: ['ops', 'summary'] }),
+      ])
+    },
+    onError: (mutationError) => {
+      toast.error('Could not submit the offer for approval', {
+        description: apiErrorMessage(mutationError),
+      })
+    },
+  })
 
   const handleXlsxDownload = async (): Promise<void> => {
     if (data === undefined) {
@@ -261,6 +284,35 @@ function OfferDetailSheet({ offerId, onClose }: { offerId: string; onClose: () =
           ) : data !== undefined ? (
             <>
               <SupplierIdentityCard offer={data.offer} />
+              {data.offer.rejection_reason != null &&
+              data.offer.rejection_reason.length > 0 ? (
+                <section
+                  aria-labelledby="offer-rejection-heading"
+                  className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm"
+                >
+                  <h3
+                    id="offer-rejection-heading"
+                    className="text-xs font-semibold uppercase tracking-wide text-warning"
+                  >
+                    Rejection / Return Reason
+                  </h3>
+                  <p className="mt-1 whitespace-pre-wrap">{data.offer.rejection_reason}</p>
+                  <dl className="mt-2 grid gap-1 text-xs text-muted-foreground sm:grid-cols-2">
+                    <div>
+                      <dt className="inline font-medium">Rejected by: </dt>
+                      <dd className="inline">{data.offer.rejected_by ?? '—'}</dd>
+                    </div>
+                    <div>
+                      <dt className="inline font-medium">Rejected at: </dt>
+                      <dd className="inline">
+                        {data.offer.rejected_at != null
+                          ? formatDateTime(data.offer.rejected_at)
+                          : '—'}
+                      </dd>
+                    </div>
+                  </dl>
+                </section>
+              ) : null}
               <dl className="grid gap-3 sm:grid-cols-2">
                 <SummaryItem label="Customer">{data.offer.customer_name}</SummaryItem>
                 <SummaryItem label="Status">
@@ -420,6 +472,17 @@ function OfferDetailSheet({ offerId, onClose }: { offerId: string; onClose: () =
               </dl>
 
               <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-3">
+                {canWrite && data.offer.status === 'DRAFT' ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={submit.isPending}
+                    onClick={() => submit.mutate()}
+                  >
+                    {submit.isPending ? <Loader2 className="animate-spin" /> : <Send />}
+                    Submit for Approval
+                  </Button>
+                ) : null}
                 <Button
                   type="button"
                   size="sm"
@@ -558,6 +621,25 @@ export function OffersPage() {
     },
     onError: (error) => {
       toast.error('Could not revise the offer', { description: apiErrorMessage(error) })
+    },
+  })
+
+  const submit = useMutation({
+    mutationFn: (offer: CustomerOffer) => submitOffer(offer.id),
+    onSuccess: async (result) => {
+      toast.success(`Offer ${result.offer.offer_number} submitted for approval`, {
+        description: 'Approvers can now review and sign the offer.',
+      })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['offers'] }),
+        queryClient.invalidateQueries({ queryKey: ['offer', result.offer.id] }),
+        queryClient.invalidateQueries({ queryKey: ['ops', 'summary'] }),
+      ])
+    },
+    onError: (error) => {
+      toast.error('Could not submit the offer for approval', {
+        description: apiErrorMessage(error),
+      })
     },
   })
 
@@ -851,6 +933,21 @@ export function OffersPage() {
                           ) : null}
                           {offer.status === 'DRAFT' ? (
                             <>
+                              {canWrite ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  disabled={submit.isPending}
+                                  onClick={() => submit.mutate(offer)}
+                                >
+                                  {submit.isPending ? (
+                                    <Loader2 className="animate-spin" aria-hidden="true" />
+                                  ) : (
+                                    <Send aria-hidden="true" />
+                                  )}
+                                  Submit for Approval
+                                </Button>
+                              ) : null}
                               <Button
                                 type="button"
                                 variant="outline"

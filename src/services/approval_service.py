@@ -228,6 +228,9 @@ def _with_approval(
             "approval_payload_hash": payload_hash,
             "approved_by": approver,
             "approved_at": approved_at,
+            "rejection_reason": None,
+            "rejected_by": None,
+            "rejected_at": None,
         }
     )
     return CustomerOffer.model_validate(data)

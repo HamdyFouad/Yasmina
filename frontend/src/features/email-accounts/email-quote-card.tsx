@@ -183,17 +183,29 @@ export function EmailQuoteCard({ message }: { message: EmailMessage }) {
           (attachment.text_status === 'no_text' || attachment.text_status === 'failed'),
       )
       if (result.status === 'extracted') {
-        toast.success(
-          result.supplier_quote_created
-            ? 'Supplier quote extracted and linked to tender'
-            : 'Supplier quote updated from e-mail',
-          {
+        if (result.warning != null && result.warning.length > 0) {
+          toast.warning('Existing extracted quote preserved', {
+            description: result.warning,
+          })
+        } else if ((result.supplier_quote_updated ?? result.updated) === false) {
+          toast.warning('Supplier quote was not overwritten', {
             description:
-              parsedAttachments.length > 0
-                ? `Parsed ${parsedAttachments.map((attachment) => attachment.filename).join(', ')}`
-                : undefined,
-          },
-        )
+              result.skipped_reason ??
+              'The linked supplier quote is immutable in its current status.',
+          })
+        } else {
+          toast.success(
+            result.supplier_quote_created
+              ? 'Supplier quote extracted and linked to tender'
+              : 'Supplier quote updated from e-mail',
+            {
+              description:
+                parsedAttachments.length > 0
+                  ? `Parsed ${parsedAttachments.map((attachment) => attachment.filename).join(', ')}`
+                  : undefined,
+            },
+          )
+        }
       } else if (scannedPdf !== undefined) {
         toast.warning('No quote found in the PDF text', {
           description: `${scannedPdf.filename}: ${scannedPdf.error ?? 'no extractable text layer'}`,
@@ -315,6 +327,12 @@ export function EmailQuoteCard({ message }: { message: EmailMessage }) {
                 <dd>{quote.quote_reference}</dd>
               </div>
             ) : null}
+            {quote.incoterms != null && quote.incoterms.length > 0 ? (
+              <div>
+                <dt className="font-medium text-muted-foreground">Incoterms</dt>
+                <dd>{quote.incoterms}</dd>
+              </div>
+            ) : null}
           </dl>
 
           {quote.line_items.length > 0 ? (
@@ -328,6 +346,18 @@ export function EmailQuoteCard({ message }: { message: EmailMessage }) {
                     {line.position_number !== null ? `Pos. ${line.position_number} · ` : ''}
                     {line.description}
                     {line.quantity !== null ? ` · ${line.quantity} ${line.unit ?? ''}` : ''}
+                    {line.pack_size != null ? ` · Pack size ${line.pack_size}` : ''}
+                    {line.volume_tiers != null && line.volume_tiers.length > 0
+                      ? ` · Volume tiers ${line.volume_tiers
+                          .map(
+                            (tier) =>
+                              `${tier.min_quantity}=${formatCurrency(
+                                tier.unit_price_net,
+                                quote.currency || 'EUR',
+                              )}`,
+                          )
+                          .join(', ')}`
+                      : ''}
                   </span>
                   <span className="font-mono">
                     {line.unit_price_net !== null

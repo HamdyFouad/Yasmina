@@ -126,6 +126,13 @@ export async function rejectPendingOffer(
   return response.data
 }
 
+export async function submitOffer(offerId: string): Promise<OfferDetailResponse> {
+  const response = await api.post<OfferDetailResponse>(
+    `/offers/${encodeURIComponent(offerId)}/submit`,
+  )
+  return response.data
+}
+
 export async function downloadOfferXlsx(
   offerId: string,
   fallbackFilename: string,

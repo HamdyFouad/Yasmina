@@ -58,6 +58,7 @@ __all__ = [
     "approval_required",
     "q2",
     "q4",
+    "selling_price_tolerance",
 ]
 
 # ---------------------------------------------------------------------------
@@ -103,6 +104,32 @@ def q4(value: Decimal) -> Decimal:
     """Round to four decimal places, half-up."""
 
     return value.quantize(Q4, rounding=ROUND_HALF_UP)
+
+
+def selling_price_tolerance(
+    cost_unit_price_net: Decimal,
+    margin_rate: Decimal,
+    margin_mode: MarginMode,
+    discount_rate: Decimal,
+) -> Decimal:
+    """Allowed 4-dp margin quantization drift for high-value cost lines.
+
+    A four-decimal margin can only move the selling price in steps of roughly
+    ``cost * 0.0001``. For costs above 100 a two-decimal target price can
+    therefore differ slightly from the quantized formula; keep strict equality
+    for low-cost lines while allowing the deterministic half-step drift for
+    larger costs (and scaled for gross margin/discount).
+    """
+
+    if cost_unit_price_net <= Decimal("100"):
+        return Decimal("0")
+    step = cost_unit_price_net * Decimal("0.00005")
+    if margin_mode is MarginMode.GROSS:
+        denominator = Decimal("1") - margin_rate
+        if denominator > 0:
+            step = step / (denominator * denominator)
+    step = step * (Decimal("1") - discount_rate)
+    return q4(step + Decimal("0.0002"))
 
 
 def _utcnow() -> datetime:
@@ -380,7 +407,12 @@ class CustomerOfferLine(YasminaSchema):
                 raise ValueError("gross margin_rate must be less than 1")
             base_unit = q4(self.cost_unit_price_net / (Decimal(1) - self.margin_rate))
             expected_unit = q4(base_unit * (Decimal(1) - self.discount_rate))
-            if self.unit_price_net != expected_unit:
+            if abs(self.unit_price_net - expected_unit) > selling_price_tolerance(
+                self.cost_unit_price_net,
+                self.margin_rate,
+                self.margin_mode,
+                self.discount_rate,
+            ):
                 raise ValueError(
                     f"unit_price_net {self.unit_price_net} does not equal "
                     f"cost/(1-margin)*(1-discount) = {expected_unit}"
@@ -388,7 +420,12 @@ class CustomerOfferLine(YasminaSchema):
         else:
             base_unit = q4(self.cost_unit_price_net * (Decimal(1) + self.margin_rate))
             expected_unit = q4(base_unit * (Decimal(1) - self.discount_rate))
-            if self.unit_price_net != expected_unit:
+            if abs(self.unit_price_net - expected_unit) > selling_price_tolerance(
+                self.cost_unit_price_net,
+                self.margin_rate,
+                self.margin_mode,
+                self.discount_rate,
+            ):
                 formula = "cost*(1+margin)" if self.discount_rate == 0 else "cost*(1+margin)*(1-discount)"
                 raise ValueError(
                     f"unit_price_net {self.unit_price_net} does not equal {formula} = {expected_unit}"
@@ -442,6 +479,9 @@ class CustomerOffer(YasminaSchema):
     approved_by: Annotated[str, Field(min_length=1, max_length=256)] | None = None
     approved_at: AwareDatetime | None = None
     self_approved: bool = False
+    rejection_reason: Annotated[str, Field(max_length=2000)] | None = None
+    rejected_by: Annotated[str, Field(max_length=128)] | None = None
+    rejected_at: AwareDatetime | None = None
 
     owner: Annotated[str, Field(min_length=1, max_length=128)] | None = None
     erpnext_quotation_name: Annotated[str, Field(max_length=140)] | None = None

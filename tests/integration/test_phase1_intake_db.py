@@ -400,3 +400,148 @@ async def test_supplier_quote_update_reject_and_delete_lifecycle() -> None:
             await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
             await session.commit()
         await dispose_engine()
+
+
+async def test_email_reparse_preserves_manual_packaging_and_immutable_statuses() -> None:
+    suffix = datetime.now(UTC).strftime("%H%M%S%f")
+    config = settings()
+    factory = get_session_factory(config)
+    supplier_id = uuid4()
+    quote_id = uuid4()
+    tender_id: UUID | None = None
+    try:
+        async with factory() as session:
+            supplier = Supplier(
+                id=supplier_id,
+                name=f"Packaging Quote Supplier {suffix}",
+                email="packaging-supplier@example.de",
+                country_code="DE",
+            )
+            session.add(supplier)
+            tender = build_manual_tender(
+                title=f"Packaging preservation tender {suffix}",
+                buyer_name="Packaging Buyer GmbH",
+                positions=[
+                    {
+                        "pos_nr": "1",
+                        "short_text": "Paper towels",
+                        "quantity": "10",
+                        "unit": "Karton",
+                    }
+                ],
+            )
+            stored_tender = await TenderRepository(session).save(tender)
+            tender_id = stored_tender.tender.id
+            item_id = stored_tender.tender.items[0].id
+
+            quote = SupplierQuote(
+                id=quote_id,
+                supplier_id=supplier_id,
+                supplier_name=supplier.name,
+                quote_reference="PACKAGING-Q-1",
+                tender_id=tender_id,
+                status=SupplierQuoteStatus.RECEIVED,
+                currency=Currency.EUR,
+                total_net=Decimal("256.00"),
+                source_document="email:test",
+                raw_extraction={"source": "email", "email_message_id": "message-1"},
+                lines=[
+                    SupplierQuoteLine(
+                        id=uuid4(),
+                        supplier_quote_id=quote_id,
+                        line_number=1,
+                        description="Paper towels",
+                        tender_item_id=item_id,
+                        quantity=Decimal("10"),
+                        unit=UnitOfMeasure.KARTON,
+                        unit_price_net=Decimal("25.6000"),
+                        attributes={
+                            "units_per_pack": 20,
+                            "packs_per_carton": 10,
+                            "units_per_carton": 200,
+                            "units_per_palette": 4000,
+                            "cartons_per_palette": 20,
+                            "meters_per_roll": 120,
+                        },
+                    )
+                ],
+            )
+            repository = SupplierQuoteRepository(session)
+            created = await repository.upsert_from_email(quote, email_message_id="message-1")
+            assert created.created is True
+
+            reparse = quote.model_copy(
+                update={
+                    "total_net": Decimal("240.00"),
+                    "raw_extraction": {"source": "email", "email_message_id": "message-1"},
+                    "lines": [
+                        quote.lines[0].model_copy(
+                            update={
+                                "unit_price_net": Decimal("24.0000"),
+                                "attributes": {
+                                    "source": "PDF attachment: quote.pdf",
+                                    "position_number": "1",
+                                },
+                            }
+                        )
+                    ],
+                }
+            )
+            updated = await repository.upsert_from_email(
+                reparse,
+                existing_quote_id=quote_id,
+                email_message_id="message-1",
+            )
+            assert updated.updated is True
+            assert updated.created is False
+            assert updated.skipped_reason is None
+
+            session.expire_all()
+            reloaded = await repository.get(quote_id)
+            assert reloaded is not None
+            assert reloaded.total_net == Decimal("240.00")
+            attrs = reloaded.lines[0].attributes
+            assert attrs["units_per_pack"] == 20
+            assert attrs["packs_per_carton"] == 10
+            assert attrs["units_per_carton"] == 200
+            assert attrs["units_per_palette"] == 4000
+            assert attrs["cartons_per_palette"] == 20
+            assert attrs["meters_per_roll"] == 120
+            assert attrs["source"] == "PDF attachment: quote.pdf"
+
+            orm = await session.get(SupplierQuoteORM, quote_id)
+            assert orm is not None
+            for status in (
+                SupplierQuoteStatus.REJECTED,
+                SupplierQuoteStatus.EXPIRED,
+                SupplierQuoteStatus.ACCEPTED,
+            ):
+                orm.status = status
+                if status is SupplierQuoteStatus.ACCEPTED:
+                    orm.accepted_at = datetime.now(UTC)
+                    orm.accepted_by = "tester"
+                await session.commit()
+                blocked = await repository.upsert_from_email(
+                    reparse,
+                    existing_quote_id=quote_id,
+                    email_message_id="message-1",
+                )
+                assert blocked.created is False
+                assert blocked.updated is False
+                assert blocked.skipped_reason is not None
+                assert status.value.lower() in blocked.skipped_reason
+                session.expire_all()
+                reloaded = await repository.get(quote_id)
+                assert reloaded is not None
+                assert reloaded.status is status
+                assert reloaded.total_net == Decimal("240.00")
+                orm = await session.get(SupplierQuoteORM, quote_id)
+                assert orm is not None
+    finally:
+        async with factory() as session:
+            await session.execute(delete(SupplierQuoteORM).where(SupplierQuoteORM.id == quote_id))
+            if tender_id is not None:
+                await session.execute(delete(Tender).where(Tender.id == tender_id))
+            await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
+            await session.commit()
+        await dispose_engine()

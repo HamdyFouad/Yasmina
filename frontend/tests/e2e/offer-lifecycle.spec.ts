@@ -374,6 +374,7 @@ test('edits and deletes a draft offer, downloads the PDF, sends it and marks it 
     {
       line_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
       position_number: '1.1',
+      margin_mode: 'markup',
       margin_rate: '0.2500',
       vat_rate: '0.1900',
       quantity: '20',

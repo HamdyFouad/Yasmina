@@ -110,6 +110,9 @@ def offer_to_orm(offer: CustomerOffer) -> CustomerOfferORM:
         approved_by=offer.approved_by,
         approved_at=offer.approved_at,
         self_approved=offer.self_approved,
+        rejection_reason=offer.rejection_reason,
+        rejected_by=offer.rejected_by,
+        rejected_at=offer.rejected_at,
         owner=offer.owner,
         erpnext_quotation_name=offer.erpnext_quotation_name,
         invoice_artifacts=dict(offer.invoice_artifacts),
@@ -155,6 +158,9 @@ def orm_to_offer(orm: CustomerOfferORM) -> CustomerOffer:
         approved_by=orm.approved_by,
         approved_at=orm.approved_at,
         self_approved=orm.self_approved,
+        rejection_reason=orm.rejection_reason,
+        rejected_by=orm.rejected_by,
+        rejected_at=orm.rejected_at,
         owner=orm.owner,
         erpnext_quotation_name=orm.erpnext_quotation_name,
         invoice_artifacts=dict(orm.invoice_artifacts or {}),
@@ -332,6 +338,9 @@ class OfferRepository:
         existing_orm.approved_by = offer.approved_by
         existing_orm.approved_at = offer.approved_at
         existing_orm.self_approved = offer.self_approved
+        existing_orm.rejection_reason = offer.rejection_reason
+        existing_orm.rejected_by = offer.rejected_by
+        existing_orm.rejected_at = offer.rejected_at
         existing_orm.owner = offer.owner or existing_orm.owner
         existing_orm.erpnext_quotation_name = (
             offer.erpnext_quotation_name or existing_orm.erpnext_quotation_name

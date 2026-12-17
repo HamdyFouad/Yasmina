@@ -8,7 +8,7 @@ approval use their real implementations.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,13 +36,23 @@ from src.config import Settings
 from src.integrations.clamav_client import ClamAVResult
 from src.main import create_app
 from src.models.enums import (
+    Currency,
     GloveSize,
     MaterialType,
+    ProcurementProcedure,
     StandardizedColor,
     SupplierQuoteStatus,
+    TenderSourceFormat,
+    TenderStatus,
     UnitOfMeasure,
 )
-from src.models.schemas import CustomerOffer, SupplierQuote, SupplierQuoteLine
+from src.models.schemas import (
+    CustomerOffer,
+    SupplierQuote,
+    SupplierQuoteLine,
+    Tender,
+    TenderItem,
+)
 from src.repositories.offer_repository import StoredOffer
 from src.repositories.supplier_quote_repository import SupplierQuoteRepositoryError
 from src.repositories.tender_repository import StoredTender
@@ -651,6 +661,7 @@ def test_supplier_quote_packaging_conversion_attributes_can_be_edited_and_cleare
                         "units_per_palette": 500,
                         "meters_per_roll": 250,
                         "units_per_carton": 50,
+                        "cartons_per_palette": 20,
                     },
                 }
             ],
@@ -667,6 +678,7 @@ def test_supplier_quote_packaging_conversion_attributes_can_be_edited_and_cleare
         "units_per_palette": 500,
         "meters_per_roll": 250,
         "units_per_carton": 50,
+        "cartons_per_palette": 20,
     }
 
     def patch_line(attributes: dict[str, object] | None, quote_reference: str = "ANG-PACK-1"):
@@ -689,7 +701,6 @@ def test_supplier_quote_packaging_conversion_attributes_can_be_edited_and_cleare
     edited = patch_line({"units_per_pack": 12, "meters_per_roll": 300})
     assert edited.status_code == 200, edited.text
     assert edited.json()["quote"]["lines"][0]["attributes"] == {
-        "units_per_carton": 50,
         "units_per_pack": 12,
         "meters_per_roll": 300,
     }
@@ -697,18 +708,91 @@ def test_supplier_quote_packaging_conversion_attributes_can_be_edited_and_cleare
     preserved = patch_line(None)
     assert preserved.status_code == 200, preserved.text
     assert preserved.json()["quote"]["lines"][0]["attributes"] == {
-        "units_per_carton": 50,
         "units_per_pack": 12,
         "meters_per_roll": 300,
     }
 
     cleared = patch_line({})
     assert cleared.status_code == 200, cleared.text
-    assert cleared.json()["quote"]["lines"][0]["attributes"] == {"units_per_carton": 50}
+    assert cleared.json()["quote"]["lines"][0]["attributes"] == {}
 
     invalid = patch_line({"units_per_pack": 2.5})
     assert invalid.status_code == 422
     assert "whole number" in invalid.text
+
+
+def test_supplier_quote_volume_tier_validation_returns_422(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]
+    client, _, _ = api
+    uploaded = upload_gaeb(client, workspace_tmp)
+    item = uploaded["tender"]["items"][0]
+    base_line: dict[str, object] = {
+        "line_number": 1,
+        "description": item["short_text"],
+        "tender_item_id": item["id"],
+        "quantity": item["quantity"],
+        "unit": item["unit"],
+        "unit_price_net": "10.0000",
+    }
+    invalid_tiers = [
+        [
+            {"min_quantity": "20.0000", "unit_price_net": "9.0000"},
+            {"min_quantity": "10.0000", "unit_price_net": "8.0000"},
+        ],
+        [
+            {"min_quantity": "10.0000", "unit_price_net": "9.0000"},
+            {"min_quantity": "10.0000", "unit_price_net": "8.0000"},
+        ],
+        [{"min_quantity": "10.0000", "unit_price_net": "0.0000"}],
+    ]
+    for tiers in invalid_tiers:
+        response = client.post(
+            "/api/v1/supplier-quotes",
+            json={
+                "tender_id": uploaded["tender_id"],
+                "supplier_name": "Hygiene Gross GmbH",
+                "quote_reference": f"ANG-BAD-TIER-{uuid4().hex[:6]}",
+                "lines": [{**base_line, "volume_tiers": tiers}],
+            },
+            headers=auth(SALES_TOKEN),
+        )
+        assert response.status_code == 422, response.text
+
+    created = client.post(
+        "/api/v1/supplier-quotes",
+        json={
+            "tender_id": uploaded["tender_id"],
+            "supplier_name": "Hygiene Gross GmbH",
+            "quote_reference": "ANG-GOOD-TIER",
+            "lines": [
+                {
+                    **base_line,
+                    "volume_tiers": [
+                        {"min_quantity": "10.0000", "unit_price_net": "9.0000"},
+                        {"min_quantity": "50.0000", "unit_price_net": "8.0000"},
+                    ],
+                }
+            ],
+        },
+        headers=auth(SALES_TOKEN),
+    )
+    assert created.status_code == 201, created.text
+    quote_id = created.json()["quote"]["id"]
+    patched = client.patch(
+        f"/api/v1/supplier-quotes/{quote_id}",
+        json={
+            "lines": [
+                {
+                    **base_line,
+                    "volume_tiers": [
+                        {"min_quantity": "50.0000", "unit_price_net": "8.0000"},
+                        {"min_quantity": "10.0000", "unit_price_net": "9.0000"},
+                    ],
+                }
+            ]
+        },
+        headers=auth(SALES_TOKEN),
+    )
+    assert patched.status_code == 422, patched.text
 
 
 def test_supplier_quote_can_be_edited_rejected_and_deleted(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]
@@ -950,6 +1034,78 @@ def test_match_computes_position_embeddings_and_returns_commercial_fields(api, w
     assert candidate["semantic_score"] is not None
     assert fake_session.statement is not None
     assert "<=>" in str(fake_session.statement)
+
+
+def test_match_multi_lot_groups_do_not_overwrite_duplicate_positions(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]
+    client, app, _ = api
+    tender_id = uuid4()
+    items = [
+        TenderItem(
+            position_number="1.1",
+            lot="Los 1",
+            short_text="Nitrilhandschuhe blau Gr. M",
+            quantity=Decimal("10"),
+            unit=UnitOfMeasure.STUECK,
+            material=MaterialType.NITRILE,
+            color=StandardizedColor.BLUE,
+            glove_size=GloveSize.M,
+        ),
+        TenderItem(
+            position_number="1.1",
+            lot="Los 2",
+            short_text="Nitrilhandschuhe blau Gr. M",
+            quantity=Decimal("5"),
+            unit=UnitOfMeasure.STUECK,
+            material=MaterialType.NITRILE,
+            color=StandardizedColor.BLUE,
+            glove_size=GloveSize.M,
+        ),
+    ]
+    tender = Tender(
+        id=tender_id,
+        tender_number=f"MULTI-LOT-{uuid4().hex[:6]}",
+        title="Multi lot hygiene",
+        client_name="Stadt Muster",
+        procedure=ProcurementProcedure.OPEN_PROCEDURE,
+        source_format=TenderSourceFormat.MANUAL,
+        submission_deadline=datetime.now(UTC) + timedelta(days=10),
+        currency=Currency.EUR,
+        status=TenderStatus.PUBLISHED,
+        vat_rate=Decimal("0.1900"),
+        items=items,
+    )
+    app.dependency_overrides[get_tender_repository]().items[tender_id] = StoredTender(tender=tender)
+    response = client.post(
+        f"/api/v1/tenders/{tender_id}/match",
+        json={"query_embedding": [0.0] * 1024, "limit": 2},
+        headers=auth(SALES_TOKEN),
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert len(body["match_groups"]) == 2
+    assert {group["lot_number"] for group in body["match_groups"]} == {"Los 1", "Los 2"}
+    assert {group["tender_item_id"] for group in body["match_groups"]} == {str(item.id) for item in items}
+    assert len(body["matches"]) == 2
+    for group in body["match_groups"]:
+        assert group["matches"][0]["tender_item_id"] == group["tender_item_id"]
+        assert group["matches"][0]["lot_number"] == group["lot_number"]
+
+
+def test_match_mismatched_embedding_model_is_lexical_only(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]
+    client, _, fake_session = api
+    row = SimpleNamespace(**vars(make_candidate_rows()[0]))
+    row.embedding_model = "other-model"
+    fake_session.rows = [row]
+    uploaded = upload_gaeb(client, workspace_tmp)
+    response = client.post(
+        f"/api/v1/tenders/{uploaded['tender_id']}/match",
+        json={"query_embedding": [0.0] * 1024, "limit": 3},
+        headers=auth(SALES_TOKEN),
+    )
+    assert response.status_code == 200, response.text
+    candidate = next(iter(response.json()["matches"].values()))[0]
+    assert candidate["semantic_score"] == 0.0
+    assert "semantic" not in candidate["reasons"]
 
 
 def test_pricing_route(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]

@@ -12,6 +12,8 @@ from pydantic import ValidationError
 from src.api.schemas import (
     ManualSupplierQuoteLinePayload,
     ManualSupplierQuoteTierPayload,
+    OfferCreateLinePayload,
+    OfferCreatePayload,
     OfferLineCreatePayload,
     OfferLinePricingPayload,
     OfferLineUpdatePayload,
@@ -268,3 +270,135 @@ def test_manual_quote_line_rejects_invalid_tiers_and_pack_sizes() -> None:
             unit_price_net=Decimal("10.0000"),
             pack_size=0,
         )
+
+
+@pytest.mark.parametrize(
+    "tiers",
+    [
+        [("10", "9.00"), ("10", "8.00")],
+        [("20", "9.00"), ("10", "8.00")],
+        [("10", "0")],
+        [("10", "-1")],
+    ],
+)
+def test_supplier_quote_payloads_reject_invalid_volume_tiers(
+    tiers: list[tuple[str, str]],
+) -> None:
+    tier_payloads = [{"min_quantity": minimum, "unit_price_net": price} for minimum, price in tiers]
+    with pytest.raises(ValidationError):
+        ManualSupplierQuoteLinePayload.model_validate(
+            {
+                "line_number": 1,
+                "description": "Nitrilhandschuhe",
+                "tender_item_id": uuid4(),
+                "quantity": "10.0000",
+                "unit": UnitOfMeasure.KARTON,
+                "unit_price_net": "10.0000",
+                "volume_tiers": tier_payloads,
+            }
+        )
+    with pytest.raises(ValidationError):
+        SupplierQuoteUpdateLinePayload.model_validate(
+            {
+                "line_number": 1,
+                "description": "Nitrilhandschuhe",
+                "quantity": "10.0000",
+                "unit": UnitOfMeasure.KARTON,
+                "unit_price_net": "10.0000",
+                "volume_tiers": tier_payloads,
+            }
+        )
+
+
+def test_offer_payloads_reject_gross_margin_at_or_above_100_percent() -> None:
+    with pytest.raises(ValidationError, match="gross margin"):
+        OfferRequestPayload(
+            customer_name="Stadt Muster",
+            offer_number="AN-GROSS-1",
+            valid_until=date(2026, 12, 31),
+            margin_mode=MarginMode.GROSS,
+            margin_rate=Decimal("1.0000"),
+        )
+    with pytest.raises(ValidationError, match="gross margin"):
+        OfferLinePricingPayload(
+            position_number="1.1",
+            margin_mode=MarginMode.GROSS,
+            margin_rate=Decimal("1.0000"),
+        )
+    with pytest.raises(ValidationError, match="gross margin"):
+        OfferCreatePayload(
+            customer_name="Stadt Muster",
+            margin_mode=MarginMode.GROSS,
+            margin_rate=Decimal("1.0000"),
+            lines=[
+                OfferCreateLinePayload(
+                    position_number="1",
+                    description="Item",
+                    quantity=Decimal("1"),
+                    cost_unit_price_net=Decimal("10"),
+                )
+            ],
+        )
+
+
+def test_offer_create_payload_rejects_reserved_surcharge_positions_and_standalone_discount() -> None:
+    with pytest.raises(ValidationError, match="reserved"):
+        OfferCreatePayload(
+            customer_name="Stadt Muster",
+            lines=[
+                OfferCreateLinePayload(
+                    position_number="FREIGHT",
+                    description="Freight",
+                    quantity=Decimal("1"),
+                    unit_price_net=Decimal("10"),
+                )
+            ],
+        )
+    with pytest.raises(ValidationError, match="reserved"):
+        OfferCreatePayload(
+            customer_name="Stadt Muster",
+            lines=[
+                OfferCreateLinePayload(
+                    position_number="pallet",
+                    description="Pallet",
+                    quantity=Decimal("1"),
+                    unit_price_net=Decimal("10"),
+                )
+            ],
+        )
+    with pytest.raises(ValidationError, match="discount_rate"):
+        OfferCreatePayload(
+            customer_name="Stadt Muster",
+            discount_rate=Decimal("0.1000"),
+            lines=[
+                OfferCreateLinePayload(
+                    position_number="1",
+                    description="Item",
+                    quantity=Decimal("1"),
+                    unit_price_net=Decimal("10"),
+                )
+            ],
+        )
+    with pytest.raises(ValidationError, match="discount_rate"):
+        OfferCreateLinePayload(
+            position_number="1",
+            description="Item",
+            quantity=Decimal("1"),
+            unit_price_net=Decimal("10"),
+            discount_rate=Decimal("0.1000"),
+        )
+
+
+def test_offer_line_create_accepts_unit_price_net_and_update_blank_email_clears() -> None:
+    line = OfferLineCreatePayload(
+        position_number="2.1",
+        description="New line",
+        quantity=Decimal("2"),
+        cost_unit_price_net=Decimal("150"),
+        unit_price_net=Decimal("175"),
+        discount_rate=Decimal("0.1000"),
+    )
+    assert line.unit_price_net == Decimal("175")
+    update = OfferUpdatePayload.model_validate({"customer_contact_email": "   "})
+    assert "customer_contact_email" in update.model_fields_set
+    assert update.customer_contact_email is None

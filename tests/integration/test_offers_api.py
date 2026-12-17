@@ -1514,3 +1514,208 @@ def test_offer_views_expose_the_active_invoice_state(api: Any) -> None:
     record.status = InvoiceStatus.CREDITED
     credited_list = api.client.get("/api/v1/offers", headers=auth(SALES_A))
     assert credited_list.json()["offers"][0]["active_invoice_id"] is None
+
+
+def test_submit_reject_and_resubmit_offer_persist_review_metadata(api: Any) -> None:
+    draft = make_offer(offer_number="AN-2026-1200").model_copy(
+        update={
+            "owner": "sales-a",
+            "rejection_reason": "Old reason",
+            "rejected_by": "old-reviewer",
+            "rejected_at": NOW,
+        }
+    )
+    api.repository.offers[draft.offer_number] = draft
+
+    submitted = api.client.post(f"/api/v1/offers/{draft.id}/submit", headers=auth(SALES_A))
+    assert submitted.status_code == 200, submitted.text
+    body = submitted.json()["offer"]
+    assert body["status"] == "PENDING_APPROVAL"
+    assert body["rejection_reason"] is None
+    assert body["rejected_by"] is None
+    assert body["rejected_at"] is None
+    assert api.audit.event_types()[-1] is AuditEventType.OFFER_SUBMITTED_FOR_APPROVAL
+
+    again = api.client.post(f"/api/v1/offers/{draft.id}/submit", headers=auth(SALES_A))
+    assert again.status_code == 409
+
+    wrong_owner = api.client.post(f"/api/v1/offers/{draft.id}/submit", headers=auth(SALES_B))
+    assert wrong_owner.status_code == 403
+
+    rejected = api.client.post(
+        f"/api/v1/offers/{draft.id}/reject",
+        json={"reason": "  margin below target  ", "return_to_draft": True},
+        headers=auth(APPROVER),
+    )
+    assert rejected.status_code == 200, rejected.text
+    rejected_body = rejected.json()["offer"]
+    assert rejected_body["status"] == "DRAFT"
+    assert rejected_body["rejection_reason"] == "margin below target"
+    assert rejected_body["rejected_by"] == "approver-user"
+    assert rejected_body["rejected_at"] is not None
+    assert api.audit.event_types()[-1] is AuditEventType.OFFER_REJECTED
+
+    resubmitted = api.client.post(f"/api/v1/offers/{draft.id}/submit", headers=auth(SALES_A))
+    assert resubmitted.status_code == 200, resubmitted.text
+    cleared = resubmitted.json()["offer"]
+    assert cleared["status"] == "PENDING_APPROVAL"
+    assert cleared["rejection_reason"] is None
+    assert cleared["rejected_by"] is None
+    assert cleared["rejected_at"] is None
+
+
+def test_approval_clears_returned_offer_rejection_metadata(api: Any) -> None:
+    draft = make_offer(offer_number="AN-2026-1201").model_copy(
+        update={
+            "owner": "sales-a",
+            "status": CustomerOfferStatus.PENDING_APPROVAL,
+            "rejection_reason": "Returned for revision",
+            "rejected_by": "approver-user",
+            "rejected_at": NOW,
+        }
+    )
+    api.repository.offers[draft.offer_number] = draft
+
+    approved = api.client.post(
+        "/api/v1/approvals/approve",
+        json=approval_body(draft, owner="sales-a"),
+        headers=auth(APPROVER),
+    )
+    assert approved.status_code == 200, approved.text
+    stored = api.repository.offers[draft.offer_number]
+    assert stored.status is CustomerOfferStatus.APPROVED
+    assert stored.rejection_reason is None
+    assert stored.rejected_by is None
+    assert stored.rejected_at is None
+
+
+def test_standalone_offer_create_guards_reserved_positions_and_unit_price_discount(api: Any) -> None:
+    reserved = api.client.post(
+        "/api/v1/offers",
+        json={
+            "customer_name": "Stadt Muster",
+            "lines": [
+                {
+                    "position_number": "PALLET",
+                    "description": "Reserved",
+                    "quantity": "1",
+                    "unit": "PALETTE",
+                    "unit_price_net": "10.00",
+                }
+            ],
+        },
+        headers=auth(SALES_A),
+    )
+    assert reserved.status_code == 422
+
+    discounted_without_cost = api.client.post(
+        "/api/v1/offers",
+        json={
+            "customer_name": "Stadt Muster",
+            "lines": [
+                {
+                    "position_number": "1",
+                    "description": "Item",
+                    "quantity": "1",
+                    "unit_price_net": "100.00",
+                    "discount_rate": "0.1000",
+                }
+            ],
+        },
+        headers=auth(SALES_A),
+    )
+    assert discounted_without_cost.status_code == 422
+
+    offer_discount_without_cost = api.client.post(
+        "/api/v1/offers",
+        json={
+            "customer_name": "Stadt Muster",
+            "discount_rate": "0.1000",
+            "lines": [
+                {
+                    "position_number": "1",
+                    "description": "Item",
+                    "quantity": "1",
+                    "unit_price_net": "100.00",
+                }
+            ],
+        },
+        headers=auth(SALES_A),
+    )
+    assert offer_discount_without_cost.status_code == 422
+
+    created = api.client.post(
+        "/api/v1/offers",
+        json={
+            "customer_name": "Stadt Muster",
+            "margin_mode": "gross",
+            "margin_rate": "0.2000",
+            "vat_rate": "0.1900",
+            "freight_flat_net": "25.00",
+            "pallet_unit_net": "5.00",
+            "pallet_count": 2,
+            "lines": [
+                {
+                    "position_number": "1",
+                    "description": "High value item",
+                    "quantity": "2",
+                    "cost_unit_price_net": "150.0000",
+                    "margin_rate": "0.1667",
+                    "margin_mode": "markup",
+                    "unit_price_net": "175.0000",
+                }
+            ],
+        },
+        headers=auth(SALES_A),
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()["offer"]
+    positions = {line["position_number"]: line for line in body["lines"]}
+    assert positions["1"]["unit_price_net"] == "175.0000"
+    assert positions["1"]["total_net"] == "350.00"
+    assert positions["FREIGHT"]["unit_price_net"] == "25.00"
+    assert positions["PALLET"]["total_net"] == "10.00"
+    assert set(positions) == {"1", "FREIGHT", "PALLET"}
+
+
+def test_patch_can_clear_email_and_add_line_with_typed_unit_price(api: Any) -> None:
+    draft = make_offer(offer_number="AN-2026-1202").model_copy(update={"owner": "sales-a"})
+    api.repository.offers[draft.offer_number] = draft
+
+    cleared = api.client.patch(
+        f"/api/v1/offers/{draft.id}",
+        json={"customer_contact_email": None},
+        headers=auth(SALES_A),
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["offer"]["customer_contact_email"] is None
+
+    preserved = api.client.patch(
+        f"/api/v1/offers/{draft.id}",
+        json={"customer_name": "Stadt Neu"},
+        headers=auth(SALES_A),
+    )
+    assert preserved.status_code == 200, preserved.text
+    assert preserved.json()["offer"]["customer_contact_email"] is None
+
+    added = api.client.patch(
+        f"/api/v1/offers/{draft.id}",
+        json={
+            "add_lines": [
+                {
+                    "position_number": "2.1",
+                    "description": "High value item",
+                    "quantity": "2",
+                    "unit": "KARTON",
+                    "cost_unit_price_net": "150.0000",
+                    "unit_price_net": "175.0000",
+                }
+            ]
+        },
+        headers=auth(SALES_A),
+    )
+    assert added.status_code == 200, added.text
+    line = next(entry for entry in added.json()["offer"]["lines"] if entry["position_number"] == "2.1")
+    assert line["margin_rate"] == "0.1667"
+    assert line["unit_price_net"] == "175.0000"
+    assert line["total_net"] == "350.00"

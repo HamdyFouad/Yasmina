@@ -2,7 +2,7 @@
 
 Packaging conversion factors live in ``supplier_quote_lines.attributes`` so the
 deterministic :mod:`src.services.unit_converter` can convert between supplier
-and tender units. These helpers validate and merge the four documented factor
+and tender units. These helpers validate and merge the six documented factor
 keys while preserving any unrelated attributes.
 """
 
@@ -21,11 +21,21 @@ __all__ = [
 PACKAGING_CONVERSION_KEYS: tuple[str, ...] = (
     "units_per_pack",
     "packs_per_carton",
+    "units_per_carton",
     "units_per_palette",
+    "cartons_per_palette",
     "meters_per_roll",
 )
 
-_INTEGER_KEYS = frozenset({"units_per_pack", "packs_per_carton", "units_per_palette"})
+_INTEGER_KEYS = frozenset(
+    {
+        "units_per_pack",
+        "packs_per_carton",
+        "units_per_carton",
+        "units_per_palette",
+        "cartons_per_palette",
+    }
+)
 _MAX_FACTOR = Decimal("1000000000")
 
 
@@ -66,8 +76,8 @@ def merge_packaging_attributes(
 ) -> dict[str, Any]:
     """Merge conversion attributes while keeping unrelated existing keys.
 
-    The four known packaging keys are replaced as a group so clearing an input
-    removes the factor; other attributes (e.g. ``units_per_carton``) survive.
+    The six known packaging keys are replaced as a group so clearing an input
+    removes the factor; other attributes (such as source metadata) survive.
     """
 
     merged = dict(existing or {})

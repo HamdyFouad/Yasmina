@@ -362,6 +362,7 @@ def price_offer(state: AgentState, context: AgentContext) -> dict[str, Any]:
                 ),
                 "cost_unit_price_net": str(q4(priced.cost_unit_price_net)),
                 "unit_price_net": str(q4(priced.unit_price_net)),
+                "total_net": str(q2(priced.total_net)),
                 "moq": str(q4(priced.moq)) if priced.moq is not None else None,
                 "pack_size": priced.pack_size,
                 "margin_mode": priced.margin_mode.value,

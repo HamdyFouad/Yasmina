@@ -41,7 +41,41 @@ from src.repositories.tender_repository import TenderRepository
 from src.services.audit_service import AuditService
 from src.services.email_quote_parser import quote_valid_until
 
-__all__ = ["create_draft_offer_from_quote", "upsert_supplier_quote_from_email"]
+__all__ = [
+    "SupplierQuoteUpsertResult",
+    "create_draft_offer_from_quote",
+    "upsert_supplier_quote_from_email",
+]
+
+
+class SupplierQuoteUpsertResult:
+    """Result of an email quote upsert that still unpacks as ``(id, created)``."""
+
+    __slots__ = ("quote_id", "created", "updated", "skipped_reason")
+
+    def __init__(
+        self,
+        quote_id: UUID | None,
+        created: bool,
+        *,
+        updated: bool = True,
+        skipped_reason: str | None = None,
+    ) -> None:
+        self.quote_id = quote_id
+        self.created = created
+        self.updated = updated
+        self.skipped_reason = skipped_reason
+
+    def __iter__(self) -> Any:
+        yield self.quote_id
+        yield self.created
+
+    def __len__(self) -> int:
+        return 2
+
+    def __getitem__(self, index: int) -> UUID | bool | None:
+        return (self.quote_id, self.created)[index]
+
 
 _UNIT_ALIASES: tuple[tuple[UnitOfMeasure, tuple[str, ...]], ...] = (
     (UnitOfMeasure.KARTON, ("karton", "carton", "box")),
@@ -564,26 +598,27 @@ async def upsert_supplier_quote_from_email(
     settings: Settings,
     actor: str,
     audit: AuditService | None = None,
-) -> tuple[UUID | None, bool]:
+) -> SupplierQuoteUpsertResult:
     """Create or idempotently update a SupplierQuote from a parsed supplier e-mail.
 
-    Returns ``(supplier_quote_id, created)``. Re-parsing the same message updates
-    the linked ``SupplierQuote`` in place rather than duplicating rows or creating
-    a 0%-margin ``CustomerOffer`` draft.
+    Returns a result object that also unpacks as ``(supplier_quote_id, created)``
+    and exposes ``updated``/``skipped_reason`` for the re-parse endpoint. Re-parsing
+    the same message updates the linked ``SupplierQuote`` in place rather than
+    duplicating rows or creating a 0%-margin ``CustomerOffer`` draft.
     """
 
     tender_id = message.matched_tender_id
     if tender_id is None:
-        return None, False
+        return SupplierQuoteUpsertResult(None, False, updated=False)
     stored_tender: Any = await TenderRepository(session).get(tender_id)
     if stored_tender is None:
-        return None, False
+        return SupplierQuoteUpsertResult(None, False, updated=False)
 
     tender: Tender = stored_tender.tender
     quote_id = message.supplier_quote_id or uuid4()
     lines, defaulted_quantities = _supplier_quote_lines(quote, tender, quote_id)
     if not lines:
-        return None, False
+        return SupplierQuoteUpsertResult(None, False, updated=False)
 
     supplier_name = (message.from_name or message.from_email or "Email Supplier").strip()[:256]
     if message.matched_supplier_id is not None:
@@ -638,6 +673,15 @@ async def upsert_supplier_quote_from_email(
         email_message_id=str(message.id),
     )
     message.supplier_quote_id = stored.quote_id
+    updated = bool(getattr(stored, "updated", True))
+    skipped_reason = getattr(stored, "skipped_reason", None)
+    if stored.created:
+        action = "created"
+    elif not updated:
+        status_word = (skipped_reason or "immutable").split()[0].lower()
+        action = f"skipped_{status_word}"
+    else:
+        action = "updated"
 
     service = audit or AuditService(session)
     await service.append(
@@ -647,9 +691,8 @@ async def upsert_supplier_quote_from_email(
         entity_id=str(stored.quote_id),
         payload={
             "source": "email",
-            "action": (
-                "created" if stored.created else ("skipped_accepted" if not stored.updated else "updated")
-            ),
+            "action": action,
+            "skipped_reason": skipped_reason,
             "email_message_id": str(message.id),
             "supplier_id": str(message.matched_supplier_id) if message.matched_supplier_id else None,
             "tender_id": str(tender_id),
@@ -662,4 +705,9 @@ async def upsert_supplier_quote_from_email(
         commit=False,
     )
     await session.commit()
-    return stored.quote_id, stored.created
+    return SupplierQuoteUpsertResult(
+        stored.quote_id,
+        stored.created,
+        updated=updated,
+        skipped_reason=skipped_reason,
+    )

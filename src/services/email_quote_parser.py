@@ -70,11 +70,11 @@ _HEADER_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("lead_time", ("lieferzeit", "lead time", "delivery time", "liefertermin")),
 )
 
-_AMOUNT_RE = re.compile(r"[+-]?\d[\d.\s]*(?:[,.]\d{2})?")
+_AMOUNT_RE = re.compile(r"[+-]?\d[\d.\s]*(?:[,.]\d{1,4})?")
 _TOTAL_RE = re.compile(
     r"(?<![A-Za-z])(?:grand[ \t]*total|gesamt(?:betrag|summe)?|summe|total)"
     r"[ \t]*(?:netto|net)?[ \t]*[:\-]?[ \t]*(?:€|eur|usd|chf)?[ \t]*"
-    r"([+-]?\d[\d., \t]*(?:[,.]\d{2}))",
+    r"([+-]?\d[\d., \t]*(?:[,.]\d{1,4}))",
     re.IGNORECASE,
 )
 _LEAD_RE = re.compile(
@@ -101,7 +101,7 @@ _QUOTE_REF_RE = re.compile(
     r"[ \t]*[:\-]?[ \t]*([A-Za-z0-9][A-Za-z0-9._/\-]{2,63})",
     re.IGNORECASE,
 )
-_AMOUNT_TOKEN_RE = re.compile(r"(?<![\d.,])\d{1,3}(?:[.,]\d{3})*[.,]\d{2}(?![\d.,])")
+_AMOUNT_TOKEN_RE = re.compile(r"(?<![\d.,])\d{1,3}(?:[.,]\d{3})*[.,]\d{1,4}(?![\d.,])")
 _POSITION_RE = re.compile(r"^[ \t]*(?:pos\.?[ \t]*)?(?P<position>\d{1,3}(?:[.,]\d+)?)[ \t]+", re.IGNORECASE)
 _QUANTITY_UNIT_RE = re.compile(
     r"(?P<quantity>\d{1,5}(?:[.,]\d+)?)[ \t]*"
@@ -111,12 +111,15 @@ _METADATA_LINE_RE = re.compile(
     r"^[ \t]*(?:sub[ \t]*total|total|vat|tax|summe|zwischensumme|gesamt|netto|brutto|"
     r"shipping|freight|discount|rabatt|payment|zahlung|lead[ \t]*time|lieferzeit|"
     r"validity|gültig|gueltig|quotation|quote|angebot|invoice|rechnung|date|datum|"
-    r"page|seite)\b",
+    r"page|seite|staffel\w*|volume[ \t]*price|price[ \t]*break|pack[ \t]*size|"
+    r"packungsgröße|packungsgroesse|packungsinhalt|units?[ \t]*per[ \t]*(?:pack|carton)|"
+    r"pcs\.?[ \t]*/[ \t]*(?:pack|carton)|stück[ \t]*/[ \t]*(?:pack|karton)|"
+    r"incoterms?|lieferbedingung\w*|delivery[ \t]+terms?|versandart)\b",
     re.IGNORECASE,
 )
 _DESCRIPTION_LINE_RE = re.compile(r"^[ \t]*[A-Za-zÄÖÜäöüß][A-Za-zÄÖÜäöüß0-9 .,()/+&'\-]{5,}[ \t]*$")
 _NUMERIC_TOKEN_RE = re.compile(
-    r"^[ \t]*(?:€|eur|usd|chf)?[ \t]*\d{1,3}(?:[., \t]\d{3})*(?:[.,]\d{2})?[ \t]*"
+    r"^[ \t]*(?:€|eur|usd|chf)?[ \t]*\d{1,3}(?:[., \t]\d{3})*(?:[.,]\d{1,4})?[ \t]*"
     r"(?:€|eur|usd|chf|%|rolls?|packs?|pcs\.?|stk\.?|stück|karton|palette|tage|days?)?[ \t]*$",
     re.IGNORECASE,
 )
@@ -133,8 +136,23 @@ _INCOTERM_RE = re.compile(
 )
 _INCOTERM_CODES = frozenset({"DAP", "DDP", "FCA", "EXW", "CPT", "CIP", "FOB", "CFR", "CIF", "DAT", "DDU"})
 _PACK_UNIT_RE = re.compile(r"(?:mit|mit[ \t]+|x|×)[ \t]*(\d{1,6})", re.IGNORECASE)
+_PACK_SIZE_TEXT_RE = re.compile(
+    r"(?:pack[ \t]*size|packungsgröße|packungsgroesse|packungsinhalt|units?[ \t]+per[ \t]+(?:pack|carton)|"
+    r"pcs\.?[ \t]*/[ \t]*(?:pack|carton)|stück[ \t]*/[ \t]*(?:pack|karton)|inhalt)"
+    r"[ \t]*[:\-]?[ \t]*(\d[\d.,]*)",
+    re.IGNORECASE,
+)
+_PACK_SIZE_PER_RE = re.compile(
+    r"(\d[\d.,]*)[ \t]*(?:stück|stueck|pcs\.?|pieces?|units?)[ \t]*(?:pro|/|je)[ \t]*"
+    r"(?:pack|packung|karton|carton|box)",
+    re.IGNORECASE,
+)
+_TIER_CONTEXT_RE = re.compile(
+    r"(?:staffel\w*|volume[ \t]*price|volume[ \t]*tier|price[ \t]*break|\bab[ \t]+\d|\bfrom[ \t]+\d)",
+    re.IGNORECASE,
+)
 _TIER_RE = re.compile(
-    r"(?:ab|from)?[ \t]*(\d+(?:[.,]\d+)?)[ \t]*[^\d:=\n]{0,24}[:=]?[ \t]*(\d{1,3}(?:[.,]\d{2}))",
+    r"(?:ab|from)?[ \t]*(\d+(?:[.,]\d+)?)[ \t]*[^\d:=\n]{0,24}[:=]?[ \t]*(\d(?:[\d.,]*\d)?)",
     re.IGNORECASE,
 )
 
@@ -232,18 +250,28 @@ def _parse_decimal(value: str | None) -> Decimal | None:
             raw = raw.replace(",", ".")
     elif raw.count(".") > 1:
         parts = raw.split(".")
-        if all(len(part) == 3 for part in parts[1:]):
+        if all(len(part) == 3 for part in parts[1:]) and _is_nonzero_integer(parts[0]):
             raw = "".join(parts)
         else:
             raw = "".join(parts[:-1]) + "." + parts[-1]
     elif "." in raw:
         before, after = raw.split(".", 1)
-        if len(after) == 3 and before:
+        # ``0.045`` / ``-0.045`` are decimal prices with three decimals, not
+        # German thousands groupings. Only a non-zero integer prefix followed
+        # by exactly three digits may be a thousands separator.
+        if len(after) == 3 and _is_nonzero_integer(before):
             raw = before + after
     try:
         return Decimal(raw)
     except InvalidOperation:
         return None
+
+
+def _is_nonzero_integer(value: str) -> bool:
+    if not value:
+        return False
+    digits = value[1:] if value.startswith("-") else value
+    return bool(digits) and digits.isdigit() and any(char != "0" for char in digits)
 
 
 def _decimal_text(value: Decimal | None) -> str | None:
@@ -272,10 +300,46 @@ def _pack_size_from_unit(unit: str | None) -> int | None:
     if not unit:
         return None
     match = _PACK_UNIT_RE.search(unit)
-    if match is None:
-        return None
-    size = int(match.group(1))
-    return size if 0 < size <= 1_000_000 else None
+    if match is not None:
+        size = int(match.group(1))
+        return size if 0 < size <= 1_000_000 else None
+    for pattern in (_PACK_SIZE_TEXT_RE, _PACK_SIZE_PER_RE):
+        found = pattern.search(unit)
+        if found is not None:
+            fallback_size = _parse_pack_size(found.group(1))
+            if fallback_size is not None:
+                return fallback_size
+    return None
+
+
+def _pack_size_from_text(text: str) -> int | None:
+    for pattern in (_PACK_SIZE_TEXT_RE, _PACK_SIZE_PER_RE):
+        match = pattern.search(text)
+        if match is not None:
+            size = _parse_pack_size(match.group(1))
+            if size is not None:
+                return size
+    return None
+
+
+def _tiers_from_text(text: str) -> list[ExtractedQuoteTier]:
+    """Extract volume tiers from non-tabular text without inventing pairs."""
+
+    tiers: list[ExtractedQuoteTier] = []
+    seen: set[str] = set()
+    for line in text.splitlines():
+        if not _TIER_CONTEXT_RE.search(line):
+            continue
+        for tier in _parse_tiers(line):
+            if tier.min_quantity not in seen:
+                seen.add(tier.min_quantity)
+                tiers.append(tier)
+    if not tiers and _TIER_CONTEXT_RE.search(text):
+        for tier in _parse_tiers(text):
+            if tier.min_quantity not in seen:
+                seen.add(tier.min_quantity)
+                tiers.append(tier)
+    return sorted(tiers, key=lambda tier: Decimal(tier.min_quantity))
 
 
 def _parse_tiers(value: str | None) -> list[ExtractedQuoteTier]:
@@ -306,8 +370,8 @@ def _incoterms(text: str) -> str | None:
         candidate = match.group(1).strip().upper()
         if candidate in _INCOTERM_CODES:
             return candidate
-    for code in _INCOTERM_CODES:
-        if re.search(rf"(?<![A-Za-z]){code}(?![A-Za-z])", text):
+    for code in sorted(_INCOTERM_CODES):
+        if re.search(rf"(?<![A-Za-z]){code}(?![A-Za-z])", text, re.IGNORECASE):
             return code
     return None
 
@@ -426,6 +490,8 @@ def _parse_line_item(line: str, source: str) -> ExtractedQuoteLine | None:
             description = _clean(description[: quantity_match.start()])
     if len(description) < 3:
         return None
+    pack_size = _pack_size_from_unit(unit) or _pack_size_from_text(line)
+    tiers = _parse_tiers(line) if _TIER_CONTEXT_RE.search(line) else []
     return ExtractedQuoteLine(
         position_number=position,
         description=description[:300],
@@ -433,7 +499,8 @@ def _parse_line_item(line: str, source: str) -> ExtractedQuoteLine | None:
         unit=unit,
         unit_price_net=_decimal_text(prices[-2] if len(prices) >= 2 else prices[-1]),
         total_net=_decimal_text(prices[-1]) if len(prices) >= 2 else None,
-        pack_size=_pack_size_from_unit(unit),
+        pack_size=pack_size,
+        volume_tiers=tiers,
         source=source,
     )
 
@@ -446,6 +513,27 @@ def _regex_lines(text: str, source: str) -> tuple[list[ExtractedQuoteLine], list
         if not line or "|" in line:
             continue
         if _METADATA_LINE_RE.match(line):
+            # Non-tabular PDFs often emit commercial metadata on the line
+            # after the item row. Attach it to the preceding item rather than
+            # dropping the tier or pack size or parsing it as a bogus line.
+            if lines and _TIER_CONTEXT_RE.search(line):
+                tiers = _parse_tiers(line)
+                if tiers:
+                    existing = lines[-1]
+                    merged = {tier.min_quantity: tier for tier in existing.volume_tiers}
+                    for tier in tiers:
+                        merged.setdefault(tier.min_quantity, tier)
+                    lines[-1] = existing.model_copy(
+                        update={
+                            "volume_tiers": sorted(
+                                merged.values(), key=lambda tier: Decimal(tier.min_quantity)
+                            )
+                        }
+                    )
+            if lines:
+                pack_size = _pack_size_from_text(line)
+                if pack_size is not None and lines[-1].pack_size is None:
+                    lines[-1] = lines[-1].model_copy(update={"pack_size": pack_size})
             continue
         item = _parse_line_item(line, source)
         if item is None:
@@ -489,7 +577,7 @@ def _fragmented_rows(
         numeric = [token for token in window if _NUMERIC_TOKEN_RE.match(token)]
         if len(numeric) < 2:
             continue
-        amounts = [token for token in numeric if re.search(r"[.,]\d{2}\b", token)]
+        amounts = [token for token in numeric if re.search(r"[.,]\d{2,4}\b", token)]
         if not amounts:
             continue
         total = _parse_decimal(amounts[-1])
@@ -499,7 +587,7 @@ def _fragmented_rows(
         quantity = None
         unit = None
         first_amount_index = min(
-            offset for offset, token in enumerate(window) if re.search(r"[.,]\d{2}\b", token)
+            offset for offset, token in enumerate(window) if re.search(r"[.,]\d{2,4}\b", token)
         )
         for offset, token in enumerate(window[:first_amount_index]):
             if _QUANTITY_TOKEN_RE.match(token):
@@ -692,6 +780,22 @@ def parse_supplier_quote(
     body_texts = [body_text, html_text]
     combined_parts = [*attachment_texts, *body_texts] if pdf_attachments else [*body_texts, *attachment_texts]
     combined = "\n".join(combined_parts)
+
+    if lines:
+        fallback_pack = _pack_size_from_text(combined)
+        fallback_tiers = _tiers_from_text(combined)
+        if fallback_pack is not None or fallback_tiers:
+            updated_lines: list[ExtractedQuoteLine] = []
+            tiers_assigned = False
+            for line in lines:
+                updates: dict[str, Any] = {}
+                if line.pack_size is None and fallback_pack is not None:
+                    updates["pack_size"] = fallback_pack
+                if not line.volume_tiers and fallback_tiers and not tiers_assigned:
+                    updates["volume_tiers"] = fallback_tiers
+                    tiers_assigned = True
+                updated_lines.append(line.model_copy(update=updates) if updates else line)
+            lines = updated_lines
     lead_time_text = next(
         (line.lead_time_text for line in lines if line.lead_time_text),
         None,
@@ -751,7 +855,43 @@ def _merge_quotes(
     deterministic: ExtractedSupplierQuote,
     enriched: ExtractedSupplierQuote,
 ) -> ExtractedSupplierQuote:
-    lines = deterministic.line_items or enriched.line_items
+    if deterministic.line_items:
+        merged_lines: list[ExtractedQuoteLine] = []
+        for index, line in enumerate(deterministic.line_items):
+            match: ExtractedQuoteLine | None = None
+            if len(deterministic.line_items) == len(enriched.line_items):
+                match = enriched.line_items[index]
+            else:
+                normalized_description = _normalize_header(line.description)
+                for candidate in enriched.line_items:
+                    if (
+                        normalized_description
+                        and normalized_description in _normalize_header(candidate.description)
+                    ) or (
+                        line.position_number is not None and line.position_number == candidate.position_number
+                    ):
+                        match = candidate
+                        break
+            if match is None:
+                merged_lines.append(line)
+                continue
+            updates: dict[str, Any] = {}
+            if line.pack_size is None and match.pack_size is not None:
+                updates["pack_size"] = match.pack_size
+            if not line.volume_tiers and match.volume_tiers:
+                updates["volume_tiers"] = match.volume_tiers
+            if line.minimum_order_quantity is None and match.minimum_order_quantity is not None:
+                updates["minimum_order_quantity"] = match.minimum_order_quantity
+            if line.lead_time_text is None and match.lead_time_text is not None:
+                updates["lead_time_text"] = match.lead_time_text
+            if line.unit is None and match.unit is not None:
+                updates["unit"] = match.unit
+            if line.quantity is None and match.quantity is not None:
+                updates["quantity"] = match.quantity
+            merged_lines.append(line.model_copy(update=updates) if updates else line)
+        lines = merged_lines
+    else:
+        lines = enriched.line_items
     total = deterministic.total_amount_net or enriched.total_amount_net
     if total is None:
         line_total = sum(
@@ -772,6 +912,7 @@ def _merge_quotes(
         payment_terms=deterministic.payment_terms or enriched.payment_terms,
         quotation_validity=deterministic.quotation_validity or enriched.quotation_validity,
         incoterms=deterministic.incoterms or enriched.incoterms,
+        currency=deterministic.currency or enriched.currency,
         confidence=max(deterministic.confidence, min(enriched.confidence, 0.9)),
         source_evidence=evidence,
     )
@@ -824,6 +965,8 @@ class EmailQuoteParser:
             or deterministic.quote.lead_time_text is None
             or deterministic.quote.payment_terms is None
             or deterministic.quote.quotation_validity is None
+            or deterministic.quote.incoterms is None
+            or any(line.pack_size is None or not line.volume_tiers for line in deterministic.quote.line_items)
         )
         if not needs_enrichment:
             return deterministic

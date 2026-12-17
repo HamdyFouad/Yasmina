@@ -92,6 +92,7 @@ class CatalogCandidate:
     unit_price_net: Decimal | None = None
     moq: Decimal | None = None
     embedding: tuple[float, ...] | None = None
+    embedding_model: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,6 +244,7 @@ def candidate_from_orm(article: Any) -> CatalogCandidate:
         unit_price_net=getattr(article, "unit_price_net", None),
         moq=_optional_decimal(raw_moq),
         embedding=tuple(float(value) for value in embedding) if embedding is not None else None,
+        embedding_model=getattr(article, "embedding_model", None),
     )
 
 
@@ -291,8 +293,13 @@ class PgVectorCatalogRepository:
         if item.unit is not UnitOfMeasure.NOT_APPLICABLE:
             statement = statement.where(or_(CatalogArticle.unit == item.unit, CatalogArticle.unit.is_(None)))
         if query_embedding is not None:
-            statement = statement.where(CatalogArticle.embedding.is_not(None)).order_by(
-                CatalogArticle.embedding.cosine_distance(list(query_embedding))
+            # Keep articles without an embedding (or with a different model)
+            # as lexical candidates: place NULL embeddings last instead of
+            # filtering them out, and order vectors by cosine distance.
+            statement = statement.order_by(
+                CatalogArticle.embedding.is_(None).asc(),
+                CatalogArticle.embedding.cosine_distance(list(query_embedding)).nulls_last(),
+                CatalogArticle.article_number,
             )
         statement = statement.limit(limit)
 
@@ -315,6 +322,7 @@ class HybridMatchingService:
         semantic_weight: float = 0.6,
         min_score: float = 0.25,
         attribute_bonus: float = 0.03,
+        embedding_model: str | None = None,
     ) -> None:
         if lexical_weight < 0 or semantic_weight < 0:
             raise MatchingError("weights must not be negative")
@@ -330,6 +338,7 @@ class HybridMatchingService:
         self.semantic_weight = semantic_weight / total
         self.min_score = min_score
         self.attribute_bonus = attribute_bonus
+        self.embedding_model = embedding_model
 
     def filter_candidates(
         self,
@@ -355,12 +364,14 @@ class HybridMatchingService:
         *,
         query_embedding: Sequence[float] | None = None,
         limit: int = 5,
+        embedding_model: str | None = None,
     ) -> list[MatchResult]:
         """Run both stages and return the best candidates above ``min_score``."""
 
         if limit < 1:
             raise MatchingError("limit must be at least 1")
 
+        active_model = embedding_model if embedding_model is not None else self.embedding_model
         accepted, _ = self.filter_candidates(item, candidates)
         results: list[MatchResult] = []
         item_text = f"{item.short_text} {item.long_text or ''}".strip()
@@ -369,13 +380,23 @@ class HybridMatchingService:
             lexical = lexical_similarity(item_text, candidate.description)
 
             semantic: float | None = None
+            semantic_applied = False
             if query_embedding is not None and candidate.embedding is not None:
-                semantic = cosine_similarity(query_embedding, candidate.embedding)
+                model_matches = active_model is None or candidate.embedding_model == active_model
+                if model_matches:
+                    semantic = cosine_similarity(query_embedding, candidate.embedding)
+                    semantic_applied = True
+                else:
+                    # Vectors from a different embedding model are not
+                    # comparable; keep the candidate as lexical-only with a
+                    # zero semantic contribution.
+                    semantic = 0.0
 
-            if semantic is None:
+            if not semantic_applied:
                 score = lexical
                 reasons = ["lexical"]
             else:
+                assert semantic is not None
                 score = (self.lexical_weight * lexical) + (self.semantic_weight * semantic)
                 reasons = ["lexical", "semantic"]
 
@@ -409,6 +430,7 @@ class HybridMatchingService:
         query_embedding: Sequence[float] | None = None,
         limit: int = 5,
         candidate_limit: int = 100,
+        embedding_model: str | None = None,
     ) -> list[MatchResult]:
         """Retrieve candidates from PostgreSQL and rank them in one call."""
 
@@ -423,6 +445,7 @@ class HybridMatchingService:
             candidates,
             query_embedding=query_embedding,
             limit=limit,
+            embedding_model=embedding_model,
         )
 
 

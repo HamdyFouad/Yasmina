@@ -9,7 +9,13 @@ from decimal import Decimal
 from uuid import UUID
 
 from src.models.enums import CustomerOfferStatus, MarginMode, UnitOfMeasure
-from src.models.schemas import CustomerOffer, CustomerOfferLine, q2, q4
+from src.models.schemas import (
+    CustomerOffer,
+    CustomerOfferLine,
+    q2,
+    q4,
+    selling_price_tolerance,
+)
 from src.services.pricing_service import (
     PricingError,
     PricingService,
@@ -28,6 +34,7 @@ _FREIGHT = "FREIGHT"
 _PALLET = "PALLET"
 _ZERO = Decimal("0.0000")
 _ONE = Decimal("1")
+_UNSET = object()
 
 
 class OfferEditError(ValueError):
@@ -57,6 +64,7 @@ class OfferLineCreate:
     margin_mode: MarginMode = MarginMode.MARKUP
     discount_rate: Decimal = _ZERO
     vat_rate: Decimal | None = None
+    unit_price_net: Decimal | None = None
     tender_item_id: UUID | None = None
     supplier_quote_line_id: UUID | None = None
 
@@ -86,14 +94,13 @@ def _expected_unit_price(
     return apply_discount_rate(base, discount)
 
 
-def _derive_margin(
-    line: CustomerOfferLine,
+def _derive_margin_for_cost(
+    cost: Decimal,
     *,
     unit_price: Decimal,
     mode: MarginMode,
     discount: Decimal,
 ) -> Decimal:
-    cost = line.cost_unit_price_net
     if cost == 0:
         if unit_price == 0:
             return _ZERO
@@ -111,18 +118,56 @@ def _derive_margin(
     else:
         candidate = q4((list_price / cost) - _ONE)
 
-    # Rounding to four decimals can move the price by one step; check nearby
-    # margins so an exactly representable edit is always accepted.
-    for delta in (_ZERO, Decimal("-0.0001"), Decimal("0.0001"), Decimal("-0.0002"), Decimal("0.0002")):
+    # Rounding to four decimals can move the price by a few quantisation steps
+    # for costs above 100; check nearby margins and accept deterministic drift
+    # within the same tolerance the strict offer-line schema allows.
+    best: tuple[Decimal, Decimal] | None = None
+    for delta in (
+        _ZERO,
+        Decimal("-0.0001"),
+        Decimal("0.0001"),
+        Decimal("-0.0002"),
+        Decimal("0.0002"),
+        Decimal("-0.0003"),
+        Decimal("0.0003"),
+        Decimal("-0.0004"),
+        Decimal("0.0004"),
+        Decimal("-0.0005"),
+        Decimal("0.0005"),
+    ):
         trial = candidate + delta
         if trial < 0:
             continue
+        if mode is MarginMode.GROSS and trial >= _ONE:
+            continue
         try:
-            if _expected_unit_price(cost, trial, mode, discount) == unit_price:
-                return trial
+            expected = _expected_unit_price(cost, trial, mode, discount)
         except PricingError:
             continue
+        difference = abs(expected - unit_price)
+        if difference == 0:
+            return trial
+        tolerance = selling_price_tolerance(cost, trial, mode, discount)
+        if difference <= tolerance and (best is None or difference < best[1]):
+            best = (trial, difference)
+    if best is not None:
+        return best[0]
     raise OfferEditError(f"cannot derive an exact {mode.value} margin from unit price {unit_price}")
+
+
+def _derive_margin(
+    line: CustomerOfferLine,
+    *,
+    unit_price: Decimal,
+    mode: MarginMode,
+    discount: Decimal,
+) -> Decimal:
+    return _derive_margin_for_cost(
+        line.cost_unit_price_net,
+        unit_price=unit_price,
+        mode=mode,
+        discount=discount,
+    )
 
 
 def _edit_line(line: CustomerOfferLine, edit: OfferLineEdit) -> CustomerOfferLine:
@@ -142,7 +187,8 @@ def _edit_line(line: CustomerOfferLine, edit: OfferLineEdit) -> CustomerOfferLin
             unit_price = q4(edit.unit_price_net)
             if margin is not None:
                 expected = _expected_unit_price(line.cost_unit_price_net, margin, mode, discount)
-                if expected != unit_price:
+                tolerance = selling_price_tolerance(line.cost_unit_price_net, margin, mode, discount)
+                if abs(expected - unit_price) > tolerance:
                     formula = _formula_label(mode, discount)
                     raise OfferEditError(f"unit price {unit_price} does not equal {formula} = {expected}")
             else:
@@ -182,12 +228,28 @@ def _new_line(offer: CustomerOffer, create: OfferLineCreate) -> CustomerOfferLin
         raise OfferEditError("quantity must be greater than zero")
     if create.cost_unit_price_net < 0:
         raise OfferEditError("cost_unit_price_net must not be negative")
-    margin = create.margin_rate if create.margin_rate is not None else offer.margin_rate
     vat_rate = create.vat_rate if create.vat_rate is not None else offer.vat_rate
     mode = create.margin_mode
     discount = create.discount_rate
+    margin = create.margin_rate if create.margin_rate is not None else offer.margin_rate
     try:
-        unit_price = _expected_unit_price(create.cost_unit_price_net, margin, mode, discount)
+        if create.unit_price_net is not None:
+            unit_price = q4(create.unit_price_net)
+            if create.margin_rate is not None:
+                expected = _expected_unit_price(create.cost_unit_price_net, margin, mode, discount)
+                tolerance = selling_price_tolerance(create.cost_unit_price_net, margin, mode, discount)
+                if abs(expected - unit_price) > tolerance:
+                    formula = _formula_label(mode, discount)
+                    raise OfferEditError(f"unit price {unit_price} does not equal {formula} = {expected}")
+            else:
+                margin = _derive_margin_for_cost(
+                    create.cost_unit_price_net,
+                    unit_price=unit_price,
+                    mode=mode,
+                    discount=discount,
+                )
+        else:
+            unit_price = _expected_unit_price(create.cost_unit_price_net, margin, mode, discount)
     except PricingError as exc:
         raise OfferEditError(str(exc)) from exc
     return CustomerOfferLine(
@@ -211,7 +273,7 @@ def edit_draft_offer(
     offer: CustomerOffer,
     *,
     customer_name: str | None = None,
-    customer_contact_email: str | None = None,
+    customer_contact_email: str | None | object = _UNSET,
     valid_until: date | None = None,
     freight_flat_net: Decimal | None = None,
     pallet_unit_net: Decimal | None = None,
@@ -316,12 +378,16 @@ def edit_draft_offer(
     total_gross = q2(total_net + total_vat)
 
     data = offer.model_dump()
+    if customer_contact_email is _UNSET:
+        contact_email = offer.customer_contact_email
+    elif customer_contact_email is None or str(customer_contact_email).strip() == "":
+        contact_email = None
+    else:
+        contact_email = str(customer_contact_email).strip()
     data.update(
         {
             "customer_name": (customer_name or offer.customer_name).strip(),
-            "customer_contact_email": (
-                customer_contact_email if customer_contact_email is not None else offer.customer_contact_email
-            ),
+            "customer_contact_email": contact_email,
             "valid_until": valid_until or offer.valid_until,
             "lines": [line.model_dump() for line in updated_lines],
             "total_net": total_net,

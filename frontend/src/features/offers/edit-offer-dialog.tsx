@@ -281,13 +281,19 @@ export function EditOfferDialog({
           if (!Number.isFinite(cost) || cost < 0) {
             throw new Error(`Line ${lineNumber}: enter a non-negative supplier cost.`)
           }
+          const typedPrice = Number.parseFloat(line.unitPrice)
+          if (line.unitPriceEdited && (!Number.isFinite(typedPrice) || typedPrice < 0)) {
+            throw new Error(`Line ${lineNumber}: enter a non-negative unit price.`)
+          }
           addPayload.push({
             position_number: position,
             description,
             quantity: quantity.toFixed(4),
             unit: line.unit,
             cost_unit_price_net: cost.toFixed(4),
-            margin_rate: (margin / 100).toFixed(4),
+            ...(line.unitPriceEdited
+              ? { unit_price_net: typedPrice.toFixed(4) }
+              : { margin_rate: (margin / 100).toFixed(4) }),
             margin_mode: line.marginMode,
             discount_rate: (discount / 100).toFixed(4),
             vat_rate: (vat / 100).toFixed(4),
@@ -297,6 +303,7 @@ export function EditOfferDialog({
         const update: OfferLineUpdateRequest = {
           line_id: line.lineId,
           position_number: position,
+          margin_mode: line.marginMode,
           vat_rate: (vat / 100).toFixed(4),
           quantity: line.quantity.trim(),
         }
@@ -435,6 +442,7 @@ export function EditOfferDialog({
                   <TableHead>Qty</TableHead>
                   <TableHead>Unit</TableHead>
                   <TableHead>Cost</TableHead>
+                  <TableHead>Mode</TableHead>
                   <TableHead>Margin %</TableHead>
                   <TableHead>Discount %</TableHead>
                   <TableHead>VAT %</TableHead>
@@ -554,6 +562,37 @@ export function EditOfferDialog({
                         )}
                       </TableCell>
                       <TableCell>
+                        <Select
+                          value={line.marginMode}
+                          onValueChange={(value) => {
+                            const mode = value as MarginMode
+                            setLines((current) =>
+                              current.map((entry) => {
+                                if (entry.key !== line.key) {
+                                  return entry
+                                }
+                                if (entry.unitPriceEdited) {
+                                  return { ...entry, marginMode: mode }
+                                }
+                                return recalculateUnitPrice(entry, { marginMode: mode })
+                              }),
+                            )
+                          }}
+                          disabled={save.isPending}
+                        >
+                          <SelectTrigger
+                            aria-label={`Margin mode for ${displayPosition}`}
+                            className="h-8 w-32"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="markup">Cost plus</SelectItem>
+                            <SelectItem value="gross">Gross margin</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </TableCell>
+                      <TableCell>
                         <Input
                           aria-label={`Margin for ${displayPosition}`}
                           className="h-8 w-20"
@@ -651,7 +690,7 @@ export function EditOfferDialog({
             ),
           ].join(', ')}
           . Editing a unit price derives the matching margin on the server; existing line cost is
-          fixed and new lines use the entered supplier cost.
+          fixed and new lines use the entered supplier cost or typed unit price.
         </p>
 
         {error !== null ? (

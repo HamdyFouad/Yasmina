@@ -33,6 +33,7 @@ from src.services.email_accounts import (
     EmailLinkError,
     EmailNotFoundError,
     EmailReauthRequired,
+    EmailReparseError,
 )
 from src.services.email_oauth import (
     ZOHO_SCOPES,
@@ -223,17 +224,30 @@ async def reparse_email_message(
     service: EmailAccountService = Depends(get_email_account_service),
 ) -> dict[str, Any]:
     try:
-        message, supplier_quote_created, extracted = await service.reparse_message(
+        outcome = await service.reparse_message(
             message_id,
             actor=principal.sub,
         )
+        message, supplier_quote_created, extracted = outcome
+        updated = bool(getattr(outcome, "updated", True))
+        skipped_reason = getattr(outcome, "skipped_reason", None)
+        warning = getattr(outcome, "warning", None)
     except EmailNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except (EmailReparseError, EmailLinkError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
     except EmailAccountServiceError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     return {
         "status": "extracted" if extracted else "no_quote_found",
         "supplier_quote_created": supplier_quote_created,
+        "supplier_quote_updated": updated,
+        "updated": updated,
+        "skipped_reason": skipped_reason,
+        "warning": warning,
         "supplier_quote_id": str(message.supplier_quote_id) if message.supplier_quote_id else None,
         "draft_offer_created": False,
         "message": message.as_dict(),
@@ -250,11 +264,15 @@ async def link_email_message(
     """Link an unlinked inbound supplier reply to a tender and parse its quote."""
 
     try:
-        message, supplier_quote_created, extracted = await service.link_message_to_tender(
+        outcome = await service.link_message_to_tender(
             message_id,
             tender_id=payload.tender_id,
             actor=principal.sub,
         )
+        message, supplier_quote_created, extracted = outcome
+        updated = bool(getattr(outcome, "updated", True))
+        skipped_reason = getattr(outcome, "skipped_reason", None)
+        warning = getattr(outcome, "warning", None)
     except EmailNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except EmailLinkError as exc:
@@ -267,6 +285,10 @@ async def link_email_message(
     return {
         "status": "extracted" if extracted else "no_quote_found",
         "supplier_quote_created": supplier_quote_created,
+        "supplier_quote_updated": updated,
+        "updated": updated,
+        "skipped_reason": skipped_reason,
+        "warning": warning,
         "supplier_quote_id": str(message.supplier_quote_id) if message.supplier_quote_id else None,
         "draft_offer_created": False,
         "tender_id": str(payload.tender_id),

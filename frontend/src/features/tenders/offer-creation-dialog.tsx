@@ -424,8 +424,8 @@ export function OfferCreationDialog({
     FIELD_ORDER.some((field) => errors[field] !== undefined) ||
     Object.keys(errors.costs).length > 0
   const invalidLineOverride = tender.items.some((item) => {
-    const marginText = lineMargins[item.id]?.trim()
-    const discountText = lineDiscounts[item.id]?.trim()
+    const marginText = lineMargins[item.id]?.trim().replace(',', '.')
+    const discountText = lineDiscounts[item.id]?.trim().replace(',', '.')
     const vatText = lineVats[item.id]?.trim()
     const quantityText = lineQuantities[item.id]?.trim().replace(',', '.')
     const lineMarginNumber = Number(marginText)
@@ -434,7 +434,8 @@ export function OfferCreationDialog({
         marginText !== '' &&
         (!Number.isFinite(lineMarginNumber) ||
           lineMarginNumber < 0 ||
-          (form.marginMode === 'gross' && lineMarginNumber >= 100))) ||
+          (form.marginMode === 'gross' && lineMarginNumber >= 100) ||
+          (form.marginMode !== 'gross' && lineMarginNumber > 500))) ||
       (discountText !== undefined &&
         discountText !== '' &&
         (!Number.isFinite(Number(discountText)) ||
@@ -449,8 +450,8 @@ export function OfferCreationDialog({
   const lineOverrides = React.useMemo(
     () =>
       tender.items.flatMap((item) => {
-        const marginText = lineMargins[item.id]?.trim()
-        const discountText = lineDiscounts[item.id]?.trim()
+        const marginText = lineMargins[item.id]?.trim().replace(',', '.')
+        const discountText = lineDiscounts[item.id]?.trim().replace(',', '.')
         const vatText = lineVats[item.id]?.trim()
         const quantityText = lineQuantities[item.id]?.trim().replace(',', '.')
         if (!marginText && !discountText && !vatText && !quantityText) {
@@ -702,6 +703,7 @@ export function OfferCreationDialog({
               ? `Within MOQ/pack${ruleLabel}`
               : 'No rounding',
           unitPrice: line.unit_price_net,
+          totalNet: line.total_net ?? null,
           discount: line.discount_rate,
         }
       })
@@ -734,6 +736,7 @@ export function OfferCreationDialog({
               : `Base price · ${formatCurrency(line.cost_unit_price_net, tender.currency)}`,
           rounding: null,
           unitPrice: line.unit_price_net,
+          totalNet: line.total_net,
           discount: line.discount_rate ?? '0.0000',
         }
       })
@@ -959,8 +962,9 @@ export function OfferCreationDialog({
               </label>
               {invalidLineOverride ? (
                 <p role="alert" className="text-xs text-destructive">
-                  Per-line margin must be a number in percent; VAT must be 0, 7 or 19; quantity
-                  override must be greater than 0.
+                  Per-line margin must be 0–500 % (gross below 100 %); discount 0–100 %; VAT must
+                  be 0, 7 or 19; quantity override must be greater than 0. Decimal commas are
+                  accepted.
                 </p>
               ) : null}
               <div className="max-h-64 overflow-auto rounded-md border border-border">
@@ -1423,6 +1427,9 @@ export function OfferCreationDialog({
                               <th scope="col" className="py-1 text-right text-xs font-medium uppercase">
                                 Unit price
                               </th>
+                              <th scope="col" className="py-1 text-right text-xs font-medium uppercase">
+                                Total net
+                              </th>
                             </tr>
                           </thead>
                           <tbody>
@@ -1449,6 +1456,11 @@ export function OfferCreationDialog({
                                       Discount {formatPercent(row.discount)}
                                     </span>
                                   ) : null}
+                                </td>
+                                <td className="py-1 text-right text-xs font-medium">
+                                  {row.totalNet !== null
+                                    ? formatCurrency(row.totalNet, tender.currency)
+                                    : '—'}
                                 </td>
                               </tr>
                             ))}

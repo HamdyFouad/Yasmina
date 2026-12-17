@@ -26,7 +26,12 @@ import { apiErrorMessage } from '@/lib/api-error'
 import { unitLabel } from '@/lib/labels'
 import { createSupplierQuote } from '@/lib/sourcing-api'
 import { formatQuantity } from '@/lib/utils'
-import { parsePackagingValues } from '@/features/tenders/packaging'
+import {
+  PACKAGING_FIELDS,
+  packagingFieldError,
+  parsePackagingValues,
+} from '@/features/tenders/packaging'
+import type { PackagingKey, PackagingValues } from '@/features/tenders/packaging'
 import type { ManualSupplierQuoteRequest, Tender, UnitOfMeasure } from '@/types/domain'
 
 export interface ManualSupplierQuotePrefill {
@@ -36,6 +41,7 @@ export interface ManualSupplierQuotePrefill {
   unitPriceNet: string | null
   packSize: number | null
   moq: string | null
+  unit: UnitOfMeasure | null
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -59,7 +65,9 @@ interface LineExtras {
   unit: UnitOfMeasure
   unitsPerPack: string
   packsPerCarton: string
+  unitsPerCarton: string
   unitsPerPalette: string
+  cartonsPerPalette: string
   metersPerRoll: string
   deliveryDays: string
   notes: string
@@ -73,11 +81,98 @@ function defaultExtras(unit: UnitOfMeasure): LineExtras {
     unit,
     unitsPerPack: '',
     packsPerCarton: '',
+    unitsPerCarton: '',
     unitsPerPalette: '',
+    cartonsPerPalette: '',
     metersPerRoll: '',
     deliveryDays: '',
     notes: '',
   }
+}
+
+function extrasPackaging(extra: LineExtras): PackagingValues {
+  return {
+    units_per_pack: extra.unitsPerPack,
+    packs_per_carton: extra.packsPerCarton,
+    units_per_carton: extra.unitsPerCarton,
+    units_per_palette: extra.unitsPerPalette,
+    cartons_per_palette: extra.cartonsPerPalette,
+    meters_per_roll: extra.metersPerRoll,
+  }
+}
+
+function packagingPatch(key: PackagingKey, value: string): Partial<LineExtras> {
+  switch (key) {
+    case 'units_per_pack':
+      return { unitsPerPack: value }
+    case 'packs_per_carton':
+      return { packsPerCarton: value }
+    case 'units_per_carton':
+      return { unitsPerCarton: value }
+    case 'units_per_palette':
+      return { unitsPerPalette: value }
+    case 'cartons_per_palette':
+      return { cartonsPerPalette: value }
+    case 'meters_per_roll':
+      return { metersPerRoll: value }
+  }
+}
+
+function parseOptionalDays(raw: string): number | null | 'invalid' {
+  const normalized = raw.trim()
+  if (normalized.length === 0) {
+    return null
+  }
+  if (!/^\d+$/.test(normalized)) {
+    return 'invalid'
+  }
+  const days = Number.parseInt(normalized, 10)
+  return days <= 365 ? days : 'invalid'
+}
+
+function parseOptionalPack(raw: string): number | null | 'invalid' {
+  const normalized = raw.trim()
+  if (normalized.length === 0) {
+    return null
+  }
+  if (!/^\d+$/.test(normalized)) {
+    return 'invalid'
+  }
+  const pack = Number.parseInt(normalized, 10)
+  return pack > 0 && pack <= 1_000_000 ? pack : 'invalid'
+}
+
+function parseTierInput(raw: string): {
+  tiers: { min_quantity: string; unit_price_net: string }[]
+  error: string | null
+} {
+  if (raw.trim().length === 0) {
+    return { tiers: [], error: null }
+  }
+  const parts = raw
+    .split(/[,;]+/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+  const tiers: { min_quantity: string; unit_price_net: string }[] = []
+  let previous = 0
+  for (const part of parts) {
+    const pieces = part.split('=')
+    if (pieces.length !== 2) {
+      return { tiers: [], error: 'Use quantity=price pairs, for example 10=25.60, 50=24.00.' }
+    }
+    const min = parseQuantity(pieces[0] ?? '')
+    const price = parseQuantity(pieces[1] ?? '')
+    if (min === null || price === null) {
+      return { tiers: [], error: 'Tier quantities and prices must be positive with up to four decimals.' }
+    }
+    const numericMin = Number.parseFloat(min)
+    if (numericMin <= previous) {
+      return { tiers: [], error: 'Tier quantities must be strictly increasing without duplicates.' }
+    }
+    previous = numericMin
+    tiers.push({ min_quantity: min, unit_price_net: price })
+  }
+  return { tiers, error: null }
 }
 
 interface QuoteForm {
@@ -96,9 +191,15 @@ interface FieldErrors {
   quoteReference?: string
   validUntil?: string
   deliveryDays?: string
+  include?: string
   costs: Record<string, string>
   quantities: Record<string, string>
+  moqs: Record<string, string>
+  packs: Record<string, string>
+  tiers: Record<string, string>
+  lineDeliveryDays: Record<string, string>
   packaging: Record<string, string>
+  packagingFields: Record<string, string>
 }
 
 function isoDateAfterDays(days: number): string {
@@ -202,6 +303,9 @@ export function ManualSupplierQuoteDialog({
     incoterms: '',
     paymentTerms: '',
   }))
+  const [included, setIncluded] = React.useState<Record<string, boolean>>(() =>
+    Object.fromEntries(tender.items.map((item) => [item.id, true])),
+  )
   const [costs, setCosts] = React.useState<Record<string, string>>(() =>
     Object.fromEntries(
       tender.items.map((item) => [
@@ -219,7 +323,11 @@ export function ManualSupplierQuoteDialog({
       tender.items.map((item) => [
         item.id,
         {
-          ...defaultExtras(item.unit),
+          ...defaultExtras(
+            prefill != null && item.id === prefill.tenderItemId && prefill.unit !== null
+              ? prefill.unit
+              : item.unit,
+          ),
           moq:
             prefill != null &&
             item.id === prefill.tenderItemId &&
@@ -240,6 +348,12 @@ export function ManualSupplierQuoteDialog({
     Object.fromEntries(tender.items.map((item) => [item.id, item.quantity])),
   )
 
+  const selectedItems = tender.items.filter((item) => included[item.id] !== false)
+  const displayDescription = (itemId: string, fallback: string): string =>
+    prefill != null && itemId === prefill.tenderItemId && prefill.description.trim().length > 0
+      ? prefill.description.trim()
+      : fallback
+
   const updateExtra = (itemId: string, patch: Partial<LineExtras>): void => {
     setExtras((current) => ({
       ...current,
@@ -250,29 +364,70 @@ export function ManualSupplierQuoteDialog({
     }))
   }
 
+  const packagingFieldErrors: Record<string, string> = {}
+  const packagingRowErrors: Record<string, string> = {}
+  for (const item of selectedItems) {
+    const extra = extras[item.id] ?? defaultExtras(item.unit)
+    const values = extrasPackaging(extra)
+    for (const field of PACKAGING_FIELDS) {
+      const message = packagingFieldError(field.key, values[field.key])
+      if (message !== null) {
+        packagingFieldErrors[`${item.id}:${field.key}`] = message
+        if (packagingRowErrors[item.id] === undefined) {
+          packagingRowErrors[item.id] = message
+        }
+      }
+    }
+  }
+
   const errors: FieldErrors = {
     costs: Object.fromEntries(
-      tender.items
+      selectedItems
         .filter((item) => parseCost(costs[item.id] ?? '') === null)
         .map((item) => [item.id, 'Enter a positive unit price with up to four decimals.']),
     ),
     quantities: Object.fromEntries(
-      tender.items
+      selectedItems
         .filter((item) => parseQuantity(quantities[item.id] ?? '') === null)
         .map((item) => [item.id, 'Enter a positive quantity with up to four decimals.']),
     ),
-    packaging: Object.fromEntries(
-      tender.items.flatMap((item) => {
+    moqs: Object.fromEntries(
+      selectedItems.flatMap((item) => {
         const extra = extras[item.id] ?? defaultExtras(item.unit)
-        const parsed = parsePackagingValues({
-          units_per_pack: extra.unitsPerPack,
-          packs_per_carton: extra.packsPerCarton,
-          units_per_palette: extra.unitsPerPalette,
-          meters_per_roll: extra.metersPerRoll,
-        })
+        const raw = extra.moq.trim()
+        return raw.length > 0 && parseQuantity(raw) === null
+          ? [[item.id, 'Enter a positive MOQ with up to four decimals.']]
+          : []
+      }),
+    ),
+    packs: Object.fromEntries(
+      selectedItems.flatMap((item) => {
+        const extra = extras[item.id] ?? defaultExtras(item.unit)
+        return parseOptionalPack(extra.pack) === 'invalid'
+          ? [[item.id, 'Pack size must be a whole number between 1 and 1,000,000.']]
+          : []
+      }),
+    ),
+    tiers: Object.fromEntries(
+      selectedItems.flatMap((item) => {
+        const extra = extras[item.id] ?? defaultExtras(item.unit)
+        const parsed = parseTierInput(extra.tiers)
         return parsed.error !== null ? [[item.id, parsed.error]] : []
       }),
     ),
+    lineDeliveryDays: Object.fromEntries(
+      selectedItems.flatMap((item) => {
+        const extra = extras[item.id] ?? defaultExtras(item.unit)
+        return parseOptionalDays(extra.deliveryDays) === 'invalid'
+          ? [[item.id, 'Delivery days must be a whole number between 0 and 365.']]
+          : []
+      }),
+    ),
+    packaging: packagingRowErrors,
+    packagingFields: packagingFieldErrors,
+    ...(selectedItems.length === 0
+      ? { include: 'Include at least one tender position with a valid positive price.' }
+      : {}),
     ...(form.supplierName.trim().length === 0
       ? { supplierName: 'Enter the supplier name.' }
       : {}),
@@ -297,8 +452,13 @@ export function ManualSupplierQuoteDialog({
     errors.quoteReference !== undefined ||
     errors.validUntil !== undefined ||
     errors.deliveryDays !== undefined ||
+    errors.include !== undefined ||
     Object.keys(errors.costs).length > 0 ||
     Object.keys(errors.quantities).length > 0 ||
+    Object.keys(errors.moqs).length > 0 ||
+    Object.keys(errors.packs).length > 0 ||
+    Object.keys(errors.tiers).length > 0 ||
+    Object.keys(errors.lineDeliveryDays).length > 0 ||
     Object.keys(errors.packaging).length > 0
 
   const create = useMutation({
@@ -325,7 +485,13 @@ export function ManualSupplierQuoteDialog({
   }
 
   const visibleError = (
-    field: keyof Omit<FieldErrors, 'costs' | 'quantities' | 'packaging'>,
+    field:
+      | 'supplierName'
+      | 'supplierEmail'
+      | 'quoteReference'
+      | 'validUntil'
+      | 'deliveryDays'
+      | 'include',
   ): string | undefined => {
     const message = errors[field]
     return attempted || touched.has(field) ? message : undefined
@@ -341,38 +507,83 @@ export function ManualSupplierQuoteDialog({
     return attempted || touched.has(`quantity-${itemId}`) ? message : undefined
   }
 
-  const packagingError = (itemId: string): string | undefined => {
-    const message = errors.packaging[itemId]
-    return attempted || touched.has(`packaging-${itemId}`) ? message : undefined
+  const moqError = (itemId: string): string | undefined => {
+    const message = errors.moqs[itemId]
+    return attempted || touched.has(`moq-${itemId}`) ? message : undefined
+  }
+
+  const packError = (itemId: string): string | undefined => {
+    const message = errors.packs[itemId]
+    return attempted || touched.has(`pack-${itemId}`) ? message : undefined
+  }
+
+  const tierError = (itemId: string): string | undefined => {
+    const message = errors.tiers[itemId]
+    return attempted || touched.has(`tiers-${itemId}`) ? message : undefined
+  }
+
+  const lineDaysError = (itemId: string): string | undefined => {
+    const message = errors.lineDeliveryDays[itemId]
+    return attempted || touched.has(`line-days-${itemId}`) ? message : undefined
+  }
+
+  const packagingFieldVisibleError = (itemId: string, key: PackagingKey): string | undefined => {
+    const message = errors.packagingFields[`${itemId}:${key}`]
+    return attempted || touched.has(`packaging-${itemId}-${key}`) ? message : undefined
   }
 
   const focusFirstInvalid = (): void => {
-    const fields: (keyof Omit<FieldErrors, 'costs' | 'quantities' | 'packaging'>)[] = [
+    const fields = [
       'supplierName',
       'supplierEmail',
       'quoteReference',
       'validUntil',
       'deliveryDays',
-    ]
+    ] as const
     const first = fields.find((field) => errors[field] !== undefined)
     if (first !== undefined) {
       formRef.current?.querySelector<HTMLElement>(`#quote-${first}`)?.focus()
       return
     }
-    const firstQuantity = tender.items.find((item) => errors.quantities[item.id] !== undefined)
+    if (errors.include !== undefined && tender.items[0] !== undefined) {
+      formRef.current
+        ?.querySelector<HTMLElement>(`#quote-include-${tender.items[0].id}`)
+        ?.focus()
+      return
+    }
+    const firstQuantity = selectedItems.find((item) => errors.quantities[item.id] !== undefined)
     if (firstQuantity !== undefined) {
       formRef.current?.querySelector<HTMLElement>(`#quote-quantity-${firstQuantity.id}`)?.focus()
       return
     }
-    const firstCost = tender.items.find((item) => errors.costs[item.id] !== undefined)
+    const firstCost = selectedItems.find((item) => errors.costs[item.id] !== undefined)
     if (firstCost !== undefined) {
       formRef.current?.querySelector<HTMLElement>(`#quote-cost-${firstCost.id}`)?.focus()
       return
     }
-    const firstPackaging = tender.items.find((item) => errors.packaging[item.id] !== undefined)
-    if (firstPackaging !== undefined) {
+    const firstLineIssue = selectedItems.find(
+      (item) =>
+        errors.moqs[item.id] !== undefined ||
+        errors.packs[item.id] !== undefined ||
+        errors.tiers[item.id] !== undefined ||
+        errors.lineDeliveryDays[item.id] !== undefined ||
+        errors.packaging[item.id] !== undefined,
+    )
+    if (firstLineIssue !== undefined) {
+      const suffix =
+        errors.moqs[firstLineIssue.id] !== undefined
+          ? 'moq'
+          : errors.packs[firstLineIssue.id] !== undefined
+            ? 'pack'
+            : errors.tiers[firstLineIssue.id] !== undefined
+              ? 'tiers'
+              : errors.lineDeliveryDays[firstLineIssue.id] !== undefined
+                ? 'days'
+                : `packaging-${PACKAGING_FIELDS.find((field) =>
+                    errors.packagingFields[`${firstLineIssue.id}:${field.key}`] !== undefined,
+                  )?.key ?? 'units_per_pack'}`
       formRef.current
-        ?.querySelector<HTMLElement>(`#quote-packaging-${firstPackaging.id}`)
+        ?.querySelector<HTMLElement>(`#quote-${suffix}-${firstLineIssue.id}`)
         ?.focus()
     }
   }
@@ -387,7 +598,7 @@ export function ManualSupplierQuoteDialog({
       focusFirstInvalid()
       return
     }
-    const lines = tender.items.map((item, index) => {
+    const lines = selectedItems.map((item, index) => {
       const cost = parseCost(costs[item.id] ?? '')
       if (cost === null) {
         throw new Error('validated cost missing')
@@ -397,46 +608,38 @@ export function ManualSupplierQuoteDialog({
         throw new Error('validated quantity missing')
       }
       const extra = extras[item.id] ?? defaultExtras(item.unit)
-      const moq = Number.parseFloat(extra.moq.replace(',', '.'))
-      const pack = Number.parseInt(extra.pack, 10)
-      const parsedPackaging = parsePackagingValues({
-        units_per_pack: extra.unitsPerPack,
-        packs_per_carton: extra.packsPerCarton,
-        units_per_palette: extra.unitsPerPalette,
-        meters_per_roll: extra.metersPerRoll,
-      })
+      const moq = extra.moq.trim().length > 0 ? parseQuantity(extra.moq) : null
+      if (extra.moq.trim().length > 0 && moq === null) {
+        throw new Error('validated MOQ missing')
+      }
+      const pack = parseOptionalPack(extra.pack)
+      if (pack === 'invalid') {
+        throw new Error('validated pack size missing')
+      }
+      const parsedPackaging = parsePackagingValues(extrasPackaging(extra))
       if (parsedPackaging.error !== null) {
         throw new Error(parsedPackaging.error)
       }
-      const deliveryDays =
-        extra.deliveryDays.trim().length > 0 ? parseDays(extra.deliveryDays) : null
-      const tiers = extra.tiers
-        .split(/[,;]+/)
-        .map((part) => part.trim())
-        .filter(Boolean)
-        .flatMap((part) => {
-          const [minimum, price] = part.split('=')
-          const minQuantity = Number.parseFloat((minimum ?? '').trim().replace(',', '.'))
-          const unitPrice = Number.parseFloat((price ?? '').trim().replace(',', '.'))
-          return Number.isFinite(minQuantity) && Number.isFinite(unitPrice) && minQuantity > 0
-            ? [{ min_quantity: String(minQuantity), unit_price_net: String(unitPrice) }]
-            : []
-        })
+      const deliveryDays = parseOptionalDays(extra.deliveryDays)
+      if (deliveryDays === 'invalid') {
+        throw new Error('validated line delivery days missing')
+      }
+      const parsedTiers = parseTierInput(extra.tiers)
+      if (parsedTiers.error !== null) {
+        throw new Error(parsedTiers.error)
+      }
       return {
         line_number: index + 1,
-        description:
-          item.id === prefill?.tenderItemId && prefill.description
-            ? prefill.description
-            : item.short_text,
+        description: displayDescription(item.id, item.short_text),
         tender_item_id: item.id,
         quantity,
         unit: extra.unit,
         unit_price_net: cost,
-        ...(Number.isFinite(moq) && moq > 0 ? { moq: String(moq) } : {}),
-        ...(Number.isFinite(pack) && pack > 0 ? { pack_size: pack } : {}),
+        ...(moq !== null ? { moq } : {}),
+        ...(pack !== null ? { pack_size: pack } : {}),
         ...(deliveryDays !== null ? { delivery_days: deliveryDays } : {}),
         ...(extra.notes.trim().length > 0 ? { notes: extra.notes.trim() } : {}),
-        ...(tiers.length > 0 ? { volume_tiers: tiers } : {}),
+        ...(parsedTiers.tiers.length > 0 ? { volume_tiers: parsedTiers.tiers } : {}),
         ...(Object.keys(parsedPackaging.attributes).length > 0
           ? { attributes: parsedPackaging.attributes }
           : {}),
@@ -636,14 +839,23 @@ export function ManualSupplierQuoteDialog({
           <fieldset className="space-y-3">
             <legend className="text-sm font-semibold">Position prices</legend>
             <p className="text-xs text-muted-foreground">
-              Enter one supplier unit price per tender position. The comparison total is calculated
-              from the quoted quantities.
+              Include the tender positions this supplier can quote and enter one positive supplier
+              unit price per included position. The comparison total is calculated from the quoted
+              quantities.
             </p>
+            {visibleError('include') !== undefined ? (
+              <p role="alert" className="text-xs text-destructive">
+                {visibleError('include')}
+              </p>
+            ) : null}
             <div className="max-h-64 overflow-auto rounded-md border border-border">
-              <table className="w-full min-w-[1640px] border-collapse text-left text-sm">
+              <table className="w-full min-w-[2040px] border-collapse text-left text-sm">
                 <caption className="sr-only">Tender positions with supplier unit prices</caption>
-                <thead className="sticky top-0 bg-card">
+                <thead className="sticky top-0 z-10 bg-card">
                   <tr className="border-b border-border">
+                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
+                      Include
+                    </th>
                     <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
                       Pos.
                     </th>
@@ -668,18 +880,15 @@ export function ManualSupplierQuoteDialog({
                     <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
                       Volume tiers
                     </th>
-                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
-                      Units/pack
-                    </th>
-                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
-                      Packs/carton
-                    </th>
-                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
-                      Units/palette
-                    </th>
-                    <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
-                      Meters/roll
-                    </th>
+                    {PACKAGING_FIELDS.map((field) => (
+                      <th
+                        key={field.key}
+                        scope="col"
+                        className="px-3 py-2 text-xs font-medium uppercase"
+                      >
+                        {field.label}
+                      </th>
+                    ))}
                     <th scope="col" className="px-3 py-2 text-xs font-medium uppercase">
                       Delivery days
                     </th>
@@ -692,17 +901,60 @@ export function ManualSupplierQuoteDialog({
                   {tender.items.map((item) => {
                     const error = costError(item.id)
                     const qtyError = quantityError(item.id)
-                    const pkgError = packagingError(item.id)
+                    const moqErr = moqError(item.id)
+                    const packErr = packError(item.id)
+                    const tiersErr = tierError(item.id)
+                    const lineDaysErr = lineDaysError(item.id)
                     const inputId = `quote-cost-${item.id}`
                     const quantityId = `quote-quantity-${item.id}`
-                    const packagingId = `quote-packaging-${item.id}`
+                    const moqId = `quote-moq-${item.id}`
+                    const packId = `quote-pack-${item.id}`
+                    const tiersId = `quote-tiers-${item.id}`
+                    const daysId = `quote-days-${item.id}`
                     const extra = extras[item.id] ?? defaultExtras(item.unit)
+                    const values = extrasPackaging(extra)
+                    const isIncluded = included[item.id] !== false
                     return (
-                      <tr key={item.id} className="border-b border-border last:border-0">
+                      <tr
+                        key={item.id}
+                        className={
+                          isIncluded
+                            ? 'border-b border-border last:border-0'
+                            : 'border-b border-border bg-muted/30 opacity-70 last:border-0'
+                        }
+                      >
+                        <td className="px-3 py-2 align-top">
+                          <input
+                            id={`quote-include-${item.id}`}
+                            type="checkbox"
+                            aria-label={`Include position ${item.position_number}`}
+                            checked={isIncluded}
+                            onChange={(event) => {
+                              setIncluded((current) => ({
+                                ...current,
+                                [item.id]: event.target.checked,
+                              }))
+                              markTouched('include')
+                            }}
+                            disabled={create.isPending}
+                            className="h-4 w-4 rounded border-border"
+                          />
+                        </td>
                         <td className="px-3 py-2 align-top font-mono text-xs">
                           {item.position_number}
                         </td>
-                        <td className="px-3 py-2 align-top">{item.short_text}</td>
+                        <td className="max-w-56 px-3 py-2 align-top text-xs">
+                          <span className="block">
+                            {displayDescription(item.id, item.short_text)}
+                          </span>
+                          {prefill !== null &&
+                          prefill !== undefined &&
+                          prefill.tenderItemId === item.id ? (
+                            <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                              Prefilled from catalogue match
+                            </span>
+                          ) : null}
+                        </td>
                         <td className="px-3 py-2 align-top text-xs">
                           <Label htmlFor={quantityId} className="sr-only">
                             Quantity for position {item.position_number}
@@ -724,7 +976,7 @@ export function ManualSupplierQuoteDialog({
                             aria-describedby={
                               qtyError !== undefined ? `${quantityId}-error` : undefined
                             }
-                            disabled={create.isPending}
+                            disabled={create.isPending || !isIncluded}
                           />
                           <span className="mt-0.5 block text-[11px] text-muted-foreground">
                             Tender: {formatQuantity(item.quantity)} {unitLabel(item.unit)}
@@ -745,7 +997,7 @@ export function ManualSupplierQuoteDialog({
                             onValueChange={(value) =>
                               updateExtra(item.id, { unit: value as UnitOfMeasure })
                             }
-                            disabled={create.isPending}
+                            disabled={create.isPending || !isIncluded}
                           >
                             <SelectTrigger
                               aria-label={`Supplier unit for position ${item.position_number}`}
@@ -783,7 +1035,7 @@ export function ManualSupplierQuoteDialog({
                             onBlur={() => markTouched(item.id)}
                             aria-invalid={error !== undefined ? true : undefined}
                             aria-describedby={error !== undefined ? `${inputId}-error` : undefined}
-                            disabled={create.isPending}
+                            disabled={create.isPending || !isIncluded}
                           />
                           {error !== undefined ? (
                             <p
@@ -797,6 +1049,7 @@ export function ManualSupplierQuoteDialog({
                         </td>
                         <td className="px-3 py-2 align-top">
                           <Input
+                            id={moqId}
                             aria-label={`MOQ for position ${item.position_number}`}
                             className="w-24"
                             inputMode="decimal"
@@ -805,11 +1058,24 @@ export function ManualSupplierQuoteDialog({
                             onChange={(event) =>
                               updateExtra(item.id, { moq: event.target.value })
                             }
-                            disabled={create.isPending}
+                            onBlur={() => markTouched(`moq-${item.id}`)}
+                            aria-invalid={moqErr !== undefined ? true : undefined}
+                            aria-describedby={moqErr !== undefined ? `${moqId}-error` : undefined}
+                            disabled={create.isPending || !isIncluded}
                           />
+                          {moqErr !== undefined ? (
+                            <p
+                              id={`${moqId}-error`}
+                              role="alert"
+                              className="mt-1 max-w-32 text-xs text-destructive"
+                            >
+                              {moqErr}
+                            </p>
+                          ) : null}
                         </td>
                         <td className="px-3 py-2 align-top">
                           <Input
+                            id={packId}
                             aria-label={`Pack size for position ${item.position_number}`}
                             className="w-24"
                             inputMode="numeric"
@@ -818,11 +1084,26 @@ export function ManualSupplierQuoteDialog({
                             onChange={(event) =>
                               updateExtra(item.id, { pack: event.target.value })
                             }
-                            disabled={create.isPending}
+                            onBlur={() => markTouched(`pack-${item.id}`)}
+                            aria-invalid={packErr !== undefined ? true : undefined}
+                            aria-describedby={
+                              packErr !== undefined ? `${packId}-error` : undefined
+                            }
+                            disabled={create.isPending || !isIncluded}
                           />
+                          {packErr !== undefined ? (
+                            <p
+                              id={`${packId}-error`}
+                              role="alert"
+                              className="mt-1 max-w-32 text-xs text-destructive"
+                            >
+                              {packErr}
+                            </p>
+                          ) : null}
                         </td>
                         <td className="px-3 py-2 align-top">
                           <Input
+                            id={tiersId}
                             aria-label={`Volume tiers for position ${item.position_number}`}
                             className="w-48"
                             placeholder="10=25.60, 50=24.00"
@@ -830,76 +1111,62 @@ export function ManualSupplierQuoteDialog({
                             onChange={(event) =>
                               updateExtra(item.id, { tiers: event.target.value })
                             }
-                            disabled={create.isPending}
-                          />
-                        </td>
-                        <td className="px-3 py-2 align-top">
-                          <Input
-                            id={packagingId}
-                            aria-label={`Units per pack for position ${item.position_number}`}
-                            className="w-24"
-                            inputMode="numeric"
-                            placeholder="optional"
-                            value={extra.unitsPerPack}
-                            onChange={(event) =>
-                              updateExtra(item.id, { unitsPerPack: event.target.value })
+                            onBlur={() => markTouched(`tiers-${item.id}`)}
+                            aria-invalid={tiersErr !== undefined ? true : undefined}
+                            aria-describedby={
+                              tiersErr !== undefined ? `${tiersId}-error` : undefined
                             }
-                            onBlur={() => markTouched(`packaging-${item.id}`)}
-                            aria-invalid={pkgError !== undefined ? true : undefined}
-                            aria-describedby={pkgError !== undefined ? `${packagingId}-error` : undefined}
-                            disabled={create.isPending}
+                            disabled={create.isPending || !isIncluded}
                           />
-                          {pkgError !== undefined ? (
+                          {tiersErr !== undefined ? (
                             <p
-                              id={`${packagingId}-error`}
+                              id={`${tiersId}-error`}
                               role="alert"
-                              className="mt-1 max-w-32 text-xs text-destructive"
+                              className="mt-1 max-w-48 text-xs text-destructive"
                             >
-                              {pkgError}
+                              {tiersErr}
                             </p>
                           ) : null}
                         </td>
+                        {PACKAGING_FIELDS.map((field) => {
+                          const fieldId = `quote-packaging-${item.id}-${field.key}`
+                          const fieldErr = packagingFieldVisibleError(item.id, field.key)
+                          return (
+                            <td key={field.key} className="px-3 py-2 align-top">
+                              <Input
+                                id={fieldId}
+                                aria-label={`${field.label} for position ${item.position_number}`}
+                                className="w-24"
+                                inputMode={field.integer ? 'numeric' : 'decimal'}
+                                placeholder="optional"
+                                value={values[field.key]}
+                                onChange={(event) =>
+                                  updateExtra(item.id, packagingPatch(field.key, event.target.value))
+                                }
+                                onBlur={() =>
+                                  markTouched(`packaging-${item.id}-${field.key}`)
+                                }
+                                aria-invalid={fieldErr !== undefined ? true : undefined}
+                                aria-describedby={
+                                  fieldErr !== undefined ? `${fieldId}-error` : undefined
+                                }
+                                disabled={create.isPending || !isIncluded}
+                              />
+                              {fieldErr !== undefined ? (
+                                <p
+                                  id={`${fieldId}-error`}
+                                  role="alert"
+                                  className="mt-1 max-w-32 text-xs text-destructive"
+                                >
+                                  {fieldErr}
+                                </p>
+                              ) : null}
+                            </td>
+                          )
+                        })}
                         <td className="px-3 py-2 align-top">
                           <Input
-                            aria-label={`Packs per carton for position ${item.position_number}`}
-                            className="w-24"
-                            inputMode="numeric"
-                            placeholder="optional"
-                            value={extra.packsPerCarton}
-                            onChange={(event) =>
-                              updateExtra(item.id, { packsPerCarton: event.target.value })
-                            }
-                            disabled={create.isPending}
-                          />
-                        </td>
-                        <td className="px-3 py-2 align-top">
-                          <Input
-                            aria-label={`Units per palette for position ${item.position_number}`}
-                            className="w-24"
-                            inputMode="numeric"
-                            placeholder="optional"
-                            value={extra.unitsPerPalette}
-                            onChange={(event) =>
-                              updateExtra(item.id, { unitsPerPalette: event.target.value })
-                            }
-                            disabled={create.isPending}
-                          />
-                        </td>
-                        <td className="px-3 py-2 align-top">
-                          <Input
-                            aria-label={`Meters per roll for position ${item.position_number}`}
-                            className="w-24"
-                            inputMode="decimal"
-                            placeholder="optional"
-                            value={extra.metersPerRoll}
-                            onChange={(event) =>
-                              updateExtra(item.id, { metersPerRoll: event.target.value })
-                            }
-                            disabled={create.isPending}
-                          />
-                        </td>
-                        <td className="px-3 py-2 align-top">
-                          <Input
+                            id={daysId}
                             aria-label={`Delivery days for position ${item.position_number}`}
                             className="w-20"
                             inputMode="numeric"
@@ -908,8 +1175,22 @@ export function ManualSupplierQuoteDialog({
                             onChange={(event) =>
                               updateExtra(item.id, { deliveryDays: event.target.value })
                             }
-                            disabled={create.isPending}
+                            onBlur={() => markTouched(`line-days-${item.id}`)}
+                            aria-invalid={lineDaysErr !== undefined ? true : undefined}
+                            aria-describedby={
+                              lineDaysErr !== undefined ? `${daysId}-error` : undefined
+                            }
+                            disabled={create.isPending || !isIncluded}
                           />
+                          {lineDaysErr !== undefined ? (
+                            <p
+                              id={`${daysId}-error`}
+                              role="alert"
+                              className="mt-1 max-w-28 text-xs text-destructive"
+                            >
+                              {lineDaysErr}
+                            </p>
+                          ) : null}
                         </td>
                         <td className="px-3 py-2 align-top">
                           <Input
@@ -920,7 +1201,7 @@ export function ManualSupplierQuoteDialog({
                             onChange={(event) =>
                               updateExtra(item.id, { notes: event.target.value })
                             }
-                            disabled={create.isPending}
+                            disabled={create.isPending || !isIncluded}
                           />
                         </td>
                       </tr>

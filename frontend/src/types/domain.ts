@@ -359,6 +359,7 @@ export interface OfferLinePreview {
   applied_tier_quantity: string | null
   cost_unit_price_net: string
   unit_price_net: string
+  total_net?: string
   moq: string | null
   pack_size: number | null
   margin_mode: MarginMode
@@ -395,6 +396,9 @@ export interface CustomerOffer {
   approved_by: string | null
   approved_at: string | null
   self_approved: boolean
+  rejection_reason?: string | null
+  rejected_by?: string | null
+  rejected_at?: string | null
   owner: string | null
   erpnext_quotation_name: string | null
   invoice_artifacts: Record<string, unknown>
@@ -1114,6 +1118,7 @@ export interface OfferLineCreateRequest {
   margin_mode?: MarginMode
   discount_rate?: string | null
   vat_rate?: string | null
+  unit_price_net?: string | null
 }
 
 export interface OfferUpdateRequest {
@@ -1359,11 +1364,21 @@ export interface MatchCandidate {
   semantic_score: number | null
   matched_attributes: string[]
   reasons: string[]
+  tender_item_id?: string | null
+  lot_number?: string | null
+}
+
+export interface MatchGroup {
+  position_number: string
+  lot_number: string | null
+  tender_item_id: string
+  matches: MatchCandidate[]
 }
 
 export interface MatchResponse {
   tender_id: string
   matches: Record<string, MatchCandidate[]>
+  match_groups?: MatchGroup[]
 }
 
 export interface PricingResponse {

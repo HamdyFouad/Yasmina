@@ -695,6 +695,7 @@ test('edits draft unit price and adds/removes draft offer lines', async ({ page 
     {
       line_id: OFFER_LINE_1,
       position_number: '1.1',
+      margin_mode: 'markup',
       vat_rate: '0.1900',
       quantity: '10.0000',
       unit_price_net: '13.0000',
@@ -715,4 +716,175 @@ test('edits draft unit price and adds/removes draft offer lines', async ({ page 
     },
   ])
   await expect(dialog).toBeHidden()
+})
+
+test('prefills match unit/description and validates manual supplier quote lines', async ({
+  page,
+}) => {
+  let postedBody: Record<string, unknown> | null = null
+  const candidate = {
+    catalog_article_id: '76666666-6666-4666-8666-666666666661',
+    supplier_id: '75555555-5555-4555-8555-555555555555',
+    supplier_name: 'Hygiene Gross GmbH',
+    article_number: 'ART-PREFILL-1',
+    description: 'Premium Nitrilhandschuhe blau Größe M',
+    unit: 'KARTON',
+    unit_price_net: '21.0000',
+    pack_size: 64,
+    moq: '5.0000',
+    score: 0.93,
+    lexical_score: 0.82,
+    semantic_score: 0.95,
+    matched_attributes: ['material', 'colour', 'glove_size', 'unit'],
+    reasons: ['lexical', 'semantic'],
+    tender_item_id: ITEM_ID,
+    lot_number: null,
+  }
+  await mockTenderWorkspace(page, {
+    quotes: () => [],
+    onPostQuote: (body) => {
+      postedBody = body
+    },
+  })
+  await page.route(`**/api/v1/tenders/${TENDER_ID}/match`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: {
+        tender_id: TENDER_ID,
+        matches: { '1': [candidate] },
+        match_groups: [
+          {
+            position_number: '1',
+            lot_number: null,
+            tender_item_id: ITEM_ID,
+            matches: [candidate],
+          },
+        ],
+      },
+    })
+  })
+
+  await login(page, fixtures.sales)
+  await page.goto(`/tenders?tender=${TENDER_ID}`)
+  const tenderSheet = page.getByRole('dialog', { name: 'Tender workspace' })
+  await expect(tenderSheet).toBeVisible()
+  await tenderSheet.getByRole('button', { name: 'Run match' }).click()
+  await expect(tenderSheet.getByText('Unit Karton')).toBeVisible()
+  await tenderSheet.getByRole('button', { name: 'Use match for position 1' }).click()
+
+  const dialog = page.getByRole('dialog', { name: 'Add supplier quote' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByText('Premium Nitrilhandschuhe blau Größe M')).toBeVisible()
+  await expect(dialog.getByText('Prefilled from catalogue match')).toBeVisible()
+  await expect(dialog.getByRole('combobox', { name: 'Supplier unit for position 1' })).toContainText(
+    'Karton',
+  )
+
+  await dialog.getByLabel('Include position 1').uncheck()
+  await dialog.getByRole('button', { name: 'Save supplier quote' }).click()
+  await expect(
+    dialog.getByText('Include at least one tender position with a valid positive price.'),
+  ).toBeVisible()
+  expect(postedBody).toBeNull()
+
+  await dialog.getByLabel('Include position 1').check()
+  await dialog.getByLabel('MOQ for position 1').fill('abc')
+  await dialog.getByLabel('Pack size for position 1').fill('2.5')
+  await dialog.getByLabel('Volume tiers for position 1').fill('10=5, 10=4')
+  await dialog.getByLabel('Delivery days for position 1').fill('400')
+  await dialog.getByRole('button', { name: 'Save supplier quote' }).click()
+  await expect(dialog.getByText('Enter a positive MOQ with up to four decimals.')).toBeVisible()
+  await expect(dialog.getByText('Pack size must be a whole number between 1 and 1,000,000.')).toBeVisible()
+  await expect(
+    dialog.getByText('Tier quantities must be strictly increasing without duplicates.'),
+  ).toBeVisible()
+  await expect(dialog.getByText('Delivery days must be a whole number between 0 and 365.')).toBeVisible()
+  expect(postedBody).toBeNull()
+
+  await dialog.getByLabel('MOQ for position 1').fill('5')
+  await dialog.getByLabel('Pack size for position 1').fill('64')
+  await dialog.getByLabel('Volume tiers for position 1').fill('10=20.00, 50=18.00')
+  await dialog.getByLabel('Delivery days for position 1').fill('5')
+  await dialog.getByLabel('Units per carton for position 1').fill('24')
+  await dialog.getByLabel('Cartons per palette for position 1').fill('20')
+  await dialog.getByRole('button', { name: 'Save supplier quote' }).click()
+
+  await expect.poll(() => postedBody).not.toBeNull()
+  const body = postedBody as {
+    lines: Record<string, unknown>[]
+  }
+  expect(body.lines).toHaveLength(1)
+  const line = body.lines[0]!
+  expect(line['description']).toBe('Premium Nitrilhandschuhe blau Größe M')
+  expect(line['unit']).toBe('KARTON')
+  expect(line['unit_price_net']).toBe('21.0000')
+  expect(line['moq']).toBe('5.0000')
+  expect(line['pack_size']).toBe(64)
+  expect(line['delivery_days']).toBe(5)
+  expect(line['volume_tiers']).toEqual([
+    { min_quantity: '10.0000', unit_price_net: '20.0000' },
+    { min_quantity: '50.0000', unit_price_net: '18.0000' },
+  ])
+  expect(line['attributes']).toEqual({ units_per_carton: 24, cartons_per_palette: 20 })
+})
+
+test('maps unmapped quote lines and adds lines with tender positions', async ({ page }) => {
+  const quote = buildQuote()
+  quote.lines.push({
+    ...quote.lines[0]!,
+    id: '72222222-2222-4222-8222-222222222223',
+    line_number: 2,
+    description: 'Unmapped supplier line',
+    tender_item_id: null as unknown as string,
+    attributes: {},
+  })
+  let patchedBody: Record<string, unknown> | null = null
+
+  await mockTenderWorkspace(page, {
+    quotes: () => [quote],
+    onPatchQuote: (body) => {
+      patchedBody = body
+    },
+  })
+
+  await login(page, fixtures.sales)
+  await page.goto(`/tenders?tender=${TENDER_ID}`)
+  const tenderSheet = page.getByRole('dialog', { name: 'Tender workspace' })
+  await expect(tenderSheet).toBeVisible()
+  await tenderSheet
+    .getByRole('button', { name: 'View details for Deiss Hygiene GmbH EMAIL-Q-P7C' })
+    .click()
+  const quoteSheet = page.getByRole('dialog', { name: /Supplier quote/ })
+  await expect(quoteSheet).toBeVisible()
+  await expect(quoteSheet.getByText('Pos. 1')).toBeVisible()
+  await expect(quoteSheet.getByText('Müllsäcke 120L LDPE blau').first()).toBeVisible()
+  await expect(quoteSheet.getByText('Unmapped', { exact: true })).toBeVisible()
+
+  await quoteSheet.getByRole('button', { name: 'Edit quote' }).click()
+  const editDialog = page.getByRole('dialog', { name: 'Edit supplier quote' })
+  await expect(editDialog).toBeVisible()
+  await editDialog.getByLabel('Tender position for position 2').click()
+  await page.getByRole('option', { name: /1 · Müllsäcke 120L LDPE blau/ }).click()
+  const unitsCarton = editDialog.getByLabel('Units per carton for position 2')
+  await unitsCarton.fill('2.5')
+  await unitsCarton.blur()
+  await expect(unitsCarton).toHaveAttribute('aria-invalid', 'true')
+  await expect(editDialog.getByText(/Units per carton must be a whole number/)).toBeVisible()
+  await unitsCarton.fill('24')
+  await editDialog.getByLabel('Cartons per palette for position 2').fill('20')
+
+  await editDialog.getByRole('button', { name: 'Add line' }).click()
+  await editDialog.getByLabel('Description for position 3').fill('Added supplier line')
+  await editDialog.getByLabel('Quantity for position 3').fill('2')
+  await editDialog.getByLabel('Unit price for position 3').fill('12.50')
+  await editDialog.getByRole('button', { name: 'Save changes' }).click()
+
+  await expect.poll(() => patchedBody).not.toBeNull()
+  const lines = (patchedBody as { lines: Record<string, unknown>[] }).lines
+  expect(lines).toHaveLength(3)
+  expect(lines[1]!['tender_item_id']).toBe(ITEM_ID)
+  expect(lines[1]!['attributes']).toEqual({ units_per_carton: 24, cartons_per_palette: 20 })
+  expect(lines[2]!['description']).toBe('Added supplier line')
+  expect(lines[2]!['line_number']).toBe(3)
+  expect(lines[2]!['unit_price_net']).toBe('12.5000')
 })

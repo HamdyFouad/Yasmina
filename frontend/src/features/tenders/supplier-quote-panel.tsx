@@ -256,6 +256,7 @@ export function SupplierQuotePanel({
       <SupplierQuoteDetailSheet
         quoteId={selectedQuoteId}
         tenderId={tender.id}
+        tenderItems={tender.items}
         canEdit={canEdit}
         onClose={() => setSelectedQuoteId(null)}
       />
