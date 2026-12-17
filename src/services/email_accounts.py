@@ -398,12 +398,13 @@ class EmailAccountService:
         actor: str,
         entity_id: str,
         payload: dict[str, Any],
+        entity_type: str = "connected_email_account",
     ) -> None:
         try:
             await self.audit.append(
                 event_type=event,
                 actor=actor,
-                entity_type="connected_email_account",
+                entity_type=entity_type,
                 entity_id=entity_id,
                 payload=payload,
             )
@@ -1161,7 +1162,8 @@ class EmailAccountService:
         to_emails: tuple[str, ...],
         subject: str,
         body_text: str,
-        tender_id: UUID,
+        tender_id: UUID | None = None,
+        private_purchase_id: UUID | None = None,
         actor: str,
         channel: str,
     ) -> EmailMessageView:
@@ -1180,16 +1182,29 @@ class EmailAccountService:
             matched_supplier_id=supplier_id,
             matched_tender_id=tender_id,
         )
+        if private_purchase_id is not None:
+            audit_entity_type = "private_opportunity"
+            audit_entity_id = str(private_purchase_id)
+        elif tender_id is not None:
+            audit_entity_type = "tender"
+            audit_entity_id = str(tender_id)
+        else:
+            audit_entity_type = "email_message"
+            audit_entity_id = str(row.id)
         await self._audit(
             AuditEventType.EMAIL_SENT,
             actor=actor,
-            entity_id=str(row.id),
+            entity_id=audit_entity_id,
+            entity_type=audit_entity_type,
             payload={
                 "channel": channel,
                 "from": from_email,
                 "to": list(to_emails),
                 "subject": subject[:500],
-                "tender_id": str(tender_id),
+                "tender_id": str(tender_id) if tender_id is not None else None,
+                "private_purchase_id": (
+                    str(private_purchase_id) if private_purchase_id is not None else None
+                ),
                 "message_id": row.provider_message_id,
             },
         )

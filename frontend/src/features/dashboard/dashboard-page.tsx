@@ -106,9 +106,9 @@ function activityIcon(eventType: string): LucideIcon {
 
 export function DashboardPage() {
   const { user, roles, hasRole } = useAuth()
-  const canSeeSummary = hasRole('admin', 'viewer', 'sales')
+  const canSeeSummary = hasRole('admin', 'viewer', 'sales', 'approver')
   const canSeeActivity = hasRole('admin', 'viewer')
-  const canSeeOutbox = hasRole('admin', 'viewer')
+  const canSeeOutbox = hasRole('admin', 'viewer', 'approver')
 
   const summary = useQuery({
     queryKey: ['ops', 'summary'],
@@ -153,7 +153,7 @@ export function DashboardPage() {
             <div>
               <p className="font-medium">No dashboard aggregates for this role</p>
               <p className="text-muted-foreground">
-                KPI aggregates are available to sales, viewer and admin accounts. Your roles:{' '}
+                KPI aggregates are available to sales, viewer, approver and admin accounts. Your roles:{' '}
                 {roles.map(titleCase).join(', ') || 'none'}.
               </p>
             </div>

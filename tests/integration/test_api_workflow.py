@@ -926,6 +926,48 @@ def test_accepted_supplier_quote_is_immutable(api, workspace_tmp) -> None:  # ty
     assert deleted.status_code == 409
 
 
+def test_sales_can_access_supplier_quotes_for_unassigned_tenders(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]
+    client, app, _ = api
+    uploaded = upload_gaeb(client, workspace_tmp)
+    repository = app.dependency_overrides[get_tender_repository]()
+    tender_id = UUID(uploaded["tender_id"])
+    stored = repository.items[tender_id]
+    repository.items[tender_id] = StoredTender(
+        tender=stored.tender.model_copy(update={"owner": None}),
+        document=stored.document,
+        source_filename=stored.source_filename,
+        source_path=stored.source_path,
+        source_object=stored.source_object,
+    )
+    item = uploaded["tender"]["items"][0]
+    created = client.post(
+        "/api/v1/supplier-quotes",
+        json={
+            "tender_id": uploaded["tender_id"],
+            "supplier_name": "Hygiene Gross GmbH",
+            "quote_reference": "ANG-UNASSIGNED-1",
+            "lines": [
+                {
+                    "line_number": 1,
+                    "description": item["short_text"],
+                    "tender_item_id": item["id"],
+                    "quantity": item["quantity"],
+                    "unit": item["unit"],
+                    "unit_price_net": "10.0000",
+                }
+            ],
+        },
+        headers=auth(SALES_B_TOKEN),
+    )
+    assert created.status_code == 201, created.text
+    listed = client.get(
+        f"/api/v1/supplier-quotes?tender_id={uploaded['tender_id']}",
+        headers=auth(SALES_B_TOKEN),
+    )
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["count"] == 1
+
+
 def test_sales_cannot_modify_another_sales_supplier_quote(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]
     client, _, _ = api
     uploaded = upload_gaeb(client, workspace_tmp)

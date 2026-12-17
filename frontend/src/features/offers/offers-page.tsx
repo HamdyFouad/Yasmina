@@ -931,23 +931,21 @@ export function OffersPage() {
                               Reject / Return
                             </Button>
                           ) : null}
-                          {offer.status === 'DRAFT' ? (
+                          {offer.status === 'DRAFT' && canWrite ? (
                             <>
-                              {canWrite ? (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  disabled={submit.isPending}
-                                  onClick={() => submit.mutate(offer)}
-                                >
-                                  {submit.isPending ? (
-                                    <Loader2 className="animate-spin" aria-hidden="true" />
-                                  ) : (
-                                    <Send aria-hidden="true" />
-                                  )}
-                                  Submit for Approval
-                                </Button>
-                              ) : null}
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={submit.isPending}
+                                onClick={() => submit.mutate(offer)}
+                              >
+                                {submit.isPending ? (
+                                  <Loader2 className="animate-spin" aria-hidden="true" />
+                                ) : (
+                                  <Send aria-hidden="true" />
+                                )}
+                                Submit for Approval
+                              </Button>
                               <Button
                                 type="button"
                                 variant="outline"
@@ -970,7 +968,7 @@ export function OffersPage() {
                               </Button>
                             </>
                           ) : null}
-                          {offer.status === 'APPROVED' ? (
+                          {offer.status === 'APPROVED' && canWrite ? (
                             <Button
                               type="button"
                               size="sm"
@@ -981,7 +979,7 @@ export function OffersPage() {
                               Send Offer
                             </Button>
                           ) : null}
-                          {(offer.status === 'APPROVED' || offer.status === 'SENT') ? (
+                          {canWrite && (offer.status === 'APPROVED' || offer.status === 'SENT') ? (
                             <>
                               <Button
                                 type="button"

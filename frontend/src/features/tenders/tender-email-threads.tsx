@@ -35,6 +35,8 @@ function ReplyForm({
   accountId: string
   onSent: () => void
 }) {
+  const recipient =
+    message.direction === 'inbound' ? message.from_email : (message.to_emails[0] ?? '')
   const [subject, setSubject] = React.useState(
     message.subject.toLowerCase().startsWith('re:')
       ? message.subject
@@ -45,7 +47,7 @@ function ReplyForm({
   const mutation = useMutation({
     mutationFn: () =>
       sendEmail(accountId, {
-        to_emails: [message.from_email],
+        to_emails: [recipient],
         subject,
         body_text: body,
         reply_to_message_id: message.id,
@@ -73,7 +75,7 @@ function ReplyForm({
     >
       <div className="space-y-1.5">
         <Label htmlFor={`reply-to-${message.id}`}>To</Label>
-        <Input id={`reply-to-${message.id}`} value={message.from_email} readOnly />
+        <Input id={`reply-to-${message.id}`} value={recipient} readOnly />
       </div>
       <div className="space-y-1.5">
         <Label htmlFor={`reply-subject-${message.id}`}>Subject</Label>
@@ -117,7 +119,8 @@ function ReplyForm({
 export function TenderEmailThreads({ tenderId }: { tenderId: string }) {
   const queryClient = useQueryClient()
   const { hasRole } = useAuth()
-  useAutoEmailSync(hasRole('admin', 'sales'))
+  const canReply = hasRole('admin', 'sales')
+  useAutoEmailSync(canReply)
   const query = useQuery({
     queryKey: ['email-messages', 'tender', tenderId],
     queryFn: () => fetchEmailMessages({ tenderId, limit: 50 }),
@@ -166,7 +169,7 @@ export function TenderEmailThreads({ tenderId }: { tenderId: string }) {
                 </div>
                 <p className="mt-2 line-clamp-2 text-sm text-muted-foreground">{message.snippet}</p>
                 <EmailQuoteCard message={message} />
-                {message.account_id !== null ? (
+                {message.account_id !== null && canReply ? (
                   <details className="mt-3">
                     <summary className="flex cursor-pointer list-none items-center gap-1 text-xs font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
                       <Reply className="h-3.5 w-3.5" aria-hidden="true" />

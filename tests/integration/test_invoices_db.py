@@ -541,6 +541,68 @@ async def test_failed_invoice_generation_rolls_back_number_and_row() -> None:
         await dispose_engine()
 
 
+async def test_partially_credited_invoices_enter_overdue_and_dunning_when_outstanding() -> None:
+    factory = get_session_factory(settings())
+    try:
+        async with factory() as session:
+            await _cleanup(session)
+            offers = OfferRepository(session)
+            invoices = InvoiceRepository(session)
+
+            first_offer = (await offers.save(make_offer())).offer
+            first = await invoices.create(make_invoice(), offer_id=first_offer.id)
+            await invoices.record_credit(
+                first.id,
+                Decimal("50.00"),
+                credit_note_number="GS-2099-1001",
+            )
+            candidates = await invoices.list_dunning_candidates(today=date(2099, 3, 1))
+            assert first.id in {candidate.id for candidate in candidates}
+            assert await invoices.record_dunning(
+                first.id,
+                level=1,
+                recipient="einkauf@musterstadt.de",
+                now=NOW,
+            )
+            overdue = await invoices.mark_overdue(first.id, today=date(2099, 3, 1))
+            assert overdue.status is InvoiceStatus.OVERDUE
+
+            second_offer = (await offers.save(make_offer())).offer
+            second = await invoices.create(make_invoice(), offer_id=second_offer.id)
+            await invoices.record_credit(
+                second.id,
+                Decimal("50.00"),
+                credit_note_number="GS-2099-1002",
+            )
+            batch = await invoices.mark_overdue_batch(today=date(2099, 3, 1))
+            assert second.id in {invoice.id for invoice in batch}
+
+            fully_credited_offer = (await offers.save(make_offer())).offer
+            fully_credited = await invoices.create(make_invoice(), offer_id=fully_credited_offer.id)
+            await invoices.record_credit(
+                fully_credited.id,
+                Decimal("276.00"),
+                credit_note_number="GS-2099-1003",
+            )
+            candidates_after = await invoices.list_dunning_candidates(today=date(2099, 3, 1))
+            assert fully_credited.id not in {candidate.id for candidate in candidates_after}
+            assert (
+                await invoices.record_dunning(
+                    fully_credited.id,
+                    level=1,
+                    recipient="einkauf@musterstadt.de",
+                    now=NOW,
+                )
+                is False
+            )
+            marked_after = await invoices.mark_overdue_batch(today=date(2099, 3, 1))
+            assert fully_credited.id not in {invoice.id for invoice in marked_after}
+    finally:
+        async with factory() as session:
+            await _cleanup(session)
+        await dispose_engine()
+
+
 async def test_cancel_invoice_rejects_payments_and_is_idempotently_guarded() -> None:
     factory = get_session_factory(settings())
     try:

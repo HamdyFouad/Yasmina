@@ -492,6 +492,19 @@ function DraftSheet({
   const [draft, setDraft] = React.useState<PrivateOutreachDraft | null>(initialDraft)
   const [error, setError] = React.useState<string | null>(null)
 
+  const regenerate = useMutation({
+    mutationFn: (input: { language: 'de' | 'de_en'; previous: 'de' | 'de_en' }) =>
+      generatePrivateDraft(opportunity.id, input.language),
+    onSuccess: (result) => {
+      setDraft(result)
+      toast.success('Draft regenerated', { description: `Language: ${result.language}` })
+    },
+    onError: (mutationError, input) => {
+      setDraft((current) => (current === null ? current : { ...current, language: input.previous }))
+      setError(apiErrorMessage(mutationError))
+    },
+  })
+
   const save = useMutation({
     mutationFn: async (saveToZoho: boolean) => {
       if (draft === null) {
@@ -533,10 +546,10 @@ function DraftSheet({
           </SheetDescription>
         </SheetHeader>
         <div className="flex-1 space-y-4 overflow-y-auto p-5">
-          {generating ? (
+          {generating || regenerate.isPending ? (
             <p className="flex items-center gap-2 text-sm text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              Generating the draft…
+              {regenerate.isPending ? 'Regenerating the draft…' : 'Generating the draft…'}
             </p>
           ) : null}
           {draft === null && !generating ? (
@@ -551,7 +564,17 @@ function DraftSheet({
                   <Label htmlFor="private-draft-language">Language</Label>
                   <Select
                     value={draft.language}
-                    onValueChange={(value) => update({ language: value as 'de' | 'de_en' })}
+                    disabled={regenerate.isPending}
+                    onValueChange={(value) => {
+                      const next = value as 'de' | 'de_en'
+                      if (next === draft.language || regenerate.isPending) {
+                        return
+                      }
+                      const previous = draft.language
+                      setError(null)
+                      update({ language: next })
+                      regenerate.mutate({ language: next, previous })
+                    }}
                   >
                     <SelectTrigger id="private-draft-language">
                       <SelectValue />
@@ -598,13 +621,24 @@ function DraftSheet({
           ) : null}
         </div>
         <SheetFooter>
-          <Button type="button" variant="outline" onClick={onClose} disabled={save.isPending}>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={onClose}
+            disabled={save.isPending || regenerate.isPending}
+          >
             Cancel
           </Button>
           <Button
             type="button"
             variant="outline"
-            disabled={draft === null || save.isPending || !draft.subject.trim() || !draft.body.trim()}
+            disabled={
+              draft === null ||
+              save.isPending ||
+              regenerate.isPending ||
+              !draft.subject.trim() ||
+              !draft.body.trim()
+            }
             onClick={() => save.mutate(false)}
           >
             {save.isPending ? <Loader2 className="animate-spin" aria-hidden="true" /> : <ShieldCheck aria-hidden="true" />}
@@ -612,7 +646,13 @@ function DraftSheet({
           </Button>
           <Button
             type="button"
-            disabled={draft === null || save.isPending || !draft.subject.trim() || !draft.body.trim()}
+            disabled={
+              draft === null ||
+              save.isPending ||
+              regenerate.isPending ||
+              !draft.subject.trim() ||
+              !draft.body.trim()
+            }
             onClick={() => save.mutate(true)}
           >
             <Mail aria-hidden="true" />
@@ -778,11 +818,19 @@ export function PrivatePurchasesPage() {
 
   const customerPromotion = useMutation({
     mutationFn: (id: string) => promotePrivateCustomer(id),
-    onSuccess: async (result) => {
+    onSuccess: async (result, id) => {
       toast.success(result.created ? 'Added to Customers' : 'Existing customer linked', {
         description: result.customer.name,
       })
-      await queryClient.invalidateQueries({ queryKey: ['private-purchases'] })
+      setSelected((current) =>
+        current !== null && current.id === id
+          ? { ...current, linked_customer_id: result.customer.id, status: 'promoted' }
+          : current,
+      )
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['private-purchases'] }),
+        queryClient.invalidateQueries({ queryKey: ['master-data'] }),
+      ])
     },
     onError: (error) => {
       toast.error('Could not add customer', { description: apiErrorMessage(error) })
@@ -791,11 +839,19 @@ export function PrivatePurchasesPage() {
 
   const supplierPromotion = useMutation({
     mutationFn: (id: string) => promotePrivateSupplier(id),
-    onSuccess: async (result) => {
+    onSuccess: async (result, id) => {
       toast.success(result.created ? 'Added to Suppliers' : 'Existing supplier linked', {
         description: result.supplier.name,
       })
-      await queryClient.invalidateQueries({ queryKey: ['private-purchases'] })
+      setSelected((current) =>
+        current !== null && current.id === id
+          ? { ...current, linked_supplier_id: result.supplier.id, status: 'promoted' }
+          : current,
+      )
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['private-purchases'] }),
+        queryClient.invalidateQueries({ queryKey: ['master-data'] }),
+      ])
     },
     onError: (error) => {
       toast.error('Could not add supplier', { description: apiErrorMessage(error) })

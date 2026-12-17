@@ -394,6 +394,11 @@ async def send_purchase_order(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="the supplier has no e-mail address",
             )
+        if body.channel == "zoho" and not email_service.configured:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Zoho Mail is unavailable: no connected Zoho Mail account is configured",
+            )
         if body.channel in {"auto", "zoho"} and email_service.configured:
             try:
                 account = await email_service.default_account()

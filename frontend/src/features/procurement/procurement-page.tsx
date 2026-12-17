@@ -45,7 +45,9 @@ import {
   downloadPurchaseOrderPdf,
   fetchMarginSummaries,
   fetchProcurementHealth,
+  fetchPurchaseOrder,
   fetchPurchaseOrders,
+  fetchSupplierInvoice,
   fetchSupplierInvoices,
   rematchSupplierInvoice,
   transitionPurchaseOrder,
@@ -144,6 +146,97 @@ function receivedPercent(order: PurchaseOrder): number {
   return Math.max(0, Math.min(100, Math.round((received / ordered) * 100)))
 }
 
+function PinnedOrderCard({ order }: { order: PurchaseOrder }) {
+  return (
+    <Card
+      id={`purchase-order-${order.id}`}
+      data-testid="pinned-purchase-order"
+      data-highlighted="true"
+      aria-current="true"
+      className="border-primary bg-primary/5 ring-1 ring-inset ring-primary"
+    >
+      <CardContent className="flex flex-wrap items-start justify-between gap-4 p-4">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="secondary">Outbox target</Badge>
+            <span className="font-medium">{order.po_number}</span>
+            <StatusBadge status={order.status} />
+          </div>
+          <p className="text-sm text-muted-foreground">{order.supplier_name}</p>
+          <p className="text-xs text-muted-foreground">
+            {order.lines.length} line(s) · ordered {formatDate(order.order_date)} · received{' '}
+            {receivedPercent(order)}%
+          </p>
+        </div>
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm">
+          <dt className="text-xs text-muted-foreground">Total net</dt>
+          <dd className="text-right font-medium">
+            {formatCurrency(order.total_net, order.currency)}
+          </dd>
+          <dt className="text-xs text-muted-foreground">Expected delivery</dt>
+          <dd className="text-right">{formatDate(order.expected_delivery_date)}</dd>
+          {order.delivered_at !== null ? (
+            <>
+              <dt className="text-xs text-muted-foreground">Delivered</dt>
+              <dd className="text-right text-success">{formatDate(order.delivered_at)}</dd>
+            </>
+          ) : null}
+        </dl>
+      </CardContent>
+    </Card>
+  )
+}
+
+function PinnedInvoiceCard({ invoice }: { invoice: SupplierInvoice }) {
+  return (
+    <Card
+      id={`supplier-invoice-${invoice.id}`}
+      data-testid="pinned-supplier-invoice"
+      data-highlighted="true"
+      aria-current="true"
+      className="border-primary bg-primary/5 ring-1 ring-inset ring-primary"
+    >
+      <CardContent className="flex flex-wrap items-start justify-between gap-4 p-4">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="secondary">Outbox target</Badge>
+            <span className="font-medium">{invoice.invoice_number}</span>
+            <StatusBadge status={invoice.status} />
+          </div>
+          <p className="text-sm text-muted-foreground">
+            {invoice.supplier_name} · PO <span className="font-mono">{invoice.po_number}</span>
+          </p>
+          {invoice.exception_codes.length > 0 ? (
+            <div className="flex flex-wrap gap-1 pt-1">
+              {invoice.exception_codes.map((code) => (
+                <Badge key={code} variant="destructive" className="font-mono text-[10px]">
+                  {code}
+                </Badge>
+              ))}
+            </div>
+          ) : null}
+        </div>
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm">
+          <dt className="text-xs text-muted-foreground">Total net</dt>
+          <dd className="text-right font-medium">
+            {formatCurrency(invoice.total_net, invoice.currency)}
+          </dd>
+          <dt className="text-xs text-muted-foreground">Variance</dt>
+          <dd
+            className={`text-right ${
+              Number(invoice.variance_net) === 0 ? '' : 'font-medium text-destructive'
+            }`}
+          >
+            {formatCurrency(invoice.variance_net, invoice.currency)}
+          </dd>
+          <dt className="text-xs text-muted-foreground">Delivery</dt>
+          <dd className="text-right">{formatDate(invoice.delivery_date)}</dd>
+        </dl>
+      </CardContent>
+    </Card>
+  )
+}
+
 export function ProcurementPage() {
   const queryClient = useQueryClient()
   const { hasRole } = useAuth()
@@ -206,6 +299,26 @@ export function ProcurementPage() {
     queryFn: () => fetchSupplierInvoices({ exceptionOnly: true, limit: 10 }),
     refetchInterval: 60_000,
   })
+  const linkedOrderOnPage =
+    linkedPoId !== null &&
+    (orders.data?.purchase_orders.some((order) => order.id === linkedPoId) ?? false)
+  const linkedInvoiceOnPage =
+    linkedSupplierInvoiceId !== null &&
+    (invoices.data?.supplier_invoices.some((invoice) => invoice.id === linkedSupplierInvoiceId) ??
+      false)
+  const linkedOrder = useQuery({
+    queryKey: ['procurement', 'purchase-order', linkedPoId],
+    queryFn: () => fetchPurchaseOrder(linkedPoId ?? ''),
+    enabled: linkedPoId !== null && orders.data !== undefined && !linkedOrderOnPage,
+    staleTime: 30_000,
+  })
+  const linkedInvoice = useQuery({
+    queryKey: ['procurement', 'supplier-invoice', linkedSupplierInvoiceId],
+    queryFn: () => fetchSupplierInvoice(linkedSupplierInvoiceId ?? ''),
+    enabled:
+      linkedSupplierInvoiceId !== null && invoices.data !== undefined && !linkedInvoiceOnPage,
+    staleTime: 30_000,
+  })
   const margins = useQuery({
     queryKey: ['procurement', 'margins'],
     queryFn: () => fetchMarginSummaries({ limit: 50 }),
@@ -255,6 +368,10 @@ export function ProcurementPage() {
   const invoiceRows = invoices.data?.supplier_invoices ?? []
   const exceptionRows = exceptions.data?.supplier_invoices ?? []
   const marginRows = margins.data?.margins ?? []
+  const pinnedOrder =
+    linkedPoId !== null && !linkedOrderOnPage ? linkedOrder.data : undefined
+  const pinnedInvoice =
+    linkedSupplierInvoiceId !== null && !linkedInvoiceOnPage ? linkedInvoice.data : undefined
 
   React.useEffect(() => {
     const targetId =
@@ -270,7 +387,14 @@ export function ProcurementPage() {
     if (target !== null) {
       target.scrollIntoView({ block: 'center' })
     }
-  }, [linkedPoId, linkedSupplierInvoiceId, orders.data, invoices.data])
+  }, [
+    linkedPoId,
+    linkedSupplierInvoiceId,
+    orders.data,
+    invoices.data,
+    pinnedOrder,
+    pinnedInvoice,
+  ])
 
   const handleCreated = (_purchaseOrder: PurchaseOrder): void => {
     setOrderPage(0)
@@ -551,6 +675,18 @@ export function ProcurementPage() {
           </div>
         </div>
 
+        {pinnedOrder !== undefined ? <PinnedOrderCard order={pinnedOrder} /> : null}
+        {linkedPoId !== null && linkedOrder.isLoading && !linkedOrderOnPage ? (
+          <p role="status" className="text-xs text-muted-foreground">
+            Loading deep-linked purchase order {linkedPoId}…
+          </p>
+        ) : null}
+        {linkedPoId !== null && linkedOrder.isError && !linkedOrderOnPage ? (
+          <p role="alert" className="text-sm text-destructive">
+            Could not load deep-linked purchase order: {apiErrorMessage(linkedOrder.error)}
+          </p>
+        ) : null}
+
         {orders.isLoading ? (
           <Card>
             <CardContent className="space-y-3 p-5">
@@ -796,6 +932,18 @@ export function ProcurementPage() {
             </Select>
           </div>
         </div>
+
+        {pinnedInvoice !== undefined ? <PinnedInvoiceCard invoice={pinnedInvoice} /> : null}
+        {linkedSupplierInvoiceId !== null && linkedInvoice.isLoading && !linkedInvoiceOnPage ? (
+          <p role="status" className="text-xs text-muted-foreground">
+            Loading deep-linked supplier invoice {linkedSupplierInvoiceId}…
+          </p>
+        ) : null}
+        {linkedSupplierInvoiceId !== null && linkedInvoice.isError && !linkedInvoiceOnPage ? (
+          <p role="alert" className="text-sm text-destructive">
+            Could not load deep-linked supplier invoice: {apiErrorMessage(linkedInvoice.error)}
+          </p>
+        ) : null}
 
         {invoices.isLoading ? (
           <Skeleton className="h-40 w-full" />

@@ -10,6 +10,8 @@ import pytest
 from pydantic import ValidationError
 
 from src.api.schemas import (
+    InvoiceBuyerPayload,
+    InvoiceRequestPayload,
     ManualSupplierQuoteLinePayload,
     ManualSupplierQuoteTierPayload,
     OfferCreateLinePayload,
@@ -21,6 +23,7 @@ from src.api.schemas import (
     OfferSendPayload,
     OfferStatusPayload,
     OfferUpdatePayload,
+    SupplierInvoicePayload,
     SupplierQuoteUpdateLinePayload,
 )
 from src.models.enums import MarginMode, UnitOfMeasure
@@ -402,3 +405,33 @@ def test_offer_line_create_accepts_unit_price_net_and_update_blank_email_clears(
     update = OfferUpdatePayload.model_validate({"customer_contact_email": "   "})
     assert "customer_contact_email" in update.model_fields_set
     assert update.customer_contact_email is None
+
+
+def test_invoice_and_supplier_invoice_date_validation() -> None:
+    buyer = InvoiceBuyerPayload(
+        street="Hauptstr. 1",
+        city="Berlin",
+        postal_code="10115",
+    )
+    with pytest.raises(ValidationError, match="due_date"):
+        InvoiceRequestPayload(
+            buyer=buyer,
+            due_date=date(2026, 3, 1),
+            issue_date=date(2026, 3, 2),
+        )
+    valid = InvoiceRequestPayload(
+        buyer=buyer,
+        due_date=date(2026, 3, 2),
+        issue_date=date(2026, 3, 1),
+    )
+    assert valid.issue_date == date(2026, 3, 1)
+
+    supplier_invoice = SupplierInvoicePayload(
+        purchase_order_id=uuid4(),
+        invoice_number="SUP-1",
+        invoice_date=date(2026, 3, 10),
+        delivery_date=date(2026, 3, 3),
+        due_date=date(2026, 4, 9),
+        total_net=Decimal("100.00"),
+    )
+    assert supplier_invoice.delivery_date == date(2026, 3, 3)

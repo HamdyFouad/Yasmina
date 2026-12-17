@@ -118,7 +118,10 @@ export async function saveOutreachDraft(
 
 export async function sendOutreachDraft(
   awardId: string,
-  draft: Pick<OutreachDraft, 'recipient_email' | 'subject' | 'body'> & { confirm: true },
+  draft: Pick<OutreachDraft, 'recipient_email' | 'subject' | 'body'> & {
+    language?: OutreachDraft['language']
+    confirm: true
+  },
 ): Promise<{ status: string }> {
   const response = await api.post<{ status: string }>(
     `/market-intelligence/${awardId}/draft-outreach/send`,

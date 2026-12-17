@@ -14,6 +14,7 @@ from src.api.deps import (
     get_email_message_repository,
     get_email_oauth_state_store,
     get_session,
+    get_tender_repository,
 )
 from src.api.security import Role, create_access_token
 from src.config import Settings
@@ -183,9 +184,22 @@ class FakeMessageRepository:
     async def count_messages(self, **kwargs):
         return 1
 
+    async def get(self, message_id):
+        return SimpleNamespace(id=message_id, matched_tender_id=MESSAGE.matched_tender_id)
+
     async def mark_read(self, message_id):
         self.marked.append(message_id)
         return SimpleNamespace(id=message_id, is_unread=False)
+
+
+class FakeTenderRepository:
+    def __init__(self, owner: str | None = "admin-user") -> None:
+        self.owner = owner
+        self.calls: list[object] = []
+
+    async def get(self, tender_id):
+        self.calls.append(tender_id)
+        return SimpleNamespace(tender=SimpleNamespace(id=tender_id, owner=self.owner))
 
 
 class FakeService:
@@ -276,6 +290,9 @@ def make_client() -> tuple[TestClient, FakeMessageRepository, FakeService, Setti
     app.dependency_overrides[get_email_message_repository] = lambda: messages
     app.dependency_overrides[get_email_account_service] = lambda: service
     app.dependency_overrides[get_email_oauth_state_store] = lambda: store
+    tenders = FakeTenderRepository()
+    app.dependency_overrides[get_tender_repository] = lambda: tenders
+    app.state.test_tender_repository = tenders
     return TestClient(app), messages, service, settings, store
 
 
@@ -382,6 +399,7 @@ def test_sync_send_messages_and_disconnect() -> None:
             params={
                 "direction": "inbound",
                 "supplier_replies": "true",
+                "unlinked": "true",
                 "tender_id": str(MESSAGE.matched_tender_id),
             },
         )
@@ -416,6 +434,7 @@ def test_sync_send_messages_and_disconnect() -> None:
     assert attachments[1]["error"].startswith("PDF has no text layer")
     assert messages.filters["direction"] is EmailDirection.INBOUND
     assert messages.filters["supplier_replies"] is True
+    assert messages.filters["unlinked_only"] is True
     assert sent.status_code == 200
     assert sent.json()["message"]["id"] == str(MESSAGE.id)
     assert service.sent[0]["to_emails"] == ("supplier@example.de",)
@@ -467,6 +486,26 @@ def test_link_unlinked_email_to_tender_for_sales_and_admin_only() -> None:
     assert body["tender_id"] == str(tender_id)
     assert body["message"]["matched_tender_number"] == "TENDER-1"
     assert service.linked == [(MESSAGE.id, tender_id, "admin-user")]
+
+
+def test_sales_only_cannot_reparse_or_link_owned_tender_messages() -> None:
+    client, _, service, settings, _ = make_client()
+    client.app.state.test_tender_repository.owner = "another-sales"
+    headers = auth(settings, Role.SALES)
+    with client:
+        reparsed = client.post(
+            f"/api/v1/email-accounts/messages/{MESSAGE.id}/reparse",
+            headers=headers,
+        )
+        linked = client.post(
+            f"/api/v1/email-accounts/messages/{MESSAGE.id}/link",
+            json={"tender_id": str(uuid4())},
+            headers=headers,
+        )
+    assert reparsed.status_code == 403
+    assert linked.status_code == 403
+    assert service.reparsed == []
+    assert service.linked == []
 
 
 def test_link_email_rejects_non_inbound_messages() -> None:

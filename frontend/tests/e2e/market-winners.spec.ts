@@ -644,3 +644,143 @@ test('market winners analytics, filters, profile and outreach flow', async ({ pa
   await expect.poll(() => syncBodies.length).toBe(2)
   expect(syncBodies[1]).toEqual({ year: 2021, select_all: true })
 })
+
+test('market winners cross-page winner profile, sync controls and post-send invalidation', async ({
+  page,
+}) => {
+  const calls: RecordedCall[] = []
+  const syncBodies: Record<string, unknown>[] = []
+
+  await page.route('**/api/v1/tenders/cpv-categories', (route) =>
+    route.fulfill({ status: 200, json: { categories: [], total_codes: 0, default_select_all: true } }),
+  )
+  await page.route(/\/api\/v1\/market-intelligence\//, async (route: Route) => {
+    const request = route.request()
+    const method = request.method()
+    const url = new URL(request.url())
+    const path = url.pathname.replace('/api/v1/market-intelligence/', '')
+    const params = url.searchParams
+    const body =
+      request.postData() !== null && request.postData() !== ''
+        ? (JSON.parse(request.postData() ?? '{}') as Record<string, unknown>)
+        : null
+    calls.push({ method, path, params, body })
+    const json = async (payload: unknown): Promise<void> => {
+      await route.fulfill({ status: 200, json: payload })
+    }
+
+    if (method === 'GET' && path === 'years') {
+      await json({ years: [2026, 2025, 2024] })
+      return
+    }
+    if (method === 'GET' && path === 'winners') {
+      const search = params.get('search')?.toLowerCase() ?? ''
+      if (search.includes('alpha')) {
+        await json({ winners: [alphaWinner], count: 1, limit: 25, offset: 0 })
+      } else {
+        // Simulate the default 25-row page slice not containing the Alpha winner.
+        await json({ winners: [betaWinner], count: 2, limit: 25, offset: 0 })
+      }
+      return
+    }
+    if (method === 'GET' && path === 'awards') {
+      await json({ awards: ALL_AWARDS, count: ALL_AWARDS.length, limit: 25, offset: 0 })
+      return
+    }
+    if (method === 'GET' && path === 'analytics') {
+      await json(analyticsFor(ALL_WINNERS, params))
+      return
+    }
+    if (method === 'POST' && path === 'sync') {
+      syncBodies.push(body ?? {})
+      await json({
+        years: [2026, 2025, 2024, 2023, 2022],
+        fetched: 5,
+        inserted: 1,
+        updated: 4,
+        errors: [],
+      })
+      return
+    }
+    if (method === 'POST' && path.endsWith('/draft-outreach/send')) {
+      await json({ status: 'sent' })
+      return
+    }
+    if (method === 'POST' && path.endsWith('/draft-outreach')) {
+      const language = body?.['language'] === 'de_en' ? 'de_en' : 'de'
+      await json(publishedDraft(language))
+      return
+    }
+    await route.fulfill({ status: 404, json: { detail: `Unhandled ${method} ${path}` } })
+  })
+
+  await login(page, fixtures.admin)
+  await page.goto('/market-intelligence')
+  await expect(page.getByRole('heading', { name: 'Market Winners', level: 1 })).toBeVisible()
+
+  await page.getByRole('button', { name: 'By awarded tender', exact: true }).click()
+  await expect(page.getByText('Awarded tenders (3)', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Alpha Reinigung GmbH', exact: true }).first().click()
+  await expect
+    .poll(() =>
+      calls.some(
+        (call) =>
+          call.method === 'GET' &&
+          call.path === 'winners' &&
+          call.params.get('search') === 'Alpha Reinigung GmbH',
+      ),
+    )
+    .toBe(true)
+  const drawer = page.getByRole('dialog')
+  await expect(drawer).toBeVisible()
+  await expect(drawer.getByRole('heading', { name: 'Alpha Reinigung GmbH' })).toBeVisible()
+  await drawer.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(drawer).toBeHidden()
+
+  const preSyncAwards = calls.filter(
+    (call) => call.method === 'GET' && call.path === 'awards',
+  ).length
+  const preSyncAnalytics = calls.filter(
+    (call) => call.method === 'GET' && call.path === 'analytics',
+  ).length
+  await page.getByLabel('Keyword (optional)').fill('  Reinigung  ')
+  await page.getByRole('button', { name: 'Sync Last 5 Years', exact: true }).click()
+  await expect.poll(() => syncBodies.length).toBe(1)
+  expect(syncBodies[0]['keyword']).toBe('Reinigung')
+  expect(syncBodies[0]['year']).toBeUndefined()
+  await expect(page.getByText('Award notices synced', { exact: true }).first()).toBeVisible()
+  await expect
+    .poll(() => calls.filter((call) => call.method === 'GET' && call.path === 'awards').length)
+    .toBeGreaterThan(preSyncAwards)
+  await expect
+    .poll(() => calls.filter((call) => call.method === 'GET' && call.path === 'analytics').length)
+    .toBeGreaterThan(preSyncAnalytics)
+
+  await page.getByLabel('Specific year (optional)').fill('1999')
+  await expect(page.getByRole('button', { name: 'Backfill 1999', exact: true })).toBeDisabled()
+  await expect(page.getByText('Enter a 4-digit year between 2000 and 2100.')).toBeVisible()
+  await page.getByLabel('Specific year (optional)').fill('2021')
+  await expect(page.getByRole('button', { name: 'Backfill 2021', exact: true })).toBeEnabled()
+
+  const awardsBefore = calls.filter((call) => call.method === 'GET' && call.path === 'awards').length
+  const analyticsBefore = calls.filter(
+    (call) => call.method === 'GET' && call.path === 'analytics',
+  ).length
+  await page
+    .getByRole('row')
+    .filter({ hasText: 'Hygieneartikel für bayerische Behörden' })
+    .getByRole('button', { name: 'Draft email' })
+    .click()
+  const outreach = page.getByRole('dialog', { name: 'Partnership outreach draft' })
+  await expect(outreach).toBeVisible()
+  await outreach.getByRole('button', { name: 'Send Now', exact: true }).click()
+  await outreach.getByRole('button', { name: 'Confirm send now', exact: true }).click()
+  await expect(page.getByText('Outreach e-mail sent', { exact: true })).toBeVisible()
+  await expect(outreach).toBeHidden()
+  await expect
+    .poll(() => calls.filter((call) => call.method === 'GET' && call.path === 'awards').length)
+    .toBeGreaterThan(awardsBefore)
+  await expect
+    .poll(() => calls.filter((call) => call.method === 'GET' && call.path === 'analytics').length)
+    .toBeGreaterThan(analyticsBefore)
+})

@@ -40,6 +40,17 @@ VIEWER = {"Authorization": f"Bearer {token(Role.VIEWER, 'viewer')}"}
 
 
 class FakeRepository:
+    def __init__(self) -> None:
+        self.awards: dict[Any, Any] = {
+            AWARD_ID: SimpleNamespace(
+                id=AWARD_ID,
+                outreach_draft_json={"language": "de_en"},
+            )
+        }
+
+    async def get(self, award_id: Any) -> Any:
+        return self.awards.get(award_id)
+
     async def distinct_years(self) -> list[int]:
         return [2026, 2025, 2024]
 
@@ -384,3 +395,37 @@ def test_send_without_connected_mailbox_is_rejected(api: Any) -> None:
         },
     )
     assert response.status_code == 409
+
+
+def test_send_outreach_missing_award_returns_404_before_email_and_preserves_language(
+    api: Any,
+) -> None:
+    sent = api.client.post(
+        f"/api/v1/market-intelligence/{AWARD_ID}/draft-outreach/send",
+        headers=SALES,
+        json={
+            "recipient_email": "kontakt@alpha.example",
+            "subject": "Partnerschaft",
+            "body": "Guten Tag",
+            "confirm": True,
+        },
+    )
+    assert sent.status_code == 200, sent.text
+    save_call = next(call for call in reversed(api.service.calls) if call[0] == "save")
+    assert save_call[1][1]["language"] == "de_en"
+    assert len(api.email.sent) == 1
+
+    api.service.repository.awards.clear()
+    missing = api.client.post(
+        f"/api/v1/market-intelligence/{AWARD_ID}/draft-outreach/send",
+        headers=SALES,
+        json={
+            "recipient_email": "kontakt@alpha.example",
+            "subject": "Partnerschaft",
+            "body": "Guten Tag",
+            "language": "de",
+            "confirm": True,
+        },
+    )
+    assert missing.status_code == 404
+    assert len(api.email.sent) == 1

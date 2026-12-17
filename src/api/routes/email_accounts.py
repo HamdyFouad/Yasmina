@@ -15,6 +15,7 @@ from src.api.deps import (
     get_email_account_service,
     get_email_message_repository,
     get_email_oauth_state_store,
+    get_tender_repository,
     require_roles,
 )
 from src.api.schemas import EmailLinkPayload, EmailSendPayload
@@ -25,6 +26,7 @@ from src.repositories.email_repository import (
     EmailAccountRepository,
     EmailMessageRepository,
 )
+from src.repositories.tender_repository import TenderRepository
 from src.services.email_accounts import (
     EmailAccountService,
     EmailAccountServiceError,
@@ -49,6 +51,20 @@ __all__ = ["router"]
 router = APIRouter(prefix="/email-accounts", tags=["email-accounts"])
 
 _DIRECTION = Literal["inbound", "outbound"]
+
+
+def _is_sales_only(principal: Principal) -> bool:
+    return principal.has_any((Role.SALES,)) and not principal.has_any(
+        (Role.ADMIN, Role.VIEWER, Role.APPROVER)
+    )
+
+
+def _ensure_tender_access(tender: Any, principal: Principal) -> None:
+    if _is_sales_only(principal) and tender.owner is not None and tender.owner != principal.sub:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="sales users may only access email messages for their own tenders",
+        )
 
 
 def _callback_redirect(settings: Settings, query: str) -> RedirectResponse:
@@ -145,6 +161,7 @@ async def list_email_messages(
     direction: _DIRECTION | None = Query(default=None),
     supplier_replies: bool = Query(default=False),
     linked: bool = Query(default=False),
+    unlinked: bool = Query(default=False),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_roles(Role.ADMIN, Role.SALES, Role.APPROVER, Role.VIEWER)),
@@ -158,6 +175,7 @@ async def list_email_messages(
         direction=direction_value,
         supplier_replies=supplier_replies,
         linked_only=linked,
+        unlinked_only=unlinked,
         limit=limit,
         offset=offset,
     )
@@ -167,6 +185,7 @@ async def list_email_messages(
         direction=direction_value,
         supplier_replies=supplier_replies,
         linked_only=linked,
+        unlinked_only=unlinked,
     )
     return {
         "messages": [row.as_dict() for row in rows],
@@ -222,7 +241,14 @@ async def reparse_email_message(
     message_id: UUID,
     principal: Principal = Depends(require_roles(Role.ADMIN, Role.SALES)),
     service: EmailAccountService = Depends(get_email_account_service),
+    messages: EmailMessageRepository = Depends(get_email_message_repository),
+    tenders: TenderRepository = Depends(get_tender_repository),
 ) -> dict[str, Any]:
+    row = await messages.get(message_id)
+    if row is not None and row.matched_tender_id is not None:
+        stored = await tenders.get(row.matched_tender_id)
+        if stored is not None:
+            _ensure_tender_access(stored.tender, principal)
     try:
         outcome = await service.reparse_message(
             message_id,
@@ -260,9 +286,13 @@ async def link_email_message(
     payload: EmailLinkPayload,
     principal: Principal = Depends(require_roles(Role.ADMIN, Role.SALES)),
     service: EmailAccountService = Depends(get_email_account_service),
+    tenders: TenderRepository = Depends(get_tender_repository),
 ) -> dict[str, Any]:
     """Link an unlinked inbound supplier reply to a tender and parse its quote."""
 
+    stored_tender = await tenders.get(payload.tender_id)
+    if stored_tender is not None:
+        _ensure_tender_access(stored_tender.tender, principal)
     try:
         outcome = await service.link_message_to_tender(
             message_id,

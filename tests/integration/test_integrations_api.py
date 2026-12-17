@@ -23,6 +23,7 @@ from src.api.deps import (
     get_n8n_client,
     get_object_storage,
     get_offer_repository,
+    get_private_purchases_service,
     get_quotation_sync_repository,
     get_session,
     get_smtp_notifier,
@@ -184,6 +185,12 @@ class FakeTenderRepository:
         if tender_id == self.tender.id:
             return StoredTender(tender=self.tender)
         return None
+
+
+class FakePrivateService:
+    async def rfq_tender(self, opportunity_id: UUID, *, actor: str) -> Tender:
+        del opportunity_id, actor
+        return make_tender()
 
 
 class FakeAudit:
@@ -414,6 +421,7 @@ def api() -> Any:
 
     app.dependency_overrides[get_session] = fake_session
     app.dependency_overrides[get_tender_repository] = lambda: tender_repository
+    app.dependency_overrides[get_private_purchases_service] = lambda: FakePrivateService()
     app.dependency_overrides[get_audit_service] = lambda: audit
     app.dependency_overrides[get_integration_repository] = lambda: integrations
     app.dependency_overrides[get_supplier_quote_repository] = lambda: quote_repository
@@ -580,6 +588,38 @@ def test_smtp_rfq_dispatch_sends_each_recipient_and_records_success(
         "smtp-copy-1",
         "smtp-copy-2",
     ]
+
+
+def test_smtp_private_rfq_logs_outbound_copy_and_private_audit(
+    api: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(SETTINGS, "rfq_dispatch_transport", "smtp")
+    smtp = FakeSmtp()
+    api.app.dependency_overrides[get_smtp_notifier] = lambda: smtp
+    private_id = uuid4()
+    payload = {
+        "private_purchase_id": str(private_id),
+        "suppliers": [{"name": "Hygiene Gross GmbH", "email": "sales@example.com"}],
+        "notes": "Private RFQ",
+    }
+
+    response = api.client.post(
+        "/api/v1/integrations/rfq/dispatch",
+        json=payload,
+        headers=_dispatch_headers("rfq-private-smtp"),
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(smtp.calls) == 1
+    assert len(api.email_accounts.outbound) == 1
+    copy = api.email_accounts.outbound[0]
+    assert copy["tender_id"] is None
+    assert copy["private_purchase_id"] == private_id
+    assert len(response.json()["email_message_ids"]) == 1
+    audit_entry = api.audit.entries[-1]
+    assert audit_entry["event_type"] is AuditEventType.RFQ_DISPATCHED
+    assert audit_entry["entity_type"] == "private_opportunity"
+    assert audit_entry["entity_id"] == str(private_id)
 
 
 def test_rfq_dispatch_can_override_the_server_transport_per_request(api: Any) -> None:

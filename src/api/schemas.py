@@ -1072,8 +1072,6 @@ class SupplierInvoicePayload(BaseModel):
             raise ValueError("each purchase-order line may appear only once")
         if self.due_date is not None and self.due_date < self.invoice_date:
             raise ValueError("due_date must not precede invoice_date")
-        if self.delivery_date is not None and self.delivery_date < self.invoice_date:
-            raise ValueError("delivery_date must not precede invoice_date")
         return self
 
 
@@ -1094,6 +1092,12 @@ class InvoiceRequestPayload(BaseModel):
     issue_date: date | None = None
     iban: str | None = Field(default=None, max_length=34)
     payment_terms: str | None = Field(default=None, max_length=512)
+
+    @model_validator(mode="after")
+    def _validate_invoice_dates(self) -> InvoiceRequestPayload:
+        if self.issue_date is not None and self.due_date < self.issue_date:
+            raise ValueError("due_date must not precede issue_date")
+        return self
 
 
 class InvoiceStandaloneLinePayload(BaseModel):

@@ -604,16 +604,18 @@ function TenderDetailBody({
         title="Catalogue matching"
         description="Hybrid lexical + pgvector similarity against the article catalogue."
         action={
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={match.isPending}
-            onClick={() => match.mutate(tenderId)}
-          >
-            {match.isPending ? <Loader2 className="animate-spin" /> : <Sparkles />}
-            Run match
-          </Button>
+          canEditSourcing ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={match.isPending}
+              onClick={() => match.mutate(tenderId)}
+            >
+              {match.isPending ? <Loader2 className="animate-spin" /> : <Sparkles />}
+              Run match
+            </Button>
+          ) : undefined
         }
       >
         {match.isError ? (

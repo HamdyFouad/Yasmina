@@ -67,6 +67,7 @@ class DraftSendPayload(BaseModel):
     recipient_email: EmailStr
     subject: str = Field(min_length=1, max_length=500)
     body: str = Field(min_length=1, max_length=20_000)
+    language: str | None = Field(default=None, pattern="^(de|de_en)$")
     confirm: bool = False
 
 
@@ -405,6 +406,13 @@ async def send_outreach_draft(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="explicit operator confirmation is required before sending",
         )
+    award = await service.repository.get(award_id)
+    if award is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="award not found")
+    existing_language = (award.outreach_draft_json or {}).get("language")
+    language = (
+        payload.language or (existing_language if existing_language in {"de", "de_en"} else None) or "de"
+    )
     account = await email_service.accounts.get_default_active()
     if account is None:
         raise HTTPException(
@@ -431,7 +439,7 @@ async def send_outreach_draft(
             "recipient_email": str(payload.recipient_email),
             "subject": payload.subject,
             "body": payload.body,
-            "language": "de",
+            "language": language,
         },
         actor=principal.sub,
         status=OutreachDraftStatus.PENDING_REVIEW.value,

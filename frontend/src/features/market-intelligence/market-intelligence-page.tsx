@@ -300,6 +300,37 @@ export function MarketIntelligencePage() {
     }
   }
 
+  const openAwardWinner = async (award: MarketAward): Promise<void> => {
+    const inCurrentPage = winners.data?.winners.find(
+      (item) => item.winner_normalized_key === award.winner_normalized_key,
+    )
+    if (inCurrentPage !== undefined) {
+      setSelectedWinner(inCurrentPage)
+      return
+    }
+    try {
+      const result = await fetchWinners({
+        search: award.winner_name,
+        limit: PAGE_SIZE,
+        offset: 0,
+      })
+      const matched =
+        result.winners.find(
+          (item) => item.winner_normalized_key === award.winner_normalized_key,
+        ) ??
+        result.winners.find(
+          (item) => item.winner_name.trim().toLowerCase() === award.winner_name.trim().toLowerCase(),
+        )
+      if (matched === undefined) {
+        toast.error('Winner profile not found', { description: award.winner_name })
+        return
+      }
+      setSelectedWinner(matched)
+    } catch (error) {
+      toast.error('Could not load winner profile', { description: apiErrorMessage(error) })
+    }
+  }
+
   const syncCpvInput = (): {
     cpv_categories?: string[]
     cpv_codes?: string[]
@@ -346,6 +377,12 @@ export function MarketIntelligencePage() {
   const pageCount = Math.max(1, Math.ceil(activeCount / PAGE_SIZE))
   const analyticsSummary = analytics.data?.summary
   const topWinner = analyticsSummary?.top_winner ?? null
+  const syncYearValue = syncYear.trim()
+  const syncYearInvalid =
+    syncYearValue !== '' &&
+    (!/^\d{4}$/.test(syncYearValue) ||
+      Number(syncYearValue) < 2000 ||
+      Number(syncYearValue) > 2100)
 
   return (
     <div className="space-y-6">
@@ -626,7 +663,14 @@ export function MarketIntelligencePage() {
                     onChange={(event) => setSyncYear(event.target.value.replace(/\D/g, '').slice(0, 4))}
                     placeholder="e.g. 2021"
                     className="w-28"
+                    aria-invalid={syncYearInvalid ? true : undefined}
+                    aria-describedby={syncYearInvalid ? 'sync-year-error' : undefined}
                   />
+                  {syncYearInvalid ? (
+                    <p id="sync-year-error" role="alert" className="max-w-36 text-[11px] text-destructive">
+                      Enter a 4-digit year between 2000 and 2100.
+                    </p>
+                  ) : null}
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor="sync-keyword" className="text-xs">
@@ -643,20 +687,17 @@ export function MarketIntelligencePage() {
                 <Button
                   type="button"
                   size="sm"
-                  disabled={sync.isPending || cpv.mode === 'none'}
+                  disabled={sync.isPending || cpv.mode === 'none' || syncYearInvalid}
                   aria-busy={sync.isPending}
-                  aria-describedby="sync-cpv-hint"
-                  onClick={() =>
+                  aria-describedby={syncYearInvalid ? 'sync-cpv-hint sync-year-error' : 'sync-cpv-hint'}
+                  onClick={() => {
+                    const keyword = syncKeyword.trim()
                     sync.mutate({
-                      ...(syncYear === ''
-                        ? {}
-                        : {
-                            year: Number(syncYear),
-                            ...(syncKeyword !== '' ? { keyword: syncKeyword } : {}),
-                          }),
+                      ...(syncYearValue === '' ? {} : { year: Number(syncYearValue) }),
+                      ...(keyword !== '' ? { keyword } : {}),
                       ...syncCpvInput(),
                     })
-                  }
+                  }}
                 >
                   {sync.isPending ? <Loader2 className="animate-spin" /> : <DownloadCloud />}
                   {sync.isPending
@@ -856,13 +897,7 @@ export function MarketIntelligencePage() {
                           <button
                             type="button"
                             className="text-left text-sm font-medium underline-offset-2 hover:underline"
-                            onClick={() => {
-                              const winner = winners.data?.winners.find(
-                                (item) =>
-                                  item.winner_normalized_key === award.winner_normalized_key,
-                              )
-                              if (winner) setSelectedWinner(winner)
-                            }}
+                            onClick={() => void openAwardWinner(award)}
                           >
                             {award.winner_name}
                           </button>

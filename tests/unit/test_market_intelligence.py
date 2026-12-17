@@ -597,3 +597,84 @@ def test_build_outreach_handles_missing_optional_values() -> None:
     assert "Herzlichen Glückwunsch" in draft["subject"]
     assert "Auftragswert" not in draft["body"]
     assert "OneEuro" in draft["body"]
+
+
+async def test_awards_size_tiers_fallback_and_filtered_analytics() -> None:
+    rows = [
+        *[make_award(winner="Large GmbH", state="Bayern", year=2024, value="100000") for _ in range(5)],
+        *[
+            make_award(winner="Medium Bayern GmbH", state="Bayern", year=2025, value="50000")
+            for _ in range(2)
+        ],
+        *[
+            make_award(winner="Medium Hessen GmbH", state="Hessen", year=2025, value="50000")
+            for _ in range(2)
+        ],
+        make_award(winner="Small GmbH", state="Bayern", year=2026, value="10000"),
+    ]
+    service, _, _, _ = make_service(rows)
+
+    all_awards = await service.awards(AwardFilter(), limit=50)
+    tiers = {item["winner_name"]: item["estimated_size_tier"] for item in all_awards["awards"]}
+    assert tiers["Large GmbH"] == "large"
+    assert tiers["Medium Bayern GmbH"] == "medium"
+    assert tiers["Medium Hessen GmbH"] == "medium"
+    assert tiers["Small GmbH"] == "small"
+
+    medium_awards = await service.awards(AwardFilter(), size_tier="medium", limit=50)
+    assert medium_awards["count"] == 4
+    assert {item["estimated_size_tier"] for item in medium_awards["awards"]} == {"medium"}
+    assert {item["winner_name"] for item in medium_awards["awards"]} == {
+        "Medium Bayern GmbH",
+        "Medium Hessen GmbH",
+    }
+    large_awards = await service.awards(AwardFilter(), size_tier="large", limit=50)
+    assert large_awards["count"] == 5
+    assert {item["estimated_size_tier"] for item in large_awards["awards"]} == {"large"}
+    assert {item["winner_name"] for item in large_awards["awards"]} == {"Large GmbH"}
+
+    medium_winners = await service.winners(AwardFilter(), size_tier="medium")
+    assert {item["winner_name"] for item in medium_winners["winners"]} == {
+        "Medium Bayern GmbH",
+        "Medium Hessen GmbH",
+    }
+    assert all(item["estimated_size_tier"] == "medium" for item in medium_winners["winners"])
+
+    analytics = await service.analytics(AwardFilter(), size_tier="medium")
+    assert analytics["summary"]["total_awarded_tenders"] == 4
+    assert analytics["summary"]["unique_winners"] == 2
+    assert analytics["summary"]["total_awarded_value_net"] == "200000.00"
+    distribution = {item["bundesland"]: item for item in analytics["bundesland_distribution"]}
+    assert distribution["Bayern"]["count"] == 2
+    assert distribution["Hessen"]["count"] == 2
+    assert distribution["Bayern"]["share_pct"] == 50.0
+    assert distribution["Hessen"]["share_pct"] == 50.0
+    assert sum(item["share_pct"] for item in distribution.values()) == 100.0
+
+    dateless = make_award(winner="Dateless GmbH", state="Bayern", year=2026, value="12000")
+    dateless.award_date = None
+    dateless.award_year = None
+    service_dateless, _, _, _ = make_service([dateless])
+    winners = await service_dateless.winners(AwardFilter())
+    assert winners["winners"][0]["latest_award_date"] is None
+    assert winners["winners"][0]["latest_award_id"] == str(dateless.id)
+
+
+async def test_bilingual_outreach_template_has_clean_utf8_quotes() -> None:
+    row = make_award(
+        winner="Alpha GmbH",
+        state="Bayern",
+        year=2026,
+        value="125000",
+        title="Hygienepapier für Schulen",
+        authority="Stadt München",
+    )
+    service, _, _, _ = make_service([row])
+
+    draft = await service.draft_outreach(row.id, language="de_en", actor="tester")
+
+    assert "English version" in draft["body"]
+    assert "“Hygienepapier für Schulen”" in draft["body"]
+    assert "Ã" not in draft["body"]
+    assert "â€" not in draft["body"]
+    assert "\ufffd" not in draft["body"]

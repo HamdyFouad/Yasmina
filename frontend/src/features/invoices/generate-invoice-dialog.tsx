@@ -34,6 +34,7 @@ import { apiErrorMessage } from '@/lib/api-error'
 import {
   createInvoiceFromOffer,
   fetchEligibleInvoiceOffers,
+  fetchInvoiceSellerProfile,
   invoiceCandidateLabel,
 } from '@/lib/invoices-api'
 import { fetchCustomers } from '@/lib/master-data-api'
@@ -80,6 +81,13 @@ export function GenerateInvoiceDialog({
     queryFn: () => fetchCustomers({ active: true, limit: 200 }),
     staleTime: 60_000,
   })
+  const sellerProfile = useQuery({
+    queryKey: ['invoices', 'seller-profile'],
+    queryFn: fetchInvoiceSellerProfile,
+    staleTime: 60_000,
+  })
+  const sellerProfileBlocked = sellerProfile.data?.complete === false
+  const sellerProfileLoading = sellerProfile.isLoading
 
   const selectedOffer: InvoiceOfferChoice | undefined =
     offer ??
@@ -264,7 +272,12 @@ export function GenerateInvoiceDialog({
             </Button>
             <Button
               type="submit"
-              disabled={create.isPending || selectedOffer === undefined}
+              disabled={
+                create.isPending ||
+                selectedOffer === undefined ||
+                sellerProfileBlocked ||
+                sellerProfileLoading
+              }
             >
               {create.isPending ? (
                 <Loader2 className="animate-spin" aria-hidden="true" />

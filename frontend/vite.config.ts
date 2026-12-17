@@ -13,6 +13,11 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    watch: {
+      // Playwright writes temporary transformed specs and reports under the
+      // frontend workspace; ignoring them prevents full-page reloads mid-test.
+      ignored: ['**/tests/**', '**/test-results/**', '**/playwright-report/**'],
+    },
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:8000',

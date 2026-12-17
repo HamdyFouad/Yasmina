@@ -972,7 +972,7 @@ class WinnerMetrics:
         return payload
 
 
-def _aggregate(rows: Sequence[AwardedContract]) -> dict[str, WinnerMetrics]:
+def _aggregate(rows: Sequence[AwardedContract], settings: Settings) -> dict[str, WinnerMetrics]:
     metrics: dict[str, WinnerMetrics] = {}
     for row in rows:
         key = row.winner_normalized_key or normalize_winner_key(row.winner_name)
@@ -1005,10 +1005,12 @@ def _aggregate(rows: Sequence[AwardedContract]) -> dict[str, WinnerMetrics]:
             current.year_values[row.award_year] += value
         if row.contracting_authority:
             current.authority_counts[row.contracting_authority] += 1
-        if row.award_date is not None and (
-            current.latest_award_date is None or row.award_date > current.latest_award_date
-        ):
-            current.latest_award_date = row.award_date
+        dated_newer = row.award_date is not None and (
+            current.latest_award_date is None or row.award_date >= current.latest_award_date
+        )
+        if dated_newer or current.latest_award_id is None:
+            if row.award_date is not None:
+                current.latest_award_date = row.award_date
             current.latest_award_id = row.id
             current.name = row.winner_name
             current.email = row.winner_email or current.email
@@ -1019,6 +1021,13 @@ def _aggregate(rows: Sequence[AwardedContract]) -> dict[str, WinnerMetrics]:
             current.city = row.winner_city or current.city
             current.bundesland = row.winner_bundesland or current.bundesland
             current.country = row.winner_country or current.country
+    for profile in metrics.values():
+        profile.size_tier = size_tier_for(
+            wins=profile.wins_count,
+            total_value=profile.total_value,
+            states=len(profile.state_counts),
+            settings=settings,
+        )
     return metrics
 
 
@@ -1174,7 +1183,7 @@ def _language_block(
     english_lines = [
         f"Dear {award.winner_name} team,",
         "",
-        f"Congratulations on winning the contract for À¢Ã¢â€šÂ¬Ã…“{award.title or reference}À¢Ã¢â€šÂ¬Ã‚Â "
+        f"Congratulations on winning the contract for “{award.title or reference}” "
         f"({reference}) awarded by {authority}"
         + (f" on {date_text}" if date_text else "")
         + f". We wish you every success with the project in {state}.",
@@ -1493,44 +1502,43 @@ class AwardIntelligenceService:
         size_tier: str | None = None,
     ) -> tuple[dict[str, WinnerMetrics], int, Decimal, list[AwardedContract]]:
         rows = await self.repository.all_awards(filters)
-        metrics = _aggregate(rows)
+        metrics = _aggregate(rows, self.settings)
         overall_rows = await self.repository.rows_for_winner_keys(list(metrics))
-        overall = _aggregate(overall_rows)
-        total_tenders = len(rows)
-        total_value = sum((row.awarded_value_net or Decimal("0.00") for row in rows), start=Decimal("0.00"))
+        overall = _aggregate(overall_rows, self.settings)
         for key, profile in metrics.items():
             global_profile = overall.get(key)
             if global_profile is not None:
                 profile.overall_wins = global_profile.wins_count
                 profile.overall_value = global_profile.total_value
                 profile.overall_states = set(global_profile.state_counts)
-                profile.size_tier = size_tier_for(
-                    wins=global_profile.wins_count,
-                    total_value=global_profile.total_value,
-                    states=len(global_profile.state_counts),
-                    settings=self.settings,
-                )
+                profile.size_tier = global_profile.size_tier
             else:
                 profile.overall_wins = profile.wins_count
                 profile.overall_value = profile.total_value
                 profile.overall_states = set(profile.state_counts)
-                profile.size_tier = size_tier_for(
-                    wins=profile.wins_count,
-                    total_value=profile.total_value,
-                    states=len(profile.state_counts),
-                    settings=self.settings,
-                )
+        if size_tier:
+            metrics = {
+                key: profile for key, profile in metrics.items() if profile.size_tier.value == size_tier
+            }
+        allowed_keys = set(metrics)
+        filtered_rows = [
+            row
+            for row in rows
+            if (row.winner_normalized_key or normalize_winner_key(row.winner_name)) in allowed_keys
+        ]
+        total_tenders = len(filtered_rows)
+        total_value = sum(
+            (profile.total_value for profile in metrics.values()),
+            start=Decimal("0.00"),
+        )
+        for profile in metrics.values():
             profile.win_share_count_pct = (
                 round(profile.wins_count / total_tenders * 100, 1) if total_tenders else 0.0
             )
             profile.win_share_value_pct = (
                 round(float(profile.total_value) / float(total_value) * 100, 1) if total_value else 0.0
             )
-        if size_tier:
-            metrics = {
-                key: profile for key, profile in metrics.items() if profile.size_tier.value == size_tier
-            }
-        return metrics, total_tenders, total_value, rows
+        return metrics, total_tenders, total_value, filtered_rows
 
     async def winners(
         self,
@@ -1562,7 +1570,7 @@ class AwardIntelligenceService:
         state_values: defaultdict[str, Decimal] = defaultdict(Decimal)
         allowed_keys = set(metrics)
         for row in rows:
-            if row.winner_normalized_key not in allowed_keys:
+            if (row.winner_normalized_key or normalize_winner_key(row.winner_name)) not in allowed_keys:
                 continue
             state = row.winner_bundesland or "Unbekannt"
             state_counts[state] += 1
@@ -1617,18 +1625,27 @@ class AwardIntelligenceService:
                 offset=offset,
             )
             total = await self.repository.count_awards(filters)
-            keys = {row.winner_normalized_key for row in rows}
-            overall = _aggregate(await self.repository.rows_for_winner_keys(list(keys)))
+            keys = {row.winner_normalized_key or normalize_winner_key(row.winner_name) for row in rows}
+            overall = _aggregate(
+                await self.repository.rows_for_winner_keys(list(keys)),
+                self.settings,
+            )
             items = [
                 _award_payload(
                     row,
                     size_tier=overall.get(
-                        row.winner_normalized_key,
-                        WinnerMetrics(key=row.winner_normalized_key, name=row.winner_name),
+                        row.winner_normalized_key or normalize_winner_key(row.winner_name),
+                        WinnerMetrics(
+                            key=row.winner_normalized_key or normalize_winner_key(row.winner_name),
+                            name=row.winner_name,
+                        ),
                     ).size_tier,
                     overall_wins=overall.get(
-                        row.winner_normalized_key,
-                        WinnerMetrics(key=row.winner_normalized_key, name=row.winner_name),
+                        row.winner_normalized_key or normalize_winner_key(row.winner_name),
+                        WinnerMetrics(
+                            key=row.winner_normalized_key or normalize_winner_key(row.winner_name),
+                            name=row.winner_name,
+                        ),
                     ).wins_count,
                 )
                 for row in rows
@@ -1637,14 +1654,20 @@ class AwardIntelligenceService:
 
         rows = await self.repository.all_awards(filters)
         overall = _aggregate(
-            await self.repository.rows_for_winner_keys(list({row.winner_normalized_key for row in rows}))
+            await self.repository.rows_for_winner_keys(
+                list({row.winner_normalized_key or normalize_winner_key(row.winner_name) for row in rows})
+            ),
+            self.settings,
         )
         filtered = [
             row
             for row in rows
             if overall.get(
-                row.winner_normalized_key,
-                WinnerMetrics(key=row.winner_normalized_key, name=row.winner_name),
+                row.winner_normalized_key or normalize_winner_key(row.winner_name),
+                WinnerMetrics(
+                    key=row.winner_normalized_key or normalize_winner_key(row.winner_name),
+                    name=row.winner_name,
+                ),
             ).size_tier.value
             == size_tier
         ]
@@ -1653,8 +1676,20 @@ class AwardIntelligenceService:
         items = [
             _award_payload(
                 row,
-                size_tier=overall[row.winner_normalized_key].size_tier,
-                overall_wins=overall[row.winner_normalized_key].wins_count,
+                size_tier=overall.get(
+                    row.winner_normalized_key or normalize_winner_key(row.winner_name),
+                    WinnerMetrics(
+                        key=row.winner_normalized_key or normalize_winner_key(row.winner_name),
+                        name=row.winner_name,
+                    ),
+                ).size_tier,
+                overall_wins=overall.get(
+                    row.winner_normalized_key or normalize_winner_key(row.winner_name),
+                    WinnerMetrics(
+                        key=row.winner_normalized_key or normalize_winner_key(row.winner_name),
+                        name=row.winner_name,
+                    ),
+                ).wins_count,
             )
             for row in page
         ]
@@ -1692,7 +1727,7 @@ class AwardIntelligenceService:
         )
         wins = await self.repository.count_awards_for_winner(award.winner_normalized_key)
         winner_rows = await self.repository.rows_for_winner_keys([award.winner_normalized_key])
-        winner_profile = _aggregate(winner_rows).get(award.winner_normalized_key)
+        winner_profile = _aggregate(winner_rows, self.settings).get(award.winner_normalized_key)
         if winner_profile is not None:
             wins = winner_profile.wins_count
             tier = size_tier_for(

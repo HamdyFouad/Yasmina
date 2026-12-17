@@ -565,6 +565,21 @@ def test_sales_users_only_see_their_own_tenders() -> None:
         assert document.status_code == 403
 
 
+def test_sales_viewer_can_read_other_owners_tenders() -> None:
+    client, repository, _, settings = make_client(owner="sales-b")
+    headers = auth(settings, "sales-a", [Role.SALES, Role.VIEWER])
+    with client:
+        listed = client.get("/api/v1/tenders", headers=headers)
+        assert listed.status_code == 200, listed.text
+        detail = client.get(f"/api/v1/tenders/{repository.stored.tender.id}", headers=headers)
+        assert detail.status_code == 200, detail.text
+        document = client.get(
+            f"/api/v1/tenders/{repository.stored.tender.id}/document",
+            headers=headers,
+        )
+        assert document.status_code == 200, document.text
+
+
 def test_viewer_can_read_tenders_and_documents() -> None:
     client, repository, _, settings = make_client(owner="sales-b")
     headers = auth(settings, "viewer-user", [Role.VIEWER])

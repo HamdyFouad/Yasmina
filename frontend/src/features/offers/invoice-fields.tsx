@@ -121,11 +121,16 @@ export function validateInvoiceForm(values: InvoiceFormValues): InvoiceErrors {
   } else if (Number.isNaN(Date.parse(`${values.dueDate}T00:00:00`))) {
     errors.dueDate = 'Choose a valid due date.'
   }
-  if (
-    values.issueDate.trim().length > 0 &&
-    Number.isNaN(Date.parse(`${values.issueDate.trim()}T00:00:00`))
-  ) {
+  const issueDate = values.issueDate.trim()
+  if (issueDate.length > 0 && Number.isNaN(Date.parse(`${issueDate}T00:00:00`))) {
     errors.issueDate = 'Choose a valid issue date or leave it empty.'
+  } else if (
+    issueDate.length > 0 &&
+    values.dueDate.length > 0 &&
+    errors.dueDate === undefined &&
+    Date.parse(`${issueDate}T00:00:00`) > Date.parse(`${values.dueDate}T00:00:00`)
+  ) {
+    errors.dueDate = 'Due date must be on or after the issue date.'
   }
   if (values.iban.replace(/\s+/g, '').length > 34) {
     errors.iban = 'The IBAN must be 34 characters or fewer.'

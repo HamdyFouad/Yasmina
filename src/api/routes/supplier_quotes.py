@@ -49,7 +49,7 @@ def _is_sales_only(principal: Principal) -> bool:
 
 
 def _ensure_tender_access(tender: StoredTender, principal: Principal, action: str = "read") -> None:
-    if _is_sales_only(principal) and tender.tender.owner != principal.sub:
+    if _is_sales_only(principal) and tender.tender.owner is not None and tender.tender.owner != principal.sub:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"sales users may only {action} quotes for their own tenders",

@@ -179,6 +179,13 @@ class FakeOfferRepository:
                 return StoredOffer(offer=offer, created=False)
         return None
 
+    async def save(self, offer: CustomerOffer, *, commit: bool = True) -> StoredOffer:
+        created = not any(item.id == offer.id for item in self.offers)
+        self.offers = [offer if item.id == offer.id else item for item in self.offers]
+        if created:
+            self.offers.append(offer)
+        return StoredOffer(offer=offer, created=created)
+
     async def list(
         self,
         *,
@@ -324,6 +331,16 @@ def test_create_invoice_from_an_approved_offer(api: Any) -> None:
     assert body["events"][0]["event_type"] == "ISSUED"
     assert any(name.endswith(".xml") for name in api.storage.objects)
     assert any(name.endswith(".pdf") for name in api.storage.objects)
+    invoice_id = body["invoice"]["id"]
+    for document_format in ("xrechnung", "zugferd"):
+        assert body["artifacts"][document_format]["download_url"] == (
+            f"/api/v1/invoices/{invoice_id}/documents/{document_format}"
+        )
+    persisted_offer = api.offers.offers[0]
+    assert set(persisted_offer.invoice_artifacts) == {"xrechnung", "zugferd"}
+    assert persisted_offer.invoice_artifacts["xrechnung"]["download_url"].endswith(
+        f"/api/v1/invoices/{invoice_id}/documents/xrechnung"
+    )
     assert api.audit.events[-1]["event_type"] is not None
     assert api.audit.events[-1]["event_type"].value == "INVOICE_ISSUED"
 
@@ -399,6 +416,13 @@ def test_create_invoice_allows_reissue_after_cancellation(api: Any) -> None:
     assert reissued.status_code == 201, reissued.text
     assert reissued.json()["invoice"]["invoice_number"] == "INV-2026-0002"
     assert any(name.startswith("invoices/") for name in api.storage.objects)
+    reissued_id = reissued.json()["invoice"]["id"]
+    reissued_artifacts = reissued.json()["artifacts"]
+    for document_format in ("xrechnung", "zugferd"):
+        artifact = reissued_artifacts[document_format]
+        assert artifact["download_url"] == (f"/api/v1/invoices/{reissued_id}/documents/{document_format}")
+        assert "INV-2026-0002" in artifact["object_name"]
+    assert set(api.offers.offers[0].invoice_artifacts) == {"xrechnung", "zugferd"}
 
 
 def test_create_invoice_enforces_offer_ownership(api: Any) -> None:

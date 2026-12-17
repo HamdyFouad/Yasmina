@@ -113,21 +113,24 @@ class AuditService:
                 .first()
             )
             prev_hash = previous.entry_hash if previous is not None else None
+            stored_actor = actor[:128]
+            stored_entity_type = entity_type[:64]
+            stored_entity_id = entity_id[:64]
             entry_hash = audit_entry_hash(
                 occurred_at=occurred_at,
                 event_type=event_type,
-                actor=actor,
-                entity_type=entity_type,
-                entity_id=entity_id,
+                actor=stored_actor,
+                entity_type=stored_entity_type,
+                entity_id=stored_entity_id,
                 payload=payload,
                 prev_hash=prev_hash,
             )
             entry = AuditLog(
                 occurred_at=occurred_at,
                 event_type=event_type,
-                actor=actor[:128],
-                entity_type=entity_type[:64],
-                entity_id=entity_id[:64],
+                actor=stored_actor,
+                entity_type=stored_entity_type,
+                entity_id=stored_entity_id,
                 payload=_jsonable(payload),
                 prev_hash=prev_hash,
                 entry_hash=entry_hash,

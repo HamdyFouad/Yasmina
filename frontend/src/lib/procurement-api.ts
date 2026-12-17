@@ -47,6 +47,13 @@ export async function fetchPurchaseOrders(params: {
   return response.data
 }
 
+export async function fetchPurchaseOrder(purchaseOrderId: string): Promise<PurchaseOrder> {
+  const response = await api.get<PurchaseOrderResponse>(
+    `/procurement/purchase-orders/${encodeURIComponent(purchaseOrderId)}`,
+  )
+  return response.data.purchase_order
+}
+
 export async function createPurchaseOrder(
   payload: PurchaseOrderCreateRequest,
 ): Promise<PurchaseOrder> {
@@ -113,6 +120,13 @@ export async function fetchSupplierInvoices(params: {
     },
   })
   return response.data
+}
+
+export async function fetchSupplierInvoice(invoiceId: string): Promise<SupplierInvoice> {
+  const response = await api.get<SupplierInvoiceResponse>(
+    `/procurement/supplier-invoices/${encodeURIComponent(invoiceId)}`,
+  )
+  return response.data.supplier_invoice
 }
 
 export async function createSupplierInvoice(

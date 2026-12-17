@@ -511,6 +511,38 @@ def test_send_purchase_order_by_smtp_attaches_the_pdf() -> None:
     assert audit.entries[-1]["event_type"].value == "PO_SENT"
 
 
+def test_send_purchase_order_explicit_zoho_returns_503_when_unconfigured() -> None:
+    client, repo, audit = make_client()
+    with client:
+        response = client.post(
+            f"/api/v1/procurement/purchase-orders/{PO_ID}/send",
+            json={"transport": "email", "channel": "zoho"},
+            headers=ADMIN,
+        )
+
+    assert response.status_code == 503, response.text
+    assert "Zoho Mail is unavailable" in response.json()["detail"]
+    assert repo.transitioned_to is None
+    assert repo.smtp.orders == []  # type: ignore[attr-defined]
+    assert audit.entries == []
+
+
+def test_supplier_invoice_accepts_delivery_date_before_invoice_date() -> None:
+    client, repo, _ = make_client()
+    payload = {
+        **invoice_payload(),
+        "delivery_date": "2026-02-05",
+    }
+    with client:
+        response = client.post(
+            "/api/v1/procurement/supplier-invoices",
+            json=payload,
+            headers=ADMIN,
+        )
+    assert response.status_code == 201, response.text
+    assert repo.created_invoice is True
+
+
 def test_supplier_invoice_variance_can_be_approved_and_rejected() -> None:
     client, repo, audit = make_client()
     with client:

@@ -105,6 +105,7 @@ def invoice(
     paid_amount: Decimal,
     due_date: date,
     owner: str | None = None,
+    credited_amount: Decimal = Decimal("0.00"),
 ) -> Invoice:
     vat = (total_net * Decimal("0.19")).quantize(Decimal("0.01"))
     return Invoice(
@@ -130,7 +131,7 @@ def invoice(
         total_vat=vat,
         total_gross=total_net + vat,
         paid_amount=paid_amount,
-        credited_amount=Decimal("0.00"),
+        credited_amount=credited_amount,
     )
 
 
@@ -303,6 +304,65 @@ async def test_reporting_aging_includes_standalone_invoices_and_owner_scope() ->
             await session.execute(delete(Invoice).where(Invoice.id.in_(invoice_ids)))
             await session.commit()
     finally:
+        await dispose_engine()
+
+
+async def test_reporting_aging_paid_overdue_and_gross_with_partials_and_credits() -> None:
+    factory = get_session_factory(settings())
+    today = date.today()
+    suffix = datetime.now(UTC).strftime("%H%M%S")
+    sequence = 5000 + (int(suffix) % 1000)
+    owner = f"credit-owner-{suffix}"
+    try:
+        async with factory() as session:
+            partial_paid = invoice(
+                offer_id=None,
+                number=sequence,
+                status=InvoiceStatus.PARTIALLY_PAID,
+                total_net=Decimal("100.00"),
+                paid_amount=Decimal("50.00"),
+                due_date=today - timedelta(days=10),
+                owner=owner,
+            )
+            partial_credit = invoice(
+                offer_id=None,
+                number=sequence + 1,
+                status=InvoiceStatus.PARTIALLY_CREDITED,
+                total_net=Decimal("100.00"),
+                paid_amount=Decimal("0.00"),
+                credited_amount=Decimal("19.00"),
+                due_date=today - timedelta(days=20),
+                owner=owner,
+            )
+            cancelled = invoice(
+                offer_id=None,
+                number=sequence + 2,
+                status=InvoiceStatus.CANCELLED,
+                total_net=Decimal("50.00"),
+                paid_amount=Decimal("0.00"),
+                due_date=today - timedelta(days=30),
+                owner=owner,
+            )
+            session.add_all([partial_paid, partial_credit, cancelled])
+            await session.flush()
+            await session.commit()
+
+        async with factory() as session:
+            repository = ReportingRepository(session)
+            aging = await repository.aging(owner=owner, today=today)
+            summary = await repository.summary(owner=owner)
+
+            assert aging.invoice_count == 2
+            assert aging.paid_total == Decimal("50.00")
+            assert aging.overdue_total == Decimal("169.00")
+            assert aging.outstanding_total == Decimal("169.00")
+            assert summary.gross_invoiced == Decimal("219.00")
+            assert summary.outstanding == Decimal("169.00")
+            assert summary.overdue_amount == Decimal("169.00")
+    finally:
+        async with factory() as session:
+            await session.execute(delete(Invoice).where(Invoice.owner == owner))
+            await session.commit()
         await dispose_engine()
 
 

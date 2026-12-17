@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Loader2, Mail, Save, Send, X } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -32,6 +32,7 @@ export function OutreachDraftDialog({
 }) {
   const dialogRef = React.useRef<HTMLDialogElement>(null)
   const titleId = React.useId()
+  const queryClient = useQueryClient()
   const [recipient, setRecipient] = React.useState(initial.recipient_email)
   const [subject, setSubject] = React.useState(initial.subject)
   const [body, setBody] = React.useState(initial.body)
@@ -91,10 +92,16 @@ export function OutreachDraftDialog({
         recipient_email: recipient,
         subject,
         body,
+        language,
         confirm: true,
       }),
-    onSuccess: () => {
+    onSuccess: async () => {
       toast.success('Outreach e-mail sent', { description: 'The draft was marked as sent.' })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['market-winners'] }),
+        queryClient.invalidateQueries({ queryKey: ['market-awards'] }),
+        queryClient.invalidateQueries({ queryKey: ['market-analytics'] }),
+      ])
       dialogRef.current?.close()
     },
     onError: (error) => {

@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.enums import EmailAccountStatus, EmailDirection, EmailProvider
@@ -454,6 +454,7 @@ class EmailMessageRepository:
         direction: EmailDirection | None = None,
         supplier_replies: bool = False,
         linked_only: bool = False,
+        unlinked_only: bool = False,
         message_id: UUID | None = None,
     ) -> Select[Any]:
         statement = (
@@ -474,7 +475,9 @@ class EmailMessageRepository:
         if message_id is not None:
             statement = statement.where(EmailMessage.id == message_id)
         if account_id is not None:
-            statement = statement.where(EmailMessage.account_id == account_id)
+            statement = statement.where(
+                or_(EmailMessage.account_id == account_id, EmailMessage.account_id.is_(None))
+            )
         if tender_id is not None:
             statement = statement.where(EmailMessage.matched_tender_id == tender_id)
         if direction is not None:
@@ -487,6 +490,11 @@ class EmailMessageRepository:
             )
         if linked_only:
             statement = statement.where(EmailMessage.matched_tender_id.is_not(None))
+        if unlinked_only:
+            statement = statement.where(
+                EmailMessage.direction == EmailDirection.INBOUND,
+                EmailMessage.matched_tender_id.is_(None),
+            )
         return cast(Select[Any], statement)
 
     async def list_messages(
@@ -497,6 +505,7 @@ class EmailMessageRepository:
         direction: EmailDirection | None = None,
         supplier_replies: bool = False,
         linked_only: bool = False,
+        unlinked_only: bool = False,
         message_id: UUID | None = None,
         limit: int = 50,
         offset: int = 0,
@@ -508,6 +517,7 @@ class EmailMessageRepository:
                 direction=direction,
                 supplier_replies=supplier_replies,
                 linked_only=linked_only,
+                unlinked_only=unlinked_only,
                 message_id=message_id,
             )
             .order_by(EmailMessage.received_at.desc(), EmailMessage.created_at.desc())
@@ -565,6 +575,7 @@ class EmailMessageRepository:
         direction: EmailDirection | None = None,
         supplier_replies: bool = False,
         linked_only: bool = False,
+        unlinked_only: bool = False,
     ) -> int:
         statement = self._statement(
             account_id=account_id,
@@ -572,6 +583,7 @@ class EmailMessageRepository:
             direction=direction,
             supplier_replies=supplier_replies,
             linked_only=linked_only,
+            unlinked_only=unlinked_only,
         ).subquery()
         return int((await self.session.execute(select(func.count()).select_from(statement))).scalar_one())
 

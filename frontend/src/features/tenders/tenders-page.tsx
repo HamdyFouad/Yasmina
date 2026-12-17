@@ -140,6 +140,15 @@ export function TendersPage() {
   const tenderParam = searchParams.get('tender')
   const activeTenderId = selectedId ?? (tenderParam && tenderParam.length > 0 ? tenderParam : null)
 
+  const clearTenderSheet = (): void => {
+    setSelectedId(null)
+    if (searchParams.has('tender')) {
+      const next = new URLSearchParams(searchParams)
+      next.delete('tender')
+      setSearchParams(next, { replace: true })
+    }
+  }
+
   const cpvRegistry = useQuery({
     queryKey: ['cpv-categories'],
     queryFn: fetchCpvCategories,
@@ -674,30 +683,25 @@ export function TendersPage() {
         tenderId={activeTenderId}
         onOpenChange={(open) => {
           if (!open) {
-            setSelectedId(null)
-            if (searchParams.has('tender')) {
-              const next = new URLSearchParams(searchParams)
-              next.delete('tender')
-              setSearchParams(next, { replace: true })
-            }
+            clearTenderSheet()
           }
         }}
         onCreateOffer={(tender) => {
-          setSelectedId(null)
+          clearTenderSheet()
           setOfferTender(tender)
         }}
         onAddQuote={(tender) => {
-          setSelectedId(null)
+          clearTenderSheet()
           setQuotePrefill(null)
           setQuoteTender(tender)
         }}
         onUseMatch={(tender, prefill) => {
-          setSelectedId(null)
+          clearTenderSheet()
           setQuotePrefill(prefill)
           setQuoteTender(tender)
         }}
         onDispatchRfq={(tender) => {
-          setSelectedId(null)
+          clearTenderSheet()
           setRfqTender(tender)
         }}
       />

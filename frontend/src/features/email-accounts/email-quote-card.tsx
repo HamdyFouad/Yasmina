@@ -85,7 +85,7 @@ function LinkEmailToTenderDialog({
         queryClient.invalidateQueries({ queryKey: ['tender'] }),
         queryClient.invalidateQueries({ queryKey: ['tenders'] }),
         queryClient.invalidateQueries({ queryKey: ['offers'] }),
-        queryClient.invalidateQueries({ queryKey: ['notifications'] }),
+        queryClient.invalidateQueries({ queryKey: ['ops', 'notifications'] }),
       ])
       onClose()
     },
@@ -225,7 +225,7 @@ export function EmailQuoteCard({ message }: { message: EmailMessage }) {
         queryClient.invalidateQueries({ queryKey: ['tender'] }),
         queryClient.invalidateQueries({ queryKey: ['tenders'] }),
         queryClient.invalidateQueries({ queryKey: ['offers'] }),
-        queryClient.invalidateQueries({ queryKey: ['notifications'] }),
+        queryClient.invalidateQueries({ queryKey: ['ops', 'notifications'] }),
       ])
     },
     onError: (error) => {

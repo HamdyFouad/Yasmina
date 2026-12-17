@@ -108,6 +108,39 @@ def test_audit_hash_is_deterministic_and_order_independent() -> None:
     assert len(first) == 64
 
 
+def test_audit_service_truncates_columns_before_hashing() -> None:
+    session = FakeSession(None)
+    actor = "a" * 200
+    entity_type = "e" * 100
+    entity_id = "i" * 100
+
+    entry = asyncio.run(
+        AuditService(session).append(
+            event_type=AuditEventType.CLAMAV_SCAN_CLEAN,
+            actor=actor,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            payload={"source": "truncate-test"},
+        )
+    )
+
+    assert len(entry.actor) == 128
+    assert len(entry.entity_type) == 64
+    assert len(entry.entity_id) == 64
+    assert entry.actor == actor[:128]
+    assert entry.entity_type == entity_type[:64]
+    assert entry.entity_id == entity_id[:64]
+    assert entry.entry_hash == audit_entry_hash(
+        occurred_at=entry.occurred_at,
+        event_type=AuditEventType.CLAMAV_SCAN_CLEAN,
+        actor=entry.actor,
+        entity_type=entry.entity_type,
+        entity_id=entry.entity_id,
+        payload={"source": "truncate-test"},
+        prev_hash=entry.prev_hash,
+    )
+
+
 def test_audit_hash_changes_with_chain_and_payload() -> None:
     base = dict(
         occurred_at=datetime(2026, 1, 15, 9, 0, tzinfo=UTC),

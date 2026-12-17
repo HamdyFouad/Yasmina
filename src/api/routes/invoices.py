@@ -50,7 +50,7 @@ from src.repositories.invoice_repository import (
     InvoiceRepositoryError,
     StoredInvoice,
 )
-from src.repositories.offer_repository import OfferRepository
+from src.repositories.offer_repository import OfferRepository, OfferRepositoryError
 from src.repositories.quotation_sync_repository import QuotationSyncJobRepository
 from src.services.audit_service import AuditService, AuditServiceError
 from src.services.credit_note_documents import generate_credit_note_documents
@@ -102,6 +102,12 @@ def _authorize_offer(offer: Any, principal: Principal) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="sales users may only invoice their own offers",
         )
+
+
+def _status_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    return str(getattr(value, "value", value))
 
 
 def _stored_object_name(invoice: StoredInvoice, document_format: str) -> str | None:
@@ -217,6 +223,24 @@ async def create_invoice(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
         ) from exc
+
+    if offer is not None:
+        try:
+            await offers.save(
+                offer.offer.model_copy(
+                    update={
+                        "invoice_artifacts": {
+                            **dict(offer.offer.invoice_artifacts),
+                            **dict(artifacts),
+                        }
+                    }
+                )
+            )
+        except OfferRepositoryError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"invoice issued but offer artifact persistence failed: {exc}",
+            ) from exc
 
     stored_buyer = getattr(stored.invoice, "buyer", None)
     buyer_name = getattr(stored_buyer, "name", None) or (
@@ -458,6 +482,7 @@ async def record_invoice_payment(
     settings: Settings = Depends(get_app_settings),
     repository: InvoiceRepository = Depends(get_invoice_repository),
     sync_jobs: QuotationSyncJobRepository = Depends(get_quotation_sync_repository),
+    audit: AuditService = Depends(get_audit_service),
     principal: Principal = Depends(require_roles(Role.ADMIN)),
 ) -> dict[str, Any]:
     try:
@@ -496,6 +521,29 @@ async def record_invoice_payment(
             "invoice_id": str(invoice_id),
         },
     )
+    try:
+        await audit.append(
+            event_type=AuditEventType.INVOICE_PAYMENT_RECORDED,
+            actor=principal.sub,
+            entity_type="invoice",
+            entity_id=str(invoice_id),
+            payload={
+                "invoice_number": invoice.invoice.invoice_number,
+                "amount": format(payload.amount, "f"),
+                "reference": payload.reference,
+                "status": _status_text(getattr(invoice, "status", None)),
+                "paid_amount": (
+                    format(invoice.paid_amount, "f")
+                    if getattr(invoice, "paid_amount", None) is not None
+                    else None
+                ),
+            },
+        )
+    except AuditServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"payment recorded but audit logging failed: {exc}",
+        ) from exc
     return {
         "invoice": invoice.as_dict(),
         "events": events,
@@ -508,6 +556,7 @@ async def cancel_invoice(
     invoice_id: UUID,
     payload: InvoiceCancelPayload,
     repository: InvoiceRepository = Depends(get_invoice_repository),
+    audit: AuditService = Depends(get_audit_service),
     principal: Principal = Depends(require_roles(Role.ADMIN)),
 ) -> dict[str, Any]:
     try:
@@ -520,6 +569,23 @@ async def cancel_invoice(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
+        ) from exc
+    try:
+        await audit.append(
+            event_type=AuditEventType.INVOICE_CANCELLED,
+            actor=principal.sub,
+            entity_type="invoice",
+            entity_id=str(invoice_id),
+            payload={
+                "invoice_number": invoice.invoice.invoice_number,
+                "reason": payload.reason,
+                "status": _status_text(getattr(invoice, "status", None)),
+            },
+        )
+    except AuditServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"invoice cancelled but audit logging failed: {exc}",
         ) from exc
     return {
         "invoice": invoice.as_dict(),
@@ -536,6 +602,7 @@ async def email_invoice(
     storage: MinioObjectStorage = Depends(get_object_storage),
     settings: Settings = Depends(get_app_settings),
     email_service: EmailAccountService = Depends(get_email_account_service),
+    audit: AuditService = Depends(get_audit_service),
     principal: Principal = Depends(require_roles(Role.ADMIN)),
 ) -> dict[str, Any]:
     invoice = await repository.get_by_id(invoice_id)
@@ -664,6 +731,26 @@ async def email_invoice(
         recipient=recipient,
         artifacts=list(object_names.values()),
     )
+    try:
+        await audit.append(
+            event_type=AuditEventType.INVOICE_EMAILED,
+            actor=principal.sub,
+            entity_type="invoice",
+            entity_id=str(invoice_id),
+            payload={
+                "invoice_number": updated.invoice.invoice_number,
+                "recipient": recipient,
+                "channel": channel,
+                "cc_emails": list(cc_emails),
+                "subject": subject,
+                "artifacts": list(object_names.values()),
+            },
+        )
+    except AuditServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"invoice e-mail sent but audit logging failed: {exc}",
+        ) from exc
     return {
         "invoice": updated.as_dict(),
         "events": await repository.events(invoice_id),
@@ -686,6 +773,7 @@ async def generate_invoice_credit(
     invoices: InvoiceRepository = Depends(get_invoice_repository),
     storage: MinioObjectStorage = Depends(get_object_storage),
     sync_jobs: QuotationSyncJobRepository = Depends(get_quotation_sync_repository),
+    audit: AuditService = Depends(get_audit_service),
     principal: Principal = Depends(require_roles(Role.ADMIN)),
 ) -> dict[str, Any]:
     original_invoice = await invoices.get_by_id(invoice_id)
@@ -747,6 +835,26 @@ async def generate_invoice_credit(
             "amount": str(credit_gross) if credit_gross is not None else None,
         },
     )
+    try:
+        await audit.append(
+            event_type=AuditEventType.INVOICE_CREDITED,
+            actor=principal.sub,
+            entity_type="invoice",
+            entity_id=str(invoice_id),
+            payload={
+                "invoice_number": invoice.invoice.invoice_number if invoice is not None else None,
+                "credit_note_id": str(credit_note.id),
+                "credit_note_number": credit_note_number,
+                "amount": str(credit_gross) if credit_gross is not None else None,
+                "reason": payload.reason,
+                "status": _status_text(getattr(invoice, "status", None)) if invoice is not None else None,
+            },
+        )
+    except AuditServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"credit note issued but audit logging failed: {exc}",
+        ) from exc
     return {
         "credit_note": credit_note.as_dict(),
         "invoice": invoice.as_dict() if invoice is not None else None,

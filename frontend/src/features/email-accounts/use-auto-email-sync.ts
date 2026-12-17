@@ -52,8 +52,9 @@ export function useAutoEmailSync(enabled: boolean): void {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['email-accounts'] }),
         queryClient.invalidateQueries({ queryKey: ['email-messages'] }),
+        queryClient.invalidateQueries({ queryKey: ['supplier-quotes'] }),
         queryClient.invalidateQueries({ queryKey: ['offers'] }),
-        queryClient.invalidateQueries({ queryKey: ['notifications'] }),
+        queryClient.invalidateQueries({ queryKey: ['ops', 'notifications'] }),
       ])
     },
   })

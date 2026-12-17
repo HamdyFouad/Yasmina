@@ -192,6 +192,13 @@ async def dispatch_rfq(
         tender = stored.tender
         persisted_tender_id = stored.tender.id
 
+    if payload.private_purchase_id is not None:
+        audit_entity_type = "private_opportunity"
+        audit_entity_id = str(payload.private_purchase_id)
+    else:
+        audit_entity_type = "tender"
+        audit_entity_id = str(tender.id)
+
     request_hash = _request_hash(payload.model_dump(mode="json"))
     record, created = await repository.reserve(
         key=key,
@@ -294,18 +301,18 @@ async def dispatch_rfq(
                     response_deadline=payload.response_deadline,
                     notes=payload.notes,
                 )
-                if persisted_tender_id is not None:
-                    logged = await email_accounts.record_outbound_message(
-                        from_email=sender_email,
-                        from_name=settings.smtp_from_name,
-                        to_emails=(str(supplier.email),),
-                        subject=str(rfq_message["Subject"]),
-                        body_text=rfq_message.get_content(),
-                        tender_id=persisted_tender_id,
-                        actor=principal.sub,
-                        channel="smtp",
-                    )
-                    logged_message_ids.append(str(logged.provider_message_id))
+                logged = await email_accounts.record_outbound_message(
+                    from_email=sender_email,
+                    from_name=settings.smtp_from_name,
+                    to_emails=(str(supplier.email),),
+                    subject=str(rfq_message["Subject"]),
+                    body_text=rfq_message.get_content(),
+                    tender_id=persisted_tender_id,
+                    private_purchase_id=payload.private_purchase_id,
+                    actor=principal.sub,
+                    channel="smtp",
+                )
+                logged_message_ids.append(str(logged.provider_message_id))
             except Exception as exc:  # the SMTP delivery already succeeded
                 logger.warning(
                     "SMTP RFQ to %s sent but outbound message copy could not be stored: %s",
@@ -407,8 +414,8 @@ async def dispatch_rfq(
         await audit.append(
             event_type=AuditEventType.RFQ_DISPATCHED,
             actor=principal.sub,
-            entity_type="tender",
-            entity_id=str(tender.id),
+            entity_type=audit_entity_type,
+            entity_id=audit_entity_id,
             payload=audit_payload,
         )
     except AuditServiceError as exc:  # the dispatch is already gone; do not retry it here

@@ -677,7 +677,7 @@ async def notifications(
 @api_router.get("/summary")
 async def dashboard_summary(
     repository: OpsRepository = Depends(get_ops_repository),
-    principal: Principal = Depends(require_roles(Role.ADMIN, Role.VIEWER, Role.SALES)),
+    principal: Principal = Depends(require_roles(Role.ADMIN, Role.VIEWER, Role.SALES, Role.APPROVER)),
 ) -> dict[str, object]:
     """Counts and monetary aggregates used by the dashboard KPI cards."""
 
@@ -767,7 +767,7 @@ async def retry_outbox_job(
 @api_router.get("/outbox-status")
 async def outbox_status(
     repository: QuotationSyncJobRepository = Depends(get_quotation_sync_repository),
-    _: Principal = Depends(require_roles(Role.ADMIN, Role.VIEWER)),
+    _: Principal = Depends(require_roles(Role.ADMIN, Role.VIEWER, Role.APPROVER)),
 ) -> dict[str, object]:
     """ERPNext outbox counts per status and document type for the dashboard."""
 

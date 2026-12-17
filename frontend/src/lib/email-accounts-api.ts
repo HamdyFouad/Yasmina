@@ -82,6 +82,7 @@ export interface EmailMessageQuery {
   direction?: 'inbound' | 'outbound' | undefined
   supplierReplies?: boolean | undefined
   linked?: boolean | undefined
+  unlinked?: boolean | undefined
   limit?: number | undefined
   offset?: number | undefined
 }
@@ -95,8 +96,9 @@ export async function fetchEmailMessages(
   if (query.direction) params.direction = query.direction
   if (query.supplierReplies) params.supplier_replies = true
   if (query.linked) params.linked = true
+  if (query.unlinked) params.unlinked = true
   if (query.limit) params.limit = query.limit
-  if (query.offset) params.offset = query.offset
+  if (query.offset !== undefined) params.offset = query.offset
   const response = await api.get<EmailMessagesResponse>('/email-accounts/messages', { params })
   return response.data
 }

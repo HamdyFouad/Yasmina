@@ -239,27 +239,31 @@ export function CompanyProfilePage() {
     },
   })
 
-  const applyPreset = (stage: CompanyStage): void => {
-    if (form === null || profile.data === undefined) {
+  const updateFields = (patch: Partial<CompanyProfileInput>): void => {
+    if (profile.data === undefined) {
       return
     }
-    setDraft({
-      version: profile.data.profile.version,
-      form: { ...form, company_stage: stage, ...PRESETS[stage] },
-    })
+    const version = profile.data.profile.version
+    setDraft((previous) => ({
+      version,
+      form: {
+        ...(previous !== null && previous.version === version
+          ? previous.form
+          : profileToForm(profile.data.profile)),
+        ...patch,
+      },
+    }))
+  }
+
+  const applyPreset = (stage: CompanyStage): void => {
+    updateFields({ company_stage: stage, ...PRESETS[stage] })
   }
 
   const update = <K extends keyof CompanyProfileInput>(
     key: K,
     value: CompanyProfileInput[K],
   ): void => {
-    if (form === null || profile.data === undefined) {
-      return
-    }
-    setDraft({
-      version: profile.data.profile.version,
-      form: { ...form, [key]: value },
-    })
+    updateFields({ [key]: value } as Pick<CompanyProfileInput, K>)
   }
 
   if (profile.isLoading || form === null) {
@@ -411,10 +415,12 @@ export function CompanyProfilePage() {
                       checked={form.has_public_sector_references}
                       disabled={!canEdit}
                       onChange={(event) => {
-                        update('has_public_sector_references', event.target.checked)
-                        if (!event.target.checked) {
-                          update('reference_count', 0)
-                        }
+                        const checked = event.target.checked
+                        updateFields(
+                          checked
+                            ? { has_public_sector_references: true }
+                            : { has_public_sector_references: false, reference_count: 0 },
+                        )
                       }}
                     />
                     References available
@@ -431,8 +437,10 @@ export function CompanyProfilePage() {
                     disabled={!canEdit}
                     onChange={(event) => {
                       const count = Number(event.target.value || 0)
-                      update('reference_count', count)
-                      update('has_public_sector_references', count > 0)
+                      updateFields({
+                        reference_count: count,
+                        has_public_sector_references: count > 0,
+                      })
                     }}
                   />
                 </div>

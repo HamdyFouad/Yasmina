@@ -72,6 +72,37 @@ def _value_error(exc: ValueError) -> HTTPException:
     return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc))
 
 
+_UNASSIGNED_OWNER_VALUES = frozenset({"unassigned", "__unassigned__"})
+
+
+async def _resolve_private_owner(
+    payload: ConvertPrivateToTenderPayload,
+    principal: Principal,
+    users: UserRepository,
+) -> str | None:
+    """Resolve the admin owner selection for a converted private lead."""
+
+    if not principal.has_any((Role.ADMIN,)):
+        return principal.sub
+    if "owner_id" not in payload.model_fields_set:
+        return principal.sub
+    raw = payload.owner_id
+    if raw is None or raw.strip().casefold() in _UNASSIGNED_OWNER_VALUES:
+        return None
+    candidate = raw.strip()
+    target = await users.get_by_username(candidate)
+    if target is None:
+        if candidate == principal.sub:
+            return principal.sub
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="owner account not found")
+    if not target.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="owner account is inactive",
+        )
+    return target.username
+
+
 def _cpv_labels(
     categories: list[str] | None,
     codes: list[str] | None,
@@ -174,18 +205,21 @@ async def export_private_purchases(
     audit: AuditService = Depends(get_audit_service),
     principal: Principal = Depends(require_roles(*READ_ROLES)),
 ) -> Response:
-    filters = service.build_filter(
-        record_type=record_type,
-        bundesland=bundesland,
-        status=status_filter,
-        search=search,
-        cpv_categories=cpv_categories,
-        cpv_codes=cpv_codes,
-        select_all=select_all,
-        fit_verdict=fit_verdict,
-        min_score=min_score,
-        max_score=max_score,
-    )
+    try:
+        filters = service.build_filter(
+            record_type=record_type,
+            bundesland=bundesland,
+            status=status_filter,
+            search=search,
+            cpv_categories=cpv_categories,
+            cpv_codes=cpv_codes,
+            select_all=select_all,
+            fit_verdict=fit_verdict,
+            min_score=min_score,
+            max_score=max_score,
+        )
+    except ValueError as exc:
+        raise _value_error(exc) from exc
     rows = await service.all(filters)
     dataset = build_private_dataset(
         rows,
@@ -463,22 +497,7 @@ async def convert_private_opportunity_to_tender(
     """Convert a private-sector lead into a formal MANUAL Tender."""
 
     body = payload or ConvertPrivateToTenderPayload()
-    owner = principal.sub
-    if body.owner_id is not None and principal.has_any((Role.ADMIN,)):
-        target = await users.get_by_username(body.owner_id)
-        if target is None:
-            # Bootstrap admins have no users row; allow selecting the current subject.
-            if body.owner_id == principal.sub:
-                owner = principal.sub
-            else:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="owner account not found")
-        elif not target.is_active:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="owner account is inactive",
-            )
-        else:
-            owner = target.username
+    owner = await _resolve_private_owner(body, principal, users)
     try:
         return await service.convert_to_tender(
             opportunity_id,

@@ -255,11 +255,13 @@ def test_outbox_status_is_visible_to_admin_and_viewer_only() -> None:
     client, _, settings = make_client()
     admin = auth(settings, "admin-user", [Role.ADMIN])
     viewer = auth(settings, "viewer-user", [Role.VIEWER])
+    approver = auth(settings, "approver-user", [Role.APPROVER])
     sales = auth(settings, "sales-a", [Role.SALES])
 
     with client:
         admin_response = client.get("/api/v1/ops/outbox-status", headers=admin)
         viewer_response = client.get("/api/v1/ops/outbox-status", headers=viewer)
+        approver_response = client.get("/api/v1/ops/outbox-status", headers=approver)
         sales_response = client.get("/api/v1/ops/outbox-status", headers=sales)
 
     assert admin_response.status_code == 200, admin_response.text
@@ -274,7 +276,19 @@ def test_outbox_status_is_visible_to_admin_and_viewer_only() -> None:
     assert payload["doctypes"] == {"Quotation": 2}
     assert payload["total"] == 13
     assert viewer_response.status_code == 200
+    assert approver_response.status_code == 200
+    assert approver_response.json()["total"] == 13
     assert sales_response.status_code == 403
+
+
+def test_approver_reads_global_dashboard_summary() -> None:
+    client, repository, settings = make_client()
+    headers = auth(settings, "approver-user", [Role.APPROVER])
+    with client:
+        response = client.get("/api/v1/ops/summary", headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.json()["pending_approvals"] == 1
+    assert repository.summary_owners == [None]
 
 
 def test_admin_reads_non_secret_system_info_and_other_roles_are_forbidden() -> None:

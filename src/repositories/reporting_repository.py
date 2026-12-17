@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -657,17 +657,25 @@ class ReportingRepository:
             )
             for label in ("Current", "1–30 days", "31–60 days", "61–90 days", "90+ days")
         )
+        outstanding_amount = InvoiceORM.total_gross - InvoiceORM.paid_amount - InvoiceORM.credited_amount
         paid_statement = (
-            select(func.coalesce(func.sum(InvoiceORM.total_gross), 0))
+            select(func.coalesce(func.sum(InvoiceORM.paid_amount), 0))
             .select_from(InvoiceORM)
             .outerjoin(CustomerOfferORM, CustomerOfferORM.id == InvoiceORM.offer_id)
-            .where(InvoiceORM.status == InvoiceStatus.PAID)
+            .where(InvoiceORM.status != InvoiceStatus.CANCELLED)
         )
         overdue_statement = (
-            select(func.coalesce(func.sum(InvoiceORM.total_gross), 0))
+            select(func.coalesce(func.sum(outstanding_amount), 0))
             .select_from(InvoiceORM)
             .outerjoin(CustomerOfferORM, CustomerOfferORM.id == InvoiceORM.offer_id)
-            .where(InvoiceORM.status == InvoiceStatus.OVERDUE)
+            .where(
+                InvoiceORM.status != InvoiceStatus.CANCELLED,
+                or_(
+                    InvoiceORM.due_date < current,
+                    InvoiceORM.status == InvoiceStatus.OVERDUE,
+                ),
+                outstanding_amount > 0,
+            )
         )
         if owner is not None:
             paid_statement = paid_statement.where(

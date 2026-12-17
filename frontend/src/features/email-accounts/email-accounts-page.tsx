@@ -19,6 +19,7 @@ import { useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { PageHeader } from '@/components/page-header'
+import { TablePagination } from '@/components/table-pagination'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -60,9 +61,13 @@ const MESSAGE_FILTERS = [
   { id: 'inbound', label: 'Inbound' },
   { id: 'supplier', label: 'Supplier replies' },
   { id: 'linked', label: 'Linked to tender' },
+  { id: 'unlinked', label: 'Unlinked' },
 ] as const
 
 type MessageFilter = (typeof MESSAGE_FILTERS)[number]['id']
+
+const MAILBOX_PAGE_SIZE = 100
+const ALL_ACCOUNTS_ID = '__all__'
 
 function isMessageFilter(value: string | null): value is MessageFilter {
   return MESSAGE_FILTERS.some((item) => item.id === value)
@@ -629,14 +634,24 @@ export function EmailAccountsPage() {
   const queryClient = useQueryClient()
   useAutoEmailSync(canSend)
   const deepLinkMessageId = searchParams.get('message')
-  const initialFilter = searchParams.get('filter')
-  const [selectedAccountId, setSelectedAccountId] = React.useState<string | null>(
-    searchParams.get('account'),
-  )
+  const accountParam = searchParams.get('account')
+  const filterParam = searchParams.get('filter')
+  const [selectedAccountId, setSelectedAccountId] = React.useState<string | null>(accountParam)
   const [filter, setFilter] = React.useState<MessageFilter>(
-    isMessageFilter(initialFilter) ? initialFilter : 'all',
+    isMessageFilter(filterParam) ? filterParam : 'all',
   )
+  const [messagePage, setMessagePage] = React.useState(0)
   const [sendOpen, setSendOpen] = React.useState(false)
+
+  React.useEffect(() => {
+    setSelectedAccountId(accountParam)
+    setMessagePage(0)
+  }, [accountParam])
+
+  React.useEffect(() => {
+    setFilter(isMessageFilter(filterParam) ? filterParam : 'all')
+    setMessagePage(0)
+  }, [filterParam])
   const [disconnectOpen, setDisconnectOpen] = React.useState(false)
   const [replyMessage, setReplyMessage] = React.useState<EmailMessage | null>(null)
   const [readerMessage, setReaderMessage] = React.useState<EmailMessage | null>(null)
@@ -649,20 +664,29 @@ export function EmailAccountsPage() {
   })
 
   const accounts = accountsQuery.data?.accounts ?? []
-  const selectedAccount =
-    accounts.find((account) => account.id === selectedAccountId) ?? accounts[0]
+  const showAllMessages = selectedAccountId === ALL_ACCOUNTS_ID
+  const selectedAccount = showAllMessages
+    ? undefined
+    : (accounts.find((account) => account.id === selectedAccountId) ?? accounts[0])
 
   const messageQuery = useQuery({
-    queryKey: ['email-messages', selectedAccount?.id ?? 'none', filter],
+    queryKey: [
+      'email-messages',
+      showAllMessages ? 'all' : (selectedAccount?.id ?? 'all'),
+      filter,
+      messagePage,
+    ],
     queryFn: () =>
       fetchEmailMessages({
-        accountId: selectedAccount?.id,
-        direction: filter === 'inbound' ? 'inbound' : undefined,
+        accountId: showAllMessages ? undefined : selectedAccount?.id,
+        direction: filter === 'inbound' || filter === 'unlinked' ? 'inbound' : undefined,
         supplierReplies: filter === 'supplier',
         linked: filter === 'linked',
-        limit: 100,
+        unlinked: filter === 'unlinked',
+        limit: MAILBOX_PAGE_SIZE,
+        offset: messagePage * MAILBOX_PAGE_SIZE,
       }),
-    enabled: selectedAccount !== undefined,
+    enabled: accountsQuery.isSuccess,
   })
 
   const markRead = useMutation({
@@ -720,6 +744,8 @@ export function EmailAccountsPage() {
       })
       void queryClient.invalidateQueries({ queryKey: ['email-accounts'] })
       void queryClient.invalidateQueries({ queryKey: ['email-messages'] })
+      void queryClient.invalidateQueries({ queryKey: ['supplier-quotes'] })
+      void queryClient.invalidateQueries({ queryKey: ['offers'] })
       void queryClient.invalidateQueries({ queryKey: ['ops', 'notifications'] })
     },
     onError: (error) => {
@@ -797,6 +823,23 @@ export function EmailAccountsPage() {
         </Card>
       ) : (
         <div className="space-y-3">
+          {accounts.length > 0 ? (
+            <div className="flex justify-end">
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <input
+                  type="radio"
+                  name="selected-email-account"
+                  checked={showAllMessages}
+                  onChange={() => {
+                    setSelectedAccountId(ALL_ACCOUNTS_ID)
+                    setMessagePage(0)
+                  }}
+                  aria-label="Show all messages including direct SMTP copies"
+                />
+                All messages (including SMTP copies)
+              </label>
+            </div>
+          ) : null}
           {accounts.map((account) => (
             <div key={account.id}>
               <div className="mb-2 flex justify-end">
@@ -805,8 +848,11 @@ export function EmailAccountsPage() {
                   <input
                     type="radio"
                     name="selected-email-account"
-                    checked={selectedAccount?.id === account.id}
-                    onChange={() => setSelectedAccountId(account.id)}
+                    checked={!showAllMessages && selectedAccount?.id === account.id}
+                    onChange={() => {
+                      setSelectedAccountId(account.id)
+                      setMessagePage(0)
+                    }}
                     aria-label={`Use ${account.email_address} for the message list`}
                   />
                   Show messages
@@ -836,20 +882,23 @@ export function EmailAccountsPage() {
         </div>
       )}
 
-      {selectedAccount !== undefined ? (
-        messageQuery.isLoading ? (
-          <Skeleton className="h-64 w-full" />
-        ) : messageQuery.isError ? (
-          <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
-            {apiErrorMessage(messageQuery.error)}
-          </p>
-        ) : (
+      {messageQuery.isLoading ? (
+        <Skeleton className="h-64 w-full" />
+      ) : messageQuery.isError ? (
+        <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
+          {apiErrorMessage(messageQuery.error)}
+        </p>
+      ) : (
+        <>
           <MessageList
             messages={messageQuery.data?.messages ?? []}
             count={messageQuery.data?.count ?? 0}
             filter={filter}
-            canReply={canSend}
-            onFilter={setFilter}
+            canReply={canSend && selectedAccount !== undefined}
+            onFilter={(nextFilter) => {
+              setFilter(nextFilter)
+              setMessagePage(0)
+            }}
             highlightId={deepLinkMessageId}
             onMarkRead={(message) => markRead.mutate(message)}
             markingId={markingId}
@@ -859,8 +908,17 @@ export function EmailAccountsPage() {
             }}
             onRead={(message) => setReaderMessage(message)}
           />
-        )
-      ) : null}
+          <TablePagination
+            label="email messages"
+            total={messageQuery.data?.count ?? 0}
+            page={messagePage}
+            pageSize={MAILBOX_PAGE_SIZE}
+            shown={messageQuery.data?.messages.length ?? 0}
+            isFetching={messageQuery.isFetching}
+            onPageChange={setMessagePage}
+          />
+        </>
+      )}
 
       {readerMessage !== null ? (
         <EmailMessageReader

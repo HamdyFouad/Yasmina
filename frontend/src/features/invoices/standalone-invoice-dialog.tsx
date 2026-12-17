@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Landmark, Loader2, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -23,7 +23,7 @@ import {
 } from '@/components/ui/select'
 import { InvoiceSellerWarning } from '@/features/invoices/invoice-seller-warning'
 import { apiErrorMessage } from '@/lib/api-error'
-import { createStandaloneInvoice } from '@/lib/invoices-api'
+import { createStandaloneInvoice, fetchInvoiceSellerProfile } from '@/lib/invoices-api'
 import { formatCurrency } from '@/lib/utils'
 import type { Currency, UnitOfMeasure } from '@/types/domain'
 
@@ -91,6 +91,13 @@ export function StandaloneInvoiceDialog({
   const [currency, setCurrency] = React.useState<Currency>('EUR')
   const [lines, setLines] = React.useState<StandaloneLine[]>(() => [newLine(1)])
   const [error, setError] = React.useState<string | null>(null)
+  const sellerProfile = useQuery({
+    queryKey: ['invoices', 'seller-profile'],
+    queryFn: fetchInvoiceSellerProfile,
+    staleTime: 60_000,
+  })
+  const sellerProfileBlocked = sellerProfile.data?.complete === false
+  const sellerProfileLoading = sellerProfile.isLoading
 
   const netTotal = lines.reduce((sum, line) => {
     const quantity = Number(line.quantity)
@@ -481,7 +488,12 @@ export function StandaloneInvoiceDialog({
             <Button type="button" variant="outline" onClick={onClose} disabled={create.isPending}>
               Cancel
             </Button>
-            <Button type="submit" disabled={create.isPending}>
+            <Button
+              type="submit"
+              disabled={
+                create.isPending || sellerProfileBlocked || sellerProfileLoading
+              }
+            >
               {create.isPending ? <Loader2 className="animate-spin" /> : <Landmark />}
               Issue standalone invoice
             </Button>

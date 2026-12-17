@@ -39,19 +39,31 @@ interface LineDraft {
 }
 
 function initialLines(purchaseOrder: PurchaseOrder): LineDraft[] {
-  return purchaseOrder.lines.map((line) => {
+  return purchaseOrder.lines.flatMap((line) => {
     const received = Number.parseFloat(line.received_quantity)
-    const useReceived =
-      purchaseOrder.status === 'PARTIALLY_DELIVERED' &&
-      Number.isFinite(received) &&
-      received > 0
-    return {
-      purchaseOrderLineId: line.id,
-      description: line.description,
-      unit: line.unit,
-      quantity: useReceived ? line.received_quantity : line.quantity,
-      unitPrice: line.unit_price_net,
+    if (purchaseOrder.status === 'PARTIALLY_DELIVERED') {
+      if (!Number.isFinite(received) || received <= 0) {
+        return []
+      }
+      return [
+        {
+          purchaseOrderLineId: line.id,
+          description: line.description,
+          unit: line.unit,
+          quantity: line.received_quantity,
+          unitPrice: line.unit_price_net,
+        },
+      ]
     }
+    return [
+      {
+        purchaseOrderLineId: line.id,
+        description: line.description,
+        unit: line.unit,
+        quantity: line.quantity,
+        unitPrice: line.unit_price_net,
+      },
+    ]
   })
 }
 
@@ -88,9 +100,6 @@ export function SupplierInvoiceDialog({
   }
   if (!invoiceDate) errors.invoiceDate = 'Choose the invoice date.'
   if (dueDate && dueDate < invoiceDate) errors.dueDate = 'Due date must not precede the invoice date.'
-  if (deliveryDate && deliveryDate < invoiceDate) {
-    errors.deliveryDate = 'Delivery date must not precede the invoice date.'
-  }
   lines.forEach((line, index) => {
     const quantity = Number.parseFloat(line.quantity)
     const price = Number.parseFloat(line.unitPrice)

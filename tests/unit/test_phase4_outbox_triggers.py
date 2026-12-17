@@ -23,7 +23,7 @@ from src.api.schemas import (
 )
 from src.api.security import Principal, Role
 from src.config import Settings
-from src.models.enums import CustomerOfferStatus, UnitOfMeasure
+from src.models.enums import CustomerOfferStatus, InvoiceStatus, UnitOfMeasure
 from src.models.schemas import CustomerOffer, CustomerOfferLine, q2, q4
 from src.repositories.offer_repository import StoredOffer
 from src.repositories.procurement_repository import (
@@ -370,6 +370,8 @@ class FakeInvoiceRepository:
         return SimpleNamespace(
             offer_id=uuid4(),
             invoice=SimpleNamespace(invoice_number="INV-2026-0001"),
+            status=InvoiceStatus.PARTIALLY_PAID,
+            paid_amount=amount,
             as_dict=lambda: {"id": str(invoice_id), "invoice_number": "INV-2026-0001"},
         )
 
@@ -382,15 +384,18 @@ async def test_recording_a_payment_queues_a_payment_entry() -> None:
     sync_jobs = FakeSyncJobs()
     repository = FakeInvoiceRepository(invoice_id)
 
+    audit = FakeAudit()
     response = await record_invoice_payment(
         invoice_id,
         InvoicePaymentPayload(amount=Decimal("50.00"), reference="TRX-77"),
         settings=make_settings(),
         repository=repository,  # type: ignore[arg-type]
         sync_jobs=sync_jobs,  # type: ignore[arg-type]
+        audit=audit,  # type: ignore[arg-type]
         principal=ADMIN,
     )
 
+    assert audit.events[-1]["event_type"].value == "INVOICE_PAYMENT_RECORDED"
     assert response["erpnext"]["doctype"] == "Payment Entry"
     assert sync_jobs.documents[0]["reference_id"] == UUID(repository.payment_events[0]["id"])
     assert sync_jobs.documents[0]["payload"] == {
@@ -405,12 +410,14 @@ async def test_multiple_payments_queue_distinct_payment_entry_jobs() -> None:
     sync_jobs = FakeSyncJobs()
     repository = FakeInvoiceRepository(invoice_id)
 
+    audit = FakeAudit()
     first = await record_invoice_payment(
         invoice_id,
         InvoicePaymentPayload(amount=Decimal("50.00"), reference="TRX-77"),
         settings=make_settings(),
         repository=repository,  # type: ignore[arg-type]
         sync_jobs=sync_jobs,  # type: ignore[arg-type]
+        audit=audit,  # type: ignore[arg-type]
         principal=ADMIN,
     )
     second = await record_invoice_payment(
@@ -419,6 +426,7 @@ async def test_multiple_payments_queue_distinct_payment_entry_jobs() -> None:
         settings=make_settings(),
         repository=repository,  # type: ignore[arg-type]
         sync_jobs=sync_jobs,  # type: ignore[arg-type]
+        audit=audit,  # type: ignore[arg-type]
         principal=ADMIN,
     )
 
@@ -434,9 +442,14 @@ async def test_multiple_payments_queue_distinct_payment_entry_jobs() -> None:
 class FakeOffersForInvoice:
     def __init__(self, offer: CustomerOffer) -> None:
         self.offer = offer
+        self.saved: list[CustomerOffer] = []
 
     async def get(self, offer_id: UUID) -> StoredOffer | None:
         return StoredOffer(offer=self.offer, created=False)
+
+    async def save(self, offer: CustomerOffer, *, commit: bool = True) -> StoredOffer:
+        self.saved.append(offer)
+        return StoredOffer(offer=offer, created=False)
 
 
 async def test_creating_an_invoice_queues_a_sales_invoice(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -456,6 +469,7 @@ async def test_creating_an_invoice_queues_a_sales_invoice(monkeypatch: pytest.Mo
     )
     sync_jobs = FakeSyncJobs()
     repository = SimpleNamespace(events=lambda *args, **kwargs: _empty_events())
+    offers = FakeOffersForInvoice(offer)
 
     response = await create_invoice(
         InvoiceCreatePayload(
@@ -472,7 +486,7 @@ async def test_creating_an_invoice_queues_a_sales_invoice(monkeypatch: pytest.Mo
         settings=make_settings(),
         storage=SimpleNamespace(),  # type: ignore[arg-type]
         repository=repository,  # type: ignore[arg-type]
-        offers=FakeOffersForInvoice(offer),  # type: ignore[arg-type]
+        offers=offers,  # type: ignore[arg-type]
         sync_jobs=sync_jobs,  # type: ignore[arg-type]
         audit=FakeAudit(),  # type: ignore[arg-type]
         principal=SALES,
@@ -481,6 +495,7 @@ async def test_creating_an_invoice_queues_a_sales_invoice(monkeypatch: pytest.Mo
     assert response["erpnext"]["doctype"] == "Sales Invoice"
     assert sync_jobs.documents[0]["reference"] == "INV-2026-0001"
     assert sync_jobs.documents[0]["reference_id"] == stored_invoice.id
+    assert offers.saved[-1].invoice_artifacts == {"zugferd": {}}
 
 
 async def _empty_events() -> list[dict[str, Any]]:

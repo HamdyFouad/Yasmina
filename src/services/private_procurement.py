@@ -1965,7 +1965,7 @@ class PrivateProcurementService:
         opportunity_id: UUID,
         *,
         actor: str,
-        owner: str | None = None,
+        owner: str | None = "__actor_owner__",
         title: str | None = None,
         description: str | None = None,
         buyer_name: str | None = None,
@@ -2037,7 +2037,7 @@ class PrivateProcurementService:
             deadline_at=resolved_deadline,
             cpv_codes=resolved_cpvs,
             bundesland=resolved_bundesland,
-            owner=owner or actor,
+            owner=actor if owner == "__actor_owner__" else owner,
             positions=resolved_positions,
             extra_metadata={
                 "private_opportunity_id": str(row.id),

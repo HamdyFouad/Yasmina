@@ -261,6 +261,7 @@ def make_client(
     app.dependency_overrides[get_audit_service] = lambda: audit
     app.dependency_overrides[get_quotation_sync_repository] = FakeQuotationSyncRepository
     app.dependency_overrides[get_email_account_service] = lambda: email_accounts
+    app.state.test_audit = audit
     token = create_access_token(settings, subject, roles or [Role.ADMIN])
     return TestClient(app), invoices, credits, token
 
@@ -302,6 +303,9 @@ def test_invoice_list_and_payment_endpoints(monkeypatch) -> None:  # type: ignor
         )
         assert credit.status_code == 200, credit.text
         assert credit.json()["credit_note"]["credit_note_number"] == "GS-2026-0001"
+        audit_types = [entry["event_type"].value for entry in client.app.state.test_audit.events]
+        assert "INVOICE_PAYMENT_RECORDED" in audit_types
+        assert "INVOICE_CREDITED" in audit_types
 
 
 def test_invoice_detail_and_events() -> None:
@@ -401,6 +405,9 @@ def test_invoice_cancel_endpoint_requires_a_reason() -> None:
         )
         assert cancelled.status_code == 200, cancelled.text
         assert cancelled.json()["invoice"]["status"] == "CANCELLED"
+        assert [entry["event_type"].value for entry in client.app.state.test_audit.events] == [
+            "INVOICE_CANCELLED"
+        ]
 
 
 def test_invoice_email_endpoint_delivers_buyer_documents(monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -428,6 +435,9 @@ def test_invoice_email_endpoint_delivers_buyer_documents(monkeypatch) -> None:  
         assert response.json()["delivery"]["recipient"] == "buyer@example.test"
         assert sent[0]["invoice_number"] == "INV-2026-0001"
         assert sent[0]["pdf"].startswith(b"%PDF")
+        assert [entry["event_type"].value for entry in client.app.state.test_audit.events][
+            -1
+        ] == "INVOICE_EMAILED"
 
         missing = client.post(
             f"/api/v1/invoices/{uuid4()}/email",

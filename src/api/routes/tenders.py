@@ -44,6 +44,7 @@ from src.api.deps import (
 from src.api.exporting import export_response
 from src.api.metrics import observe_workflow
 from src.api.schemas import (
+    ConvertPrivateToTenderPayload,
     ManualTenderCreatePayload,
     MatchPayload,
     PricePayload,
@@ -286,13 +287,44 @@ def _is_sales_only(principal: Principal) -> bool:
 
 
 def _ensure_tender_access(tender: Tender, principal: Principal) -> None:
-    if principal.has_any((Role.ADMIN, Role.APPROVER)):
-        return
-    if Role.SALES in principal.roles and tender.owner is not None and tender.owner != principal.sub:
+    if _is_sales_only(principal) and tender.owner is not None and tender.owner != principal.sub:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="sales users may only access tenders they own",
         )
+
+
+_UNASSIGNED_OWNER_VALUES = frozenset({"unassigned", "__unassigned__"})
+
+
+async def _resolve_manual_owner(
+    payload: ManualTenderCreatePayload | ConvertPrivateToTenderPayload,
+    principal: Principal,
+    users: UserRepository,
+) -> str | None:
+    """Resolve an explicit owner selection, preserving the Unassigned choice."""
+
+    if not principal.has_any((Role.ADMIN,)):
+        return principal.sub
+    if "owner_id" not in payload.model_fields_set:
+        return principal.sub
+    raw = payload.owner_id
+    if raw is None or raw.strip().casefold() in _UNASSIGNED_OWNER_VALUES:
+        return None
+    candidate = raw.strip()
+    target = await users.get_by_username(candidate)
+    if target is None:
+        # An env-configured bootstrap admin has no users row; selecting the
+        # current subject must not fail with 404.
+        if candidate == principal.sub:
+            return principal.sub
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="owner account not found")
+    if not target.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="owner account is inactive",
+        )
+    return target.username
 
 
 def _pdf_tender(filename: str, items: list[Any], warnings: list[str]) -> Tender:
@@ -1020,23 +1052,7 @@ async def create_manual_tender(
 ) -> dict[str, Any]:
     """Create a manual tender or customer inquiry with normalized positions."""
 
-    owner = principal.sub
-    if payload.owner_id is not None and principal.has_any((Role.ADMIN,)):
-        target = await users.get_by_username(payload.owner_id)
-        if target is None:
-            # An env-configured bootstrap admin has no users row; selecting the
-            # current subject must not fail with 404.
-            if payload.owner_id == principal.sub:
-                owner = principal.sub
-            else:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="owner account not found")
-        elif not target.is_active:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="owner account is inactive",
-            )
-        else:
-            owner = target.username
+    owner = await _resolve_manual_owner(payload, principal, users)
 
     try:
         tender = build_manual_tender(
@@ -1110,18 +1126,26 @@ async def assign_tender_owner(
     """
 
     stored = _tender_or_404(tender_id, await repository.get(tender_id))
-    target = await users.get_by_username(payload.owner.strip())
+    requested_owner = payload.owner.strip()
+    target = await users.get_by_username(requested_owner)
     if target is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="owner account not found")
-    if not target.is_active:
+        # Bootstrap admins have no users row; assigning back to the authenticated
+        # bootstrap subject is valid.
+        if requested_owner == principal.sub:
+            owner_value = principal.sub
+        else:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="owner account not found")
+    elif not target.is_active:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="owner account is inactive",
         )
+    else:
+        owner_value = target.username
 
     previous_owner = stored.tender.owner
     try:
-        updated = await repository.set_owner(tender_id, target.username)
+        updated = await repository.set_owner(tender_id, owner_value)
     except TenderRepositoryError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

@@ -360,6 +360,7 @@ async def generate_invoice_artifacts(
             offer.offer_number,
             storage,
             reissue=reissue,
+            invoice_id=stored_invoice.id if stored_invoice is not None else None,
         )
     except Exception:
         if created_new and invoice_repository is not None:
@@ -419,6 +420,7 @@ async def create_invoice_from_offer(
             offer.offer_number,
             storage,
             reissue=existing is not None,
+            invoice_id=stored.id,
         )
         stored = await invoice_repository.attach_artifacts(stored.id, artifacts)
     except Exception as exc:

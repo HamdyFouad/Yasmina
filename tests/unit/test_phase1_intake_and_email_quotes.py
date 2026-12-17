@@ -114,7 +114,7 @@ class _FakePrivateService:
             buyer_name=kwargs.get("buyer_name") or "Hotel Muster GmbH",
             description=kwargs.get("description") or "Private supply inquiry",
             source_portal="PRIVATE_SECTOR",
-            owner=kwargs.get("owner") or kwargs["actor"],
+            owner=kwargs["owner"] if "owner" in kwargs else kwargs["actor"],
             cpv_codes=kwargs.get("cpv_codes") or ["19640000-4"],
             bundesland=kwargs.get("bundesland") or "Niedersachsen",
             positions=positions,
@@ -260,6 +260,14 @@ def test_bootstrap_admin_owner_selection_is_accepted_for_manual_and_conversion()
         assert manual.status_code == 201, manual.text
         assert manual.json()["tender"]["owner"] == "admin"
 
+        reassigned = client.patch(
+            f"/api/v1/tenders/{manual.json()['tender_id']}/owner",
+            headers=_auth_headers(settings, Role.ADMIN, "admin"),
+            json={"owner": "admin"},
+        )
+        assert reassigned.status_code == 200, reassigned.text
+        assert reassigned.json()["tender"]["owner"] == "admin"
+
         converted = client.post(
             f"/api/v1/private-purchases/{private_service.opportunity_id}/convert-to-tender",
             headers=_auth_headers(settings, Role.ADMIN, "admin"),
@@ -268,6 +276,69 @@ def test_bootstrap_admin_owner_selection_is_accepted_for_manual_and_conversion()
         assert converted.status_code == 201, converted.text
         assert converted.json()["tender"]["owner"] == "admin"
         assert private_service.calls[-1]["owner"] == "admin"
+
+
+def test_explicit_unassigned_owner_sentinel_keeps_tender_unassigned() -> None:
+    settings = _settings()
+    app = create_app(settings=settings, run_startup_checks=False)
+    repo = _FakeTenderRepo()
+    audit = _FakeAudit()
+    users = _FakeUserRepo()
+    private_service = _FakePrivateService()
+    app.dependency_overrides[get_session] = lambda: _FakeSession()
+    app.dependency_overrides[get_tender_repository] = lambda: repo
+    app.dependency_overrides[get_audit_service] = lambda: audit
+    app.dependency_overrides[get_user_repository] = lambda: users
+    app.dependency_overrides[get_private_purchases_service] = lambda: private_service
+
+    client = TestClient(app)
+    with client:
+        sentinel = client.post(
+            "/api/v1/tenders",
+            headers=_auth_headers(settings, Role.ADMIN, "admin"),
+            json={
+                "title": "Unassigned sentinel",
+                "buyer_name": "Buyer GmbH",
+                "owner_id": "__unassigned__",
+                "positions": [{"pos_nr": "1", "short_text": "Item", "quantity": "5", "unit": "STUECK"}],
+            },
+        )
+        assert sentinel.status_code == 201, sentinel.text
+        assert sentinel.json()["tender"]["owner"] is None
+
+        explicit_null = client.post(
+            "/api/v1/tenders",
+            headers=_auth_headers(settings, Role.ADMIN, "admin"),
+            json={
+                "title": "Explicit unassigned null",
+                "buyer_name": "Buyer GmbH",
+                "owner_id": None,
+                "positions": [{"pos_nr": "1", "short_text": "Item", "quantity": "5", "unit": "STUECK"}],
+            },
+        )
+        assert explicit_null.status_code == 201, explicit_null.text
+        assert explicit_null.json()["tender"]["owner"] is None
+
+        omitted = client.post(
+            "/api/v1/tenders",
+            headers=_auth_headers(settings, Role.ADMIN, "admin"),
+            json={
+                "title": "Omitted owner",
+                "buyer_name": "Buyer GmbH",
+                "positions": [{"pos_nr": "1", "short_text": "Item", "quantity": "5", "unit": "STUECK"}],
+            },
+        )
+        assert omitted.status_code == 201, omitted.text
+        assert omitted.json()["tender"]["owner"] == "admin"
+
+        converted = client.post(
+            f"/api/v1/private-purchases/{private_service.opportunity_id}/convert-to-tender",
+            headers=_auth_headers(settings, Role.ADMIN, "admin"),
+            json={"owner_id": "Unassigned"},
+        )
+        assert converted.status_code == 201, converted.text
+        assert converted.json()["tender"]["owner"] is None
+        assert private_service.calls[-1]["owner"] is None
 
 
 def test_convert_private_opportunity_to_tender_api() -> None:

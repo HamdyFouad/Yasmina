@@ -577,7 +577,17 @@ class InvoiceRepository:
     async def mark_overdue(self, invoice_id: UUID, *, today: date | None = None) -> StoredInvoice:
         row = await self._get_row(invoice_id, lock=True)
         current = today or datetime.now(UTC).date()
-        if row.status in {InvoiceStatus.ISSUED, InvoiceStatus.PARTIALLY_PAID} and row.due_date < current:
+        outstanding = q2(row.total_gross - row.paid_amount - row.credited_amount)
+        if (
+            row.status
+            in {
+                InvoiceStatus.ISSUED,
+                InvoiceStatus.PARTIALLY_PAID,
+                InvoiceStatus.PARTIALLY_CREDITED,
+            }
+            and outstanding > 0
+            and row.due_date < current
+        ):
             previous = row.status
             row.status = InvoiceStatus.OVERDUE
             await InvoiceEventRepository(self.session).append(
@@ -606,8 +616,15 @@ class InvoiceRepository:
                 await self.session.execute(
                     select(InvoiceORM)
                     .where(
-                        InvoiceORM.status.in_([InvoiceStatus.ISSUED, InvoiceStatus.PARTIALLY_PAID]),
+                        InvoiceORM.status.in_(
+                            [
+                                InvoiceStatus.ISSUED,
+                                InvoiceStatus.PARTIALLY_PAID,
+                                InvoiceStatus.PARTIALLY_CREDITED,
+                            ]
+                        ),
                         InvoiceORM.due_date < current,
+                        InvoiceORM.total_gross - InvoiceORM.paid_amount - InvoiceORM.credited_amount > 0,
                     )
                     .with_for_update(skip_locked=True)
                 )
@@ -651,10 +668,16 @@ class InvoiceRepository:
                     select(InvoiceORM)
                     .where(
                         InvoiceORM.status.in_(
-                            [InvoiceStatus.ISSUED, InvoiceStatus.PARTIALLY_PAID, InvoiceStatus.OVERDUE]
+                            [
+                                InvoiceStatus.ISSUED,
+                                InvoiceStatus.PARTIALLY_PAID,
+                                InvoiceStatus.PARTIALLY_CREDITED,
+                                InvoiceStatus.OVERDUE,
+                            ]
                         ),
                         InvoiceORM.due_date <= cutoff,
                         InvoiceORM.dunning_level < 2,
+                        InvoiceORM.total_gross - InvoiceORM.paid_amount - InvoiceORM.credited_amount > 0,
                     )
                     .order_by(InvoiceORM.due_date.asc())
                 )
@@ -664,6 +687,8 @@ class InvoiceRepository:
         )
         candidates: builtins.list[DunningCandidate] = []
         for row in rows:
+            if q2(row.total_gross - row.paid_amount - row.credited_amount) <= 0:
+                continue
             email = str(row.buyer_email).strip() if row.buyer_email else ""
             if not email:
                 continue
@@ -703,15 +728,18 @@ class InvoiceRepository:
         if row.status not in {
             InvoiceStatus.ISSUED,
             InvoiceStatus.PARTIALLY_PAID,
+            InvoiceStatus.PARTIALLY_CREDITED,
             InvoiceStatus.OVERDUE,
         }:
             return False
         if row.dunning_level >= level:
             return False
+        amount_due = q2(row.total_gross - row.paid_amount - row.credited_amount)
+        if amount_due <= 0:
+            return False
         sent_at = now or datetime.now(UTC)
         row.dunning_level = level
         row.dunning_last_sent_at = sent_at
-        amount_due = q2(row.total_gross - row.paid_amount - row.credited_amount)
         await InvoiceEventRepository(self.session).append(
             invoice_id,
             "EMAIL_SENT",

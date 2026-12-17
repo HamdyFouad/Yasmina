@@ -255,6 +255,7 @@ export function DispatchRfqDialog({
               : 'RFQ dispatched',
       )
       await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['email-messages'] }),
         ...(tender !== undefined
           ? [queryClient.invalidateQueries({ queryKey: ['supplier-quotes', tender.id] })]
           : []),

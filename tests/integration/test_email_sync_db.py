@@ -37,6 +37,9 @@ from src.models.orm import (
     Tender,
     TenderItem,
 )
+from src.models.orm import (
+    EmailMessage as EmailMessageORM,
+)
 from src.repositories.email_repository import EmailAccountRepository
 from src.repositories.notification_repository import NotificationRepository
 from src.repositories.supplier_quote_repository import SupplierQuoteRepository
@@ -1589,5 +1592,56 @@ async def test_reparse_preserves_extracted_pdf_quote_when_zoho_fetch_fails() -> 
                 await session.execute(delete(CustomerOffer).where(CustomerOffer.tender_id == tender_id))
                 await session.execute(delete(Tender).where(Tender.id == tender_id))
                 await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
+                await session.commit()
+        await dispose_engine()
+
+
+async def test_record_outbound_message_without_tender_logs_private_purchase_audit() -> None:
+    suffix = datetime.now(UTC).strftime("%H%M%S%f")
+    config = settings()
+    factory = get_session_factory(config)
+    private_purchase_id = uuid4()
+    message_id = None
+    try:
+        async with factory() as session:
+            service = EmailAccountService(
+                session,
+                config,
+                oauth=FakeOAuth(),  # type: ignore[arg-type]
+                mail=FakeMail("PRIVATE-RFQ"),  # type: ignore[arg-type]
+            )
+            view = await service.record_outbound_message(
+                from_email="rfq@oneeuro.net",
+                from_name="OneEuro",
+                to_emails=(f"private-{suffix}@example.de",),
+                subject=f"Private RFQ {suffix}",
+                body_text="Bitte Angebot senden.",
+                tender_id=None,
+                private_purchase_id=private_purchase_id,
+                actor="tester",
+                channel="smtp",
+            )
+            message_id = view.id
+            assert view.account_id is None
+            assert view.matched_tender_id is None
+            assert view.direction == "outbound"
+            audit = (
+                (
+                    await session.execute(
+                        select(AuditLog)
+                        .where(AuditLog.entity_id == str(private_purchase_id))
+                        .order_by(AuditLog.id.desc())
+                    )
+                )
+                .scalars()
+                .first()
+            )
+            assert audit is not None
+            assert audit.entity_type == "private_opportunity"
+            assert audit.event_type is AuditEventType.EMAIL_SENT
+    finally:
+        async with factory() as session:
+            if message_id is not None:
+                await session.execute(delete(EmailMessageORM).where(EmailMessageORM.id == message_id))
                 await session.commit()
         await dispose_engine()
