@@ -218,7 +218,17 @@ async def dispatch_rfq(
             cached["replayed"] = True
             return cached
         if record.status == "failed":
-            await repository.reopen(key)
+            prior_response = record.response if isinstance(record.response, dict) else {}
+            raw_deliveries = prior_response.get("deliveries")
+            prior_deliveries = [
+                dict(item)
+                for item in (raw_deliveries if isinstance(raw_deliveries, list) else [])
+                if isinstance(item, dict)
+            ]
+            await repository.reopen(
+                key,
+                response={"deliveries": prior_deliveries} if prior_deliveries else None,
+            )
             await session.commit()
         else:
             raise HTTPException(
@@ -229,6 +239,46 @@ async def dispatch_rfq(
         # Commit the reservation before the network call so concurrent workers
         # see the key as pending.
         await session.commit()
+
+    delivery_by_index: dict[int, dict[str, Any]] = {}
+    for index, item in enumerate(
+        record.response.get("deliveries", []) if isinstance(record.response, dict) else []
+    ):
+        if isinstance(item, dict):
+            stored_index = item.get("index")
+            slot = stored_index if isinstance(stored_index, int) else index
+            if 0 <= slot < len(payload.suppliers):
+                entry = dict(item)
+                entry["index"] = slot
+                delivery_by_index[slot] = entry
+
+    def _delivery(
+        supplier: Any,
+        index: int,
+        *,
+        status: str,
+        error: str | None = None,
+        message_id: str | None = None,
+        id_key: str = "provider_message_id",
+    ) -> dict[str, Any]:
+        entry: dict[str, Any] = {
+            "index": index,
+            "supplier_id": str(supplier.supplier_id) if supplier.supplier_id is not None else None,
+            "name": supplier.name,
+            "email": str(supplier.email),
+            "status": status,
+        }
+        if error is not None:
+            entry["error"] = error
+        if message_id is not None:
+            entry[id_key] = message_id
+        return entry
+
+    def _ordered_deliveries() -> list[dict[str, Any]]:
+        return [
+            {k: v for k, v in delivery_by_index[index].items() if k != "index"}
+            for index in sorted(delivery_by_index)
+        ]
 
     event_id = str(uuid4())
     response: dict[str, Any]
@@ -259,6 +309,12 @@ async def dispatch_rfq(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=f"n8n RFQ dispatch failed: {exc}",
             ) from exc
+        for index, supplier in enumerate(payload.suppliers):
+            delivery_by_index[index] = _delivery(
+                supplier,
+                index,
+                status="dispatched",
+            )
         response = {
             "status": "dispatched",
             "transport": "n8n",
@@ -266,8 +322,18 @@ async def dispatch_rfq(
             "idempotency_key": key,
             "webhook_status": result.status_code,
             "n8n_response": result.response,
+            "recipients": [str(supplier.email) for supplier in payload.suppliers],
+            "deliveries": _ordered_deliveries(),
             "replayed": False,
         }
+        audit_payload.update(
+            {
+                "transport": "n8n",
+                "status": "DISPATCHED",
+                "recipients": response["recipients"],
+                "deliveries": response["deliveries"],
+            }
+        )
     elif transport == "smtp":
         failures: list[str] = []
         logged_message_ids: list[str] = []
@@ -277,7 +343,14 @@ async def dispatch_rfq(
             or settings.smtp_username
             or "smtp@localhost"
         )
-        for supplier in payload.suppliers:
+        for index, supplier in enumerate(payload.suppliers):
+            previous = delivery_by_index.get(index)
+            if previous is not None and previous.get("status") == "sent":
+                prior_id = previous.get("email_message_id") or previous.get("provider_message_id")
+                if isinstance(prior_id, str) and prior_id:
+                    logged_message_ids.append(prior_id)
+                delivery_by_index[index] = previous
+                continue
             try:
                 await smtp.send_rfq(
                     str(supplier.email),
@@ -289,7 +362,14 @@ async def dispatch_rfq(
                 )
             except SmtpError as exc:
                 failures.append(f"{supplier.email}: {exc}")
+                delivery_by_index[index] = _delivery(
+                    supplier,
+                    index,
+                    status="failed",
+                    error=str(exc),
+                )
                 continue
+            logged_message_id: str | None = None
             try:
                 rfq_message = build_rfq_email(
                     settings=settings,
@@ -312,18 +392,35 @@ async def dispatch_rfq(
                     actor=principal.sub,
                     channel="smtp",
                 )
-                logged_message_ids.append(str(logged.provider_message_id))
+                logged_message_id = str(logged.provider_message_id)
+                logged_message_ids.append(logged_message_id)
             except Exception as exc:  # the SMTP delivery already succeeded
                 logger.warning(
                     "SMTP RFQ to %s sent but outbound message copy could not be stored: %s",
                     supplier.email,
                     exc,
                 )
+            delivery_by_index[index] = _delivery(
+                supplier,
+                index,
+                status="sent",
+                message_id=logged_message_id,
+                id_key="email_message_id",
+            )
         if failures:
             detail = "SMTP RFQ dispatch failed for " + "; ".join(failures[:10])
             if len(failures) > 10:
                 detail += f"; and {len(failures) - 10} more recipient(s)"
-            await repository.mark_failed(key, detail)
+            await repository.mark_failed(
+                key,
+                detail,
+                response={
+                    "status": "failed",
+                    "transport": "smtp",
+                    "recipients": [str(supplier.email) for supplier in payload.suppliers],
+                    "deliveries": _ordered_deliveries(),
+                },
+            )
             await session.commit()
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
@@ -338,6 +435,7 @@ async def dispatch_rfq(
             "recipient_count": len(payload.suppliers),
             "recipients": [str(supplier.email) for supplier in payload.suppliers],
             "email_message_ids": logged_message_ids,
+            "deliveries": _ordered_deliveries(),
             "replayed": False,
         }
         audit_payload.update(
@@ -346,12 +444,20 @@ async def dispatch_rfq(
                 "status": "SENT",
                 "recipients": response["recipients"],
                 "email_message_ids": logged_message_ids,
+                "deliveries": response["deliveries"],
             }
         )
     else:
         failures = []
         sent_messages: list[str] = []
-        for supplier in payload.suppliers:
+        for index, supplier in enumerate(payload.suppliers):
+            previous = delivery_by_index.get(index)
+            if previous is not None and previous.get("status") == "sent":
+                prior_id = previous.get("provider_message_id")
+                if isinstance(prior_id, str) and prior_id:
+                    sent_messages.append(prior_id)
+                delivery_by_index[index] = previous
+                continue
             try:
                 message = build_rfq_email(
                     settings=settings,
@@ -375,13 +481,34 @@ async def dispatch_rfq(
                     tender_id=persisted_tender_id,
                 )
                 sent_messages.append(sent.provider_message_id)
+                delivery_by_index[index] = _delivery(
+                    supplier,
+                    index,
+                    status="sent",
+                    message_id=sent.provider_message_id,
+                )
             except EmailAccountServiceError as exc:
                 failures.append(f"{supplier.email}: {exc}")
+                delivery_by_index[index] = _delivery(
+                    supplier,
+                    index,
+                    status="failed",
+                    error=str(exc),
+                )
         if failures:
             detail = "Zoho OAuth RFQ dispatch failed for " + "; ".join(failures[:10])
             if len(failures) > 10:
                 detail += f"; and {len(failures) - 10} more recipient(s)"
-            await repository.mark_failed(key, detail)
+            await repository.mark_failed(
+                key,
+                detail,
+                response={
+                    "status": "failed",
+                    "transport": "zoho_oauth",
+                    "recipients": [str(supplier.email) for supplier in payload.suppliers],
+                    "deliveries": _ordered_deliveries(),
+                },
+            )
             await session.commit()
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
@@ -396,6 +523,7 @@ async def dispatch_rfq(
             "recipient_count": len(payload.suppliers),
             "recipients": [str(supplier.email) for supplier in payload.suppliers],
             "provider_message_ids": sent_messages,
+            "deliveries": _ordered_deliveries(),
             "replayed": False,
         }
         audit_payload.update(
@@ -404,6 +532,7 @@ async def dispatch_rfq(
                 "status": "SENT",
                 "recipients": response["recipients"],
                 "provider_message_ids": sent_messages,
+                "deliveries": response["deliveries"],
             }
         )
 

@@ -113,9 +113,12 @@ function jobQuickLink(job: QuotationSyncJob): { to: string; label: string } | nu
       : null
   }
   if (job.doctype === 'Payment Entry') {
-    return job.reference_id !== null
+    const payloadInvoice =
+      typeof job.payload?.invoice_id === 'string' ? job.payload.invoice_id : null
+    const invoiceId = payloadInvoice ?? job.reference_id
+    return invoiceId !== null
       ? {
-          to: `/invoices?invoice=${encodeURIComponent(job.reference_id)}`,
+          to: `/invoices?invoice=${encodeURIComponent(invoiceId)}`,
           label: `Open invoice for payment ${job.offer_number}`,
         }
       : null

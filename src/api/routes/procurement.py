@@ -613,7 +613,7 @@ async def rematch_supplier_invoice(
 ) -> dict[str, object]:
     try:
         invoice = await repository.rematch_supplier_invoice(invoice_id)
-    except ProcurementNotFound as exc:
+    except (ProcurementNotFound, ProcurementConflict, ProcurementValidationError) as exc:
         raise _procurement_error(exc) from exc
     await audit.append(
         event_type=AuditEventType.SUPPLIER_INVOICE_MATCHED,

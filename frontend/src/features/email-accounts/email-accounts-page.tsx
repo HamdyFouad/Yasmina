@@ -668,6 +668,14 @@ export function EmailAccountsPage() {
   const selectedAccount = showAllMessages
     ? undefined
     : (accounts.find((account) => account.id === selectedAccountId) ?? accounts[0])
+  const activeAccount =
+    accounts.find((account) => account.is_default_sender && account.status === 'active') ??
+    accounts.find((account) => account.status === 'active') ??
+    accounts[0]
+  const replyAccount =
+    replyMessage?.account_id != null
+      ? (accounts.find((account) => account.id === replyMessage.account_id) ?? activeAccount)
+      : activeAccount
 
   const messageQuery = useQuery({
     queryKey: [
@@ -894,7 +902,7 @@ export function EmailAccountsPage() {
             messages={messageQuery.data?.messages ?? []}
             count={messageQuery.data?.count ?? 0}
             filter={filter}
-            canReply={canSend && selectedAccount !== undefined}
+            canReply={canSend && activeAccount !== undefined}
             onFilter={(nextFilter) => {
               setFilter(nextFilter)
               setMessagePage(0)
@@ -930,11 +938,11 @@ export function EmailAccountsPage() {
       <SendEmailDialog
         key={
           sendOpen
-            ? `${selectedAccount?.id ?? 'none'}:${replyMessage?.id ?? 'new'}`
+            ? `${replyAccount?.id ?? 'none'}:${replyMessage?.id ?? 'new'}`
             : 'closed'
         }
         open={sendOpen}
-        account={selectedAccount}
+        account={replyAccount}
         replyMessage={replyMessage}
         onClose={() => {
           setSendOpen(false)
@@ -943,7 +951,7 @@ export function EmailAccountsPage() {
       />
       <DisconnectDialog
         open={disconnectOpen}
-        account={selectedAccount}
+        account={selectedAccount ?? activeAccount}
         onClose={() => setDisconnectOpen(false)}
       />
     </div>

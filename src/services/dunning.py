@@ -73,6 +73,24 @@ class DunningRouter:
         zoho = self.email_service is not None and self.email_service.configured
         return bool(zoho or self.smtp.configured)
 
+    async def aconfigured(self) -> bool:
+        zoho = False
+        if self.email_service is not None and self.email_service.configured:
+            checker = getattr(self.email_service, "has_active_account", None)
+            if callable(checker):
+                try:
+                    zoho = bool(await checker())
+                except Exception:
+                    zoho = False
+            else:
+                try:
+                    await self.email_service.default_account()
+                except EmailAccountServiceError:
+                    zoho = False
+                else:
+                    zoho = True
+        return bool(zoho or self.smtp.configured)
+
     async def send_dunning(
         self,
         recipient: str,
@@ -192,8 +210,12 @@ async def run_dunning(
 ) -> DunningRunResult:
     """Evaluate candidates and send at most one reminder per invoice per run."""
 
-    if not notifier.configured and not dry_run:
-        raise DunningError("SMTP is not configured for dunning")
+    configured_check = getattr(notifier, "aconfigured", None)
+    notifier_ready = (
+        bool(await configured_check()) if callable(configured_check) else bool(notifier.configured)
+    )
+    if not notifier_ready and not dry_run:
+        raise DunningError("no active Zoho Mail account or SMTP transport is configured for dunning")
     current = today or datetime.now(UTC).date()
     sent_at = now or datetime.now(UTC)
     candidates = await repository.list_dunning_candidates(

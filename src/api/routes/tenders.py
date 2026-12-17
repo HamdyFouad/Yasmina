@@ -67,6 +67,7 @@ from src.integrations.minio_client import (
 from src.models.enums import (
     AuditEventType,
     ClamAVStatus,
+    CustomerOfferStatus,
     DocumentAccessStatus,
     DocumentGroup,
     DocumentSource,
@@ -107,7 +108,11 @@ from src.services.cpv_registry import (
     resolve_cpv_selection,
     split_cpv_values,
 )
-from src.services.embedding_service import EmbeddingError, build_embedding_provider
+from src.services.embedding_service import (
+    EmbeddingError,
+    HashingEmbeddingProvider,
+    build_embedding_provider,
+)
 from src.services.entity_exports import build_tender_dataset
 from src.services.hamburg_evergabe import canonical_hamburg_details_url
 from src.services.matching_service import (
@@ -174,8 +179,8 @@ async def _tender_query_embeddings(
     items: list[Any],
     payload: MatchPayload,
     settings: Settings,
-) -> list[list[float] | None]:
-    """Resolve one query vector per position, degrading to lexical matching."""
+) -> tuple[list[list[float] | None], str]:
+    """Resolve one query vector per position and its embedding-model label."""
 
     if payload.query_embedding is not None:
         if len(payload.query_embedding) != settings.embedding_dimensions:
@@ -183,23 +188,28 @@ async def _tender_query_embeddings(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=f"query_embedding must have {settings.embedding_dimensions} dimensions",
             )
-        return [payload.query_embedding for _ in items]
+        return [payload.query_embedding for _ in items], settings.embedding_model
     if not items:
-        return []
+        return [], settings.embedding_model
     try:
         provider = build_embedding_provider(settings)
+        model_label = (
+            f"hashing-{provider.dimensions}"
+            if isinstance(provider, HashingEmbeddingProvider)
+            else settings.embedding_model
+        )
         texts = [tender_item_embedding_text(item) for item in items]
         vectors = await provider.embed(texts)
     except EmbeddingError as exc:
         logger.warning("tender matching embeddings unavailable, falling back to lexical: %s", exc)
-        return [None for _ in items]
+        return [None for _ in items], settings.embedding_model
     except Exception as exc:  # pragma: no cover - provider-specific transport failure
         logger.warning("tender matching embeddings failed, falling back to lexical: %s", exc)
-        return [None for _ in items]
+        return [None for _ in items], settings.embedding_model
     if len(vectors) != len(items) or any(len(vector) != settings.embedding_dimensions for vector in vectors):
         logger.warning("tender matching embeddings returned an unexpected shape; using lexical fallback")
-        return [None for _ in items]
-    return [list(vector) for vector in vectors]
+        return [None for _ in items], settings.embedding_model
+    return [list(vector) for vector in vectors], model_label
 
 
 def _stored_payload(stored: StoredTender, *, include_documents: bool = False) -> dict[str, Any]:
@@ -1378,9 +1388,9 @@ async def match_tender(
 
     stored = _tender_or_404(tender_id, await repository.get(tender_id))
     _ensure_tender_access(stored.tender, principal)
-    embeddings = await _tender_query_embeddings(stored.tender.items, payload, settings)
+    embeddings, embedding_model = await _tender_query_embeddings(stored.tender.items, payload, settings)
 
-    matcher = HybridMatchingService(embedding_model=settings.embedding_model)
+    matcher = HybridMatchingService(embedding_model=embedding_model)
     matches: dict[str, list[dict[str, Any]]] = {}
     match_groups: list[dict[str, Any]] = []
     try:
@@ -1390,7 +1400,7 @@ async def match_tender(
                 item,
                 query_embedding=query_embedding,
                 limit=payload.limit,
-                embedding_model=settings.embedding_model,
+                embedding_model=embedding_model,
             )
             if not results:
                 continue
@@ -1540,6 +1550,32 @@ async def run_tender_workflow(
             workflow_self_approved = True
 
     export_path = _export_target(settings, payload.export_path) if payload.export_path else None
+    if export_path is not None:
+        if offer is None or offer.status not in {
+            CustomerOfferStatus.APPROVED,
+            CustomerOfferStatus.SENT,
+            CustomerOfferStatus.ACCEPTED,
+        }:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="only an approved offer with a valid approver signature may be exported",
+            )
+        if not offer.ed25519_approval_signature or not offer.approval_payload_hash:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="approver signature is required before workflow export",
+            )
+        verifier = ApprovalService(settings.ed25519_approval_public_key)
+        if not verifier.configured:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="ED25519_APPROVAL_PUBLIC_KEY is not configured",
+            )
+        if not verifier.verify(offer):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="offer approver signature does not verify",
+            )
     context = build_agent_context(settings)
     state = initial_state(
         tender=stored.tender,

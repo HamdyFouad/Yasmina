@@ -578,16 +578,18 @@ export function ProcurementPage() {
                   </dl>
                   {canWrite ? (
                     <div className="flex flex-wrap gap-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={rematch.isPending}
-                        onClick={() => rematch.mutate(invoice.id)}
-                      >
-                        <RefreshCw />
-                        Re-match
-                      </Button>
+                      {invoice.status === 'APPROVED' || invoice.status === 'REJECTED' ? null : (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={rematch.isPending}
+                          onClick={() => rematch.mutate(invoice.id)}
+                        >
+                          <RefreshCw />
+                          Re-match
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         size="sm"
@@ -867,7 +869,7 @@ export function ProcurementPage() {
                             )}
                             Delivery note
                           </Button>
-                          {canWrite && order.status !== 'CANCELLED' ? (
+                          {canWrite && order.status !== 'CANCELLED' && order.status !== 'DRAFT' ? (
                             <Button
                               type="button"
                               variant="outline"
@@ -1082,17 +1084,19 @@ export function ProcurementPage() {
                                 </Button>
                               </>
                             ) : null}
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              disabled={rematch.isPending}
-                              aria-label={`Re-match supplier invoice ${invoice.invoice_number}`}
-                              onClick={() => rematch.mutate(invoice.id)}
-                            >
-                              <RefreshCw />
-                              Re-match
-                            </Button>
+                            {invoice.status === 'APPROVED' || invoice.status === 'REJECTED' ? null : (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={rematch.isPending}
+                                aria-label={`Re-match supplier invoice ${invoice.invoice_number}`}
+                                onClick={() => rematch.mutate(invoice.id)}
+                              >
+                                <RefreshCw />
+                                Re-match
+                              </Button>
+                            )}
                           </div>
                         ) : (
                           <span className="text-xs text-muted-foreground">Read only</span>

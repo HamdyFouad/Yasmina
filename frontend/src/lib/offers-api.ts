@@ -88,10 +88,33 @@ export async function runTenderWorkflow(
   return response.data
 }
 
-export async function downloadX84Bid(offerId: string, fallbackFilename: string): Promise<void> {
-  const response = await api.post<Blob>(`/offers/${offerId}/x84`, null, {
-    responseType: 'blob',
-  })
+export async function downloadX84Bid(
+  offerId: string,
+  fallbackFilename: string,
+  options: { existing?: boolean; readOnly?: boolean } = {},
+): Promise<void> {
+  const preferGet = options.existing === true || options.readOnly === true
+  let response
+  if (preferGet) {
+    try {
+      response = await api.get<Blob>(`/offers/${offerId}/x84`, {
+        responseType: 'blob',
+      })
+    } catch (error) {
+      const status =
+        typeof error === 'object' && error !== null && 'response' in error
+          ? (error as { response?: { status?: number } }).response?.status
+          : undefined
+      if (status !== 404 || options.readOnly === true) {
+        throw error
+      }
+    }
+  }
+  if (response === undefined) {
+    response = await api.post<Blob>(`/offers/${offerId}/x84`, null, {
+      responseType: 'blob',
+    })
+  }
   const filename = filenameFromDisposition(
     response.headers['content-disposition'],
     fallbackFilename || 'bid.x84',

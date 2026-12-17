@@ -12,6 +12,7 @@ import scripts.bootstrap as bootstrap
 class FakeCommandRunner:
     def __init__(self) -> None:
         self.commands: list[tuple[str, ...]] = []
+        self.invocations: list[tuple[tuple[str, ...], Path | None]] = []
 
     def __call__(
         self,
@@ -22,6 +23,7 @@ class FakeCommandRunner:
     ) -> bootstrap.CommandResult:
         args = tuple(str(part) for part in command)
         self.commands.append(args)
+        self.invocations.append((args, cwd))
         if args[:3] == ("git", "rev-parse", "--short"):
             return bootstrap.CommandResult(args, 0, "abc1234\n", "")
         if args and args[0] in {"node", "/bin/node", "npm", "/bin/npm", "docker", "/bin/docker"}:
@@ -195,3 +197,44 @@ def test_generate_dev_keys_fills_blank_keys_idempotently(tmp_path: Path) -> None
     updated = bootstrap.generate_dev_keys(existing)
     assert "ED25519_APPROVAL_PRIVATE_KEY" not in updated
     assert bootstrap.parse_env_file(existing)["ED25519_APPROVAL_PRIVATE_KEY"] == "c" * 64
+
+
+def test_bootstrap_runs_frontend_npm_commands_in_the_frontend_directory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / ".env.example").write_text(_template(), encoding="utf-8")
+    (tmp_path / "frontend").mkdir()
+    (tmp_path / "frontend" / "package-lock.json").write_text("{}", encoding="utf-8")
+    runner = FakeCommandRunner()
+    monkeypatch.setattr(bootstrap, "run_command", runner)
+    monkeypatch.setattr(bootstrap, "distribution_installed", lambda: True)
+    monkeypatch.setattr(
+        bootstrap,
+        "detect_extras",
+        lambda: {
+            "docling": True,
+            "pygaeb": True,
+            "langchain_openai": True,
+            "facturx": True,
+            "saxonche": True,
+        },
+    )
+    monkeypatch.setattr(bootstrap, "ensure_env_file", lambda root: False)
+    monkeypatch.setattr(
+        bootstrap.shutil,
+        "which",
+        lambda name: {"node": "C:/bin/node", "npm": "C:/bin/npm", "docker": "C:/bin/docker"}.get(name),
+    )
+
+    exit_code = bootstrap.main([], root=tmp_path)
+
+    assert exit_code == 0
+    npm_invocations = [
+        (args, cwd)
+        for args, cwd in runner.invocations
+        if args[0] == "C:/bin/npm" and args[1:] in {("ci",), ("run", "build")}
+    ]
+    assert len(npm_invocations) == 2
+    assert all(cwd == tmp_path / "frontend" for _, cwd in npm_invocations)
+    assert any(args[1:] == ("run", "build") for args, _ in npm_invocations)

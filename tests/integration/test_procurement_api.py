@@ -41,6 +41,9 @@ SETTINGS = Settings(
     app_env="test",
     jwt_secret_key="procurement-jwt-secret-with-32-bytes",
     api_admin_password="test-admin-password",
+    erpnext_base_url="https://erp.example.test",
+    erpnext_api_key="erp-key",
+    erpnext_api_secret="erp-secret",
 )
 ADMIN = {"Authorization": f"Bearer {create_access_token(SETTINGS, 'admin', [Role.ADMIN])}"}
 SALES = {"Authorization": f"Bearer {create_access_token(SETTINGS, 'sales', [Role.SALES])}"}

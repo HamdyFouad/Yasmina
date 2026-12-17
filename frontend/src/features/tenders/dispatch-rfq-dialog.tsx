@@ -71,6 +71,7 @@ function newSupplier(): SupplierDraft {
   return {
     key: randomId(),
     savedSupplierId: '',
+    supplier_id: null,
     name: '',
     email: '',
     contact_name: '',
@@ -196,6 +197,7 @@ export function DispatchRfqDialog({
   const [suppliers, setSuppliers] = React.useState<SupplierDraft[]>(() => [newSupplier()])
   const [filterCountry, setFilterCountry] = React.useState('')
   const [filterCategory, setFilterCategory] = React.useState('')
+  const [supplierSearch, setSupplierSearch] = React.useState('')
   const facets = useQuery({
     queryKey: ['master-data', 'supplier-facets'],
     queryFn: fetchSupplierFacets,
@@ -205,11 +207,12 @@ export function DispatchRfqDialog({
     queryKey: [
       'master-data',
       'suppliers',
-      { active: true, filterCountry, filterCategory, limit: 200 },
+      { active: true, filterCountry, filterCategory, supplierSearch, limit: 200 },
     ],
     queryFn: () =>
       fetchSuppliers({
         active: true,
+        ...(supplierSearch.trim() ? { search: supplierSearch.trim() } : {}),
         ...(filterCountry ? { countryCode: filterCountry } : {}),
         ...(filterCategory ? { categories: [filterCategory] } : {}),
         limit: 200,
@@ -291,6 +294,7 @@ export function DispatchRfqDialog({
     const saved = savedSuppliers.data?.suppliers.find((supplier) => supplier.id === supplierId)
     if (saved === undefined) return
     updateSupplier(key, {
+      supplier_id: supplierId,
       name: saved.name,
       email: saved.primary_contact_email ?? saved.email ?? '',
       contact_name: saved.primary_contact_name ?? '',
@@ -320,13 +324,17 @@ export function DispatchRfqDialog({
       ...(isPrivate
         ? { private_purchase_id: targetId }
         : { tender_id: targetId }),
-      suppliers: suppliers.map(({ key: _key, ...supplier }) => ({
-        name: supplier.name.trim(),
-        email: supplier.email.trim(),
-        ...((supplier.contact_name ?? '').trim().length > 0
-          ? { contact_name: (supplier.contact_name ?? '').trim() }
-          : {}),
-      })),
+      suppliers: suppliers.map(({ key: _key, savedSupplierId: _savedSupplierId, ...supplier }) => {
+        const supplierId = supplier.supplier_id ?? (_savedSupplierId || null)
+        return {
+          ...(supplierId !== null ? { supplier_id: supplierId } : {}),
+          name: supplier.name.trim(),
+          email: supplier.email.trim(),
+          ...((supplier.contact_name ?? '').trim().length > 0
+            ? { contact_name: (supplier.contact_name ?? '').trim() }
+            : {}),
+        }
+      }),
       ...(responseDeadline.length > 0
         ? { response_deadline: `${responseDeadline}T00:00:00Z` }
         : {}),
@@ -421,12 +429,23 @@ export function DispatchRfqDialog({
                     </SelectContent>
                   </Select>
                 </div>
+                <div className="space-y-1 sm:col-span-2">
+                  <Label htmlFor="rfq-supplier-search">Search saved suppliers</Label>
+                  <Input
+                    id="rfq-supplier-search"
+                    type="search"
+                    value={supplierSearch}
+                    onChange={(event) => setSupplierSearch(event.target.value)}
+                    placeholder="Supplier name, city or contact"
+                    disabled={dispatch.isPending}
+                  />
+                </div>
                 <div className="flex items-center justify-between gap-2 sm:col-span-2">
                   <p className="text-xs text-muted-foreground" aria-live="polite">
                     {(savedSuppliers.data?.count ?? 0).toLocaleString('de-DE')} matching saved
                     supplier(s)
                   </p>
-                  {filterCountry || filterCategory ? (
+                  {filterCountry || filterCategory || supplierSearch ? (
                     <Button
                       type="button"
                       variant="ghost"
@@ -434,6 +453,7 @@ export function DispatchRfqDialog({
                       onClick={() => {
                         setFilterCountry('')
                         setFilterCategory('')
+                        setSupplierSearch('')
                       }}
                     >
                       Clear supplier filters
@@ -478,11 +498,11 @@ export function DispatchRfqDialog({
                           value={supplier.savedSupplierId || 'none'}
                           onValueChange={(value) => {
                             if (value === 'none') {
-                              updateSupplier(supplier.key, {})
+                              updateSupplier(supplier.key, { supplier_id: null })
                               setSuppliers((current) =>
                                 current.map((item) =>
                                   item.key === supplier.key
-                                    ? { ...item, savedSupplierId: '' }
+                                    ? { ...item, savedSupplierId: '', supplier_id: null }
                                     : item,
                                 ),
                               )

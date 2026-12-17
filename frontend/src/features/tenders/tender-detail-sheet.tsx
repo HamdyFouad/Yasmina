@@ -126,13 +126,22 @@ const X84_EXPORT_STATUSES: ReadonlySet<CustomerOffer['status']> = new Set([
   'ACCEPTED',
 ])
 
-function OfferPricing({ offer }: { offer: CustomerOffer }) {
+function OfferPricing({
+  offer,
+  canGenerateX84,
+}: {
+  offer: CustomerOffer
+  canGenerateX84: boolean
+}) {
   const [downloading, setDownloading] = React.useState(false)
 
   const handleX84Download = async (): Promise<void> => {
     setDownloading(true)
     try {
-      await downloadX84Bid(offer.id, `${offer.offer_number}.x84`)
+      await downloadX84Bid(offer.id, `${offer.offer_number}.x84`, {
+        existing: offer.gaeb_export_path !== null,
+        readOnly: !canGenerateX84,
+      })
       toast.success('GAEB .x84 bid downloaded')
     } catch (error) {
       toast.error('GAEB export failed', { description: apiErrorMessage(error) })
@@ -349,7 +358,9 @@ function TenderDetailBody({
   )
   const tenderItemsById = new Map(tender.items.map((item) => [item.id, item] as const))
   const offerList = offers.data?.offers ?? []
-  const canCreateOffer = hasRole('sales', 'admin') && tender.items.length > 0
+  const canWriteOffers = hasRole('sales', 'admin')
+  const canGenerateX84 = hasRole('sales', 'approver', 'admin')
+  const canCreateOffer = canWriteOffers && tender.items.length > 0
   const canEditSourcing = hasRole('sales', 'admin')
   const warningSource = tender.metadata['pdf_warnings']
   const warnings: string[] = Array.isArray(warningSource)
@@ -770,7 +781,7 @@ function TenderDetailBody({
         ) : (
           <div className="space-y-2">
             {offerList.map((offer) => (
-              <OfferPricing key={offer.id} offer={offer} />
+              <OfferPricing key={offer.id} offer={offer} canGenerateX84={canGenerateX84} />
             ))}
           </div>
         )}

@@ -26,7 +26,7 @@ from urllib.parse import quote
 import httpx
 
 from src.config import Settings
-from src.generators.invoice_models import Invoice
+from src.generators.invoice_models import Invoice, vat_tax_groups
 from src.models.enums import UnitOfMeasure
 from src.models.schemas import CustomerOffer, q2
 from src.repositories.invoice_repository import StoredInvoice
@@ -148,6 +148,42 @@ def _decimal(value: Decimal) -> str:
     return format(value, "f")
 
 
+def _vat_percent(rate: Decimal) -> Decimal:
+    return q2(rate * Decimal("100"))
+
+
+def _tax_rows(
+    groups: Sequence[tuple[Decimal, Decimal, Decimal]],
+    *,
+    account_head: str,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for rate, taxable, tax in groups:
+        percent = _vat_percent(rate)
+        rows.append(
+            {
+                "charge_type": "On Net Total",
+                "account_head": account_head,
+                "description": f"VAT {_decimal(percent)}%",
+                "rate": _decimal(percent),
+                "tax_amount": _decimal(q2(tax)),
+                "total": _decimal(q2(taxable + tax)),
+            }
+        )
+    return rows
+
+
+def _offer_tax_groups(offer: CustomerOffer) -> list[tuple[Decimal, Decimal, Decimal]]:
+    grouped: dict[Decimal, Decimal] = {}
+    for line in offer.lines:
+        grouped[line.vat_rate] = grouped.get(line.vat_rate, Decimal("0.00")) + line.total_net
+    rows: list[tuple[Decimal, Decimal, Decimal]] = []
+    for rate in sorted(grouped):
+        taxable = q2(grouped[rate])
+        rows.append((rate, taxable, q2(taxable * rate)))
+    return rows
+
+
 def item_payload(item: ERPItem) -> dict[str, Any]:
     return {
         "item_code": item.item_code[:_MAX_ITEM_CODE_LENGTH],
@@ -174,6 +210,7 @@ def quotation_payload(
     company: str,
     selling_price_list: str,
     quotation_series: str = "SAL-QTN-.YYYY.-",
+    output_tax_account: str = "VAT",
 ) -> dict[str, Any]:
     """Map a signed ``CustomerOffer`` onto an ERPNext Quotation document."""
 
@@ -185,6 +222,8 @@ def quotation_payload(
     items: list[dict[str, Any]] = []
     for line in sorted(offer.lines, key=lambda entry: entry.position_number):
         code = item_code_for_offer_line(offer.offer_number, line.position_number)
+        percent = _vat_percent(line.vat_rate)
+        line_tax = q2(line.total_net * line.vat_rate)
         items.append(
             {
                 "item_code": code,
@@ -194,6 +233,9 @@ def quotation_payload(
                 "uom": erp_uom(line.unit),
                 "rate": _decimal(line.unit_price_net),
                 "amount": _decimal(line.total_net),
+                "tax_rate": _decimal(percent),
+                "tax_amount": _decimal(line_tax),
+                "total_amount": _decimal(q2(line.total_net + line_tax)),
             }
         )
 
@@ -212,6 +254,7 @@ def quotation_payload(
         "price_list_currency": offer.currency.value,
         "plc_conversion_rate": 1,
         "items": items,
+        "taxes": _tax_rows(_offer_tax_groups(offer), account_head=output_tax_account),
     }
     if offer.customer_contact_email:
         payload["contact_email"] = str(offer.customer_contact_email)
@@ -227,6 +270,8 @@ def _unit(value: str | UnitOfMeasure) -> UnitOfMeasure:
 def _offer_items(offer: CustomerOffer) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for line in sorted(offer.lines, key=lambda entry: entry.position_number):
+        percent = _vat_percent(line.vat_rate)
+        line_tax = q2(line.total_net * line.vat_rate)
         items.append(
             {
                 "item_code": item_code_for_offer_line(offer.offer_number, line.position_number),
@@ -236,6 +281,9 @@ def _offer_items(offer: CustomerOffer) -> list[dict[str, Any]]:
                 "uom": erp_uom(line.unit),
                 "rate": _decimal(line.unit_price_net),
                 "amount": _decimal(line.total_net),
+                "tax_rate": _decimal(percent),
+                "tax_amount": _decimal(line_tax),
+                "total_amount": _decimal(q2(line.total_net + line_tax)),
             }
         )
     return items
@@ -247,6 +295,7 @@ def sales_order_payload(
     company: str,
     selling_price_list: str,
     sales_order_series: str = "SAL-ORD-.YYYY.-",
+    output_tax_account: str = "VAT",
 ) -> dict[str, Any]:
     """Map an accepted offer to an ERPNext Sales Order."""
 
@@ -270,6 +319,7 @@ def sales_order_payload(
         "price_list_currency": offer.currency.value,
         "plc_conversion_rate": 1,
         "items": _offer_items(offer),
+        "taxes": _tax_rows(_offer_tax_groups(offer), account_head=output_tax_account),
         "remarks": f"Yasmina offer {offer.offer_number}",
     }
     if offer.customer_contact_email:
@@ -335,6 +385,8 @@ def _invoice_items(
             if offer is not None and position is not None
             else f"YAS-INV-{_safe_code(invoice.invoice_number)}-{index}"[:_MAX_ITEM_CODE_LENGTH]
         )
+        percent = _vat_percent(line.vat_rate)
+        line_tax = q2(line.line_total * line.vat_rate)
         items.append(
             {
                 "item_code": code,
@@ -344,6 +396,9 @@ def _invoice_items(
                 "uom": erp_uom(line.unit),
                 "rate": _decimal(line.unit_price),
                 "amount": _decimal(line.line_total),
+                "tax_rate": _decimal(percent),
+                "tax_amount": _decimal(line_tax),
+                "total_amount": _decimal(q2(line.line_total + line_tax)),
             }
         )
     return items
@@ -356,10 +411,15 @@ def sales_invoice_payload(
     company: str,
     selling_price_list: str,
     sales_invoice_series: str = "SINV-.YYYY.-",
+    output_tax_account: str = "VAT",
 ) -> dict[str, Any]:
     """Map a Yasmina customer invoice to an ERPNext Sales Invoice."""
 
     invoice = stored.invoice
+    taxes = _tax_rows(
+        vat_tax_groups(invoice),
+        account_head=output_tax_account,
+    )
     return {
         "naming_series": sales_invoice_series,
         "customer": invoice.buyer.name,
@@ -373,6 +433,7 @@ def sales_invoice_payload(
         "price_list_currency": invoice.currency.value,
         "plc_conversion_rate": 1,
         "items": _invoice_items(invoice, offer),
+        "taxes": taxes,
         "remarks": f"Yasmina invoice {invoice.invoice_number}",
         "po_no": (
             offer.customer_reference
@@ -390,14 +451,24 @@ def credit_note_payload(
     selling_price_list: str,
     sales_invoice_series: str = "SINV-.YYYY.-",
     sales_invoice_name: str | None = None,
+    output_tax_account: str = "VAT",
 ) -> dict[str, Any]:
     """Map a Yasmina credit note (Gutschrift) to an ERPNext return Sales Invoice."""
 
     invoice = original.invoice
     items: list[dict[str, Any]] = []
+    grouped: dict[Decimal, Decimal] = {}
     for index, line in enumerate(note.lines, start=1):
         description = str(line.get("description") or f"Credit note {note.credit_note_number}")
         net_amount = abs(Decimal(str(line.get("net_amount") or "0")))
+        try:
+            vat_rate = Decimal(str(line.get("vat_rate") or "0"))
+        except Exception:
+            vat_rate = Decimal("0")
+        vat_rate = max(Decimal("0"), min(Decimal("1"), vat_rate))
+        percent = _vat_percent(vat_rate)
+        line_tax = q2(net_amount * vat_rate)
+        grouped[vat_rate] = grouped.get(vat_rate, Decimal("0.00")) + net_amount
         items.append(
             {
                 "item_code": (
@@ -409,8 +480,12 @@ def credit_note_payload(
                 "uom": "Nos",
                 "rate": _decimal(net_amount),
                 "amount": _decimal(-net_amount),
+                "tax_rate": _decimal(percent),
+                "tax_amount": _decimal(-line_tax),
+                "total_amount": _decimal(-q2(net_amount + line_tax)),
             }
         )
+    tax_groups = [(rate, q2(grouped[rate]), q2(grouped[rate] * rate)) for rate in sorted(grouped)]
     return {
         "naming_series": sales_invoice_series,
         "customer": invoice.buyer.name,
@@ -426,6 +501,7 @@ def credit_note_payload(
         "is_return": 1,
         "return_against": sales_invoice_name or invoice.invoice_number,
         "items": items,
+        "taxes": _tax_rows(tax_groups, account_head=output_tax_account),
         "remarks": (f"Yasmina credit note {note.credit_note_number} for invoice {invoice.invoice_number}"),
         "po_no": invoice.order_reference,
     }
@@ -437,11 +513,19 @@ def purchase_invoice_payload(
     company: str,
     buying_price_list: str,
     purchase_invoice_series: str = "PINV-.YYYY.-",
+    input_tax_account: str = "Input VAT",
 ) -> dict[str, Any]:
     """Map a booked supplier invoice to an ERPNext Purchase Invoice."""
 
     items: list[dict[str, Any]] = []
+    try:
+        vat_rate = Decimal(str(invoice.vat_rate or "0"))
+    except Exception:
+        vat_rate = Decimal("0")
+    vat_rate = max(Decimal("0"), min(Decimal("1"), vat_rate))
+    percent = _vat_percent(vat_rate)
     for index, line in enumerate(invoice.lines, start=1):
+        line_tax = q2(line.total_net * vat_rate)
         items.append(
             {
                 "item_code": f"YAS-PINV-{_safe_code(invoice.invoice_number)}-{index}"[:_MAX_ITEM_CODE_LENGTH],
@@ -451,8 +535,12 @@ def purchase_invoice_payload(
                 "uom": erp_uom(_unit(line.unit)),
                 "rate": _decimal(line.unit_price_net),
                 "amount": _decimal(line.total_net),
+                "tax_rate": _decimal(percent),
+                "tax_amount": _decimal(line_tax),
+                "total_amount": _decimal(q2(line.total_net + line_tax)),
             }
         )
+    total_net = q2(invoice.total_net)
     return {
         "naming_series": purchase_invoice_series,
         "supplier": invoice.supplier_name,
@@ -468,6 +556,10 @@ def purchase_invoice_payload(
         "price_list_currency": invoice.currency,
         "plc_conversion_rate": 1,
         "items": items,
+        "taxes": _tax_rows(
+            [(vat_rate, total_net, q2(total_net * vat_rate))],
+            account_head=input_tax_account,
+        ),
         "remarks": f"Yasmina purchase invoice {invoice.invoice_number}",
     }
 
@@ -482,10 +574,12 @@ def payment_entry_payload(
     paid_from: str | None = None,
     paid_to: str | None = None,
     sales_invoice_name: str | None = None,
+    payment_date: date | None = None,
 ) -> dict[str, Any]:
     """Map a recorded customer payment to an ERPNext Payment Entry."""
 
     invoice = stored.invoice
+    posting_date = (payment_date or invoice.issue_date).isoformat()
     payload: dict[str, Any] = {
         "naming_series": payment_entry_series,
         "payment_type": "Receive",
@@ -494,8 +588,8 @@ def payment_entry_payload(
         "paid_amount": _decimal(q2(amount)),
         "received_amount": _decimal(q2(amount)),
         "reference_no": reference or invoice.invoice_number,
-        "reference_date": invoice.issue_date.isoformat(),
-        "posting_date": invoice.issue_date.isoformat(),
+        "reference_date": posting_date,
+        "posting_date": posting_date,
         "company": company,
         "currency": invoice.currency.value,
         "references": [
@@ -806,6 +900,7 @@ class ERPNextClient:
             company=self.settings.erpnext_company,
             selling_price_list=self.settings.erpnext_selling_price_list,
             quotation_series=self.settings.erpnext_quotation_series,
+            output_tax_account=self.settings.erpnext_output_tax_account,
         )
         try:
             created = await self._create("Quotation", payload)
@@ -863,6 +958,7 @@ class ERPNextClient:
             company=self.settings.erpnext_company,
             selling_price_list=self.settings.erpnext_selling_price_list,
             sales_order_series=self.settings.erpnext_sales_order_series,
+            output_tax_account=self.settings.erpnext_output_tax_account,
         )
         for line, item in zip(
             sorted(offer.lines, key=lambda entry: entry.position_number),
@@ -931,6 +1027,7 @@ class ERPNextClient:
             company=self.settings.erpnext_company,
             selling_price_list=self.settings.erpnext_selling_price_list,
             sales_invoice_series=self.settings.erpnext_sales_invoice_series,
+            output_tax_account=self.settings.erpnext_output_tax_account,
         )
         for line, item in zip(invoice.lines, payload["items"], strict=True):
             await self.sync_item(
@@ -969,6 +1066,7 @@ class ERPNextClient:
             selling_price_list=self.settings.erpnext_selling_price_list,
             sales_invoice_series=self.settings.erpnext_sales_invoice_series,
             sales_invoice_name=sales_invoice_name,
+            output_tax_account=self.settings.erpnext_output_tax_account,
         )
         for item in payload["items"]:
             await self.sync_item(
@@ -998,6 +1096,7 @@ class ERPNextClient:
             company=self.settings.erpnext_company,
             buying_price_list=self.settings.erpnext_buying_price_list,
             purchase_invoice_series=self.settings.erpnext_purchase_invoice_series,
+            input_tax_account=self.settings.erpnext_input_tax_account,
         )
         for line, item in zip(invoice.lines, payload["items"], strict=True):
             await self.sync_item(
@@ -1025,6 +1124,7 @@ class ERPNextClient:
         amount: Decimal,
         reference: str | None = None,
         sales_invoice_name: str | None = None,
+        payment_date: date | None = None,
     ) -> ERPSyncResult:
         """Create (or return) an ERPNext customer Payment Entry."""
 
@@ -1037,6 +1137,7 @@ class ERPNextClient:
             paid_from=self.settings.erpnext_payment_paid_from,
             paid_to=self.settings.erpnext_payment_paid_to,
             sales_invoice_name=sales_invoice_name,
+            payment_date=payment_date,
         )
         return await self._upsert_document(
             "Payment Entry",

@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 
 import {
   fetchMe,
@@ -25,7 +26,12 @@ interface AuthContextValue {
 
 const AuthContext = React.createContext<AuthContextValue | null>(null)
 
+function rolesKey(roles: readonly Role[]): string {
+  return [...roles].sort().join(',')
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const queryClient = useQueryClient()
   const [status, setStatus] = React.useState<SessionStatus>('loading')
   const [user, setUser] = React.useState<MeResponse | null>(null)
 
@@ -42,6 +48,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } catch {
         if (!cancelled) {
           clearSession()
+          queryClient.clear()
           setUser(null)
           setStatus('unauthenticated')
         }
@@ -52,10 +59,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [queryClient])
 
   React.useEffect(() => {
     const onSessionExpired = (): void => {
+      queryClient.clear()
       setUser(null)
       setStatus('unauthenticated')
     }
@@ -63,41 +71,54 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       window.removeEventListener(SESSION_EXPIRED_EVENT, onSessionExpired)
     }
-  }, [])
+  }, [queryClient])
 
-  const login = React.useCallback(async (credentials: LoginRequest): Promise<void> => {
-    await loginRequest(credentials)
-    const me = await fetchMe()
-    setUser(me)
-    setStatus('authenticated')
-  }, [])
+  const login = React.useCallback(
+    async (credentials: LoginRequest): Promise<void> => {
+      await loginRequest(credentials)
+      const me = await fetchMe()
+      queryClient.clear()
+      setUser(me)
+      setStatus('authenticated')
+    },
+    [queryClient],
+  )
 
   const logout = React.useCallback(async (): Promise<void> => {
     try {
       await logoutRequest()
     } finally {
+      queryClient.clear()
       setUser(null)
       setStatus('unauthenticated')
     }
-  }, [])
+  }, [queryClient])
 
   const signOutEverywhere = React.useCallback(async (): Promise<void> => {
     try {
       await logoutAllRequest()
     } finally {
       clearSession()
+      queryClient.clear()
       setUser(null)
       setStatus('unauthenticated')
     }
-  }, [])
+  }, [queryClient])
 
   const refreshUser = React.useCallback(async (): Promise<void> => {
     try {
-      setUser(await fetchMe())
+      const me = await fetchMe()
+      if (
+        user !== null &&
+        (user.subject !== me.subject || rolesKey(user.roles) !== rolesKey(me.roles))
+      ) {
+        queryClient.clear()
+      }
+      setUser(me)
     } catch {
       // Keep the current session; a 401 is handled by the API client.
     }
-  }, [])
+  }, [queryClient, user])
 
   const roles = React.useMemo<Role[]>(() => user?.roles ?? [], [user])
 

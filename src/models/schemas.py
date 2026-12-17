@@ -115,14 +115,11 @@ def selling_price_tolerance(
     """Allowed 4-dp margin quantization drift for high-value cost lines.
 
     A four-decimal margin can only move the selling price in steps of roughly
-    ``cost * 0.0001``. For costs above 100 a two-decimal target price can
-    therefore differ slightly from the quantized formula; keep strict equality
-    for low-cost lines while allowing the deterministic half-step drift for
-    larger costs (and scaled for gross margin/discount).
+    ``cost * 0.0001``. A two-decimal target price can therefore differ slightly
+    from the quantized formula; allow the deterministic half-step drift scaled
+    for gross margin and discount.
     """
 
-    if cost_unit_price_net <= Decimal("100"):
-        return Decimal("0")
     step = cost_unit_price_net * Decimal("0.00005")
     if margin_mode is MarginMode.GROSS:
         denominator = Decimal("1") - margin_rate

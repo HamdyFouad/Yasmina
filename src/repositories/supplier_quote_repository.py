@@ -145,14 +145,24 @@ class SupplierQuoteRepository:
 
         item_ids = [line.tender_item_id for line in quote.lines if line.tender_item_id is not None]
         if item_ids:
-            found = set(
-                (await self.session.execute(select(TenderItemORM.id).where(TenderItemORM.id.in_(item_ids))))
-                .scalars()
-                .all()
-            )
-            missing = [str(item_id) for item_id in item_ids if item_id not in found]
+            rows = (
+                await self.session.execute(
+                    select(TenderItemORM.id, TenderItemORM.tender_id).where(TenderItemORM.id.in_(item_ids))
+                )
+            ).all()
+            item_tenders = {item_id: tender_id for item_id, tender_id in rows}
+            missing = [str(item_id) for item_id in item_ids if item_id not in item_tenders]
             if missing:
                 raise SupplierQuoteRepositoryError("unknown tender item(s): " + ", ".join(sorted(missing)))
+            if quote.tender_id is None:
+                raise SupplierQuoteRepositoryError(
+                    "tender_id is required when quote lines reference tender items"
+                )
+            mismatched = [str(item_id) for item_id in item_ids if item_tenders[item_id] != quote.tender_id]
+            if mismatched:
+                raise SupplierQuoteRepositoryError(
+                    "tender item(s) belong to a different tender: " + ", ".join(sorted(set(mismatched)))
+                )
 
     def _line_orm(self, quote_id: UUID, line: SupplierQuoteLine) -> SupplierQuoteLineORM:
         return SupplierQuoteLineORM(

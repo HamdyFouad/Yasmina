@@ -251,6 +251,7 @@ def build_offer_pdf(offer: CustomerOffer, settings: Settings) -> bytes:
             Paragraph("<b>Beschreibung / Description</b>", body),
             Paragraph("<b>Menge</b>", right),
             Paragraph("<b>Einzelpreis netto</b>", right),
+            Paragraph("<b>Rabatt</b>", right),
             Paragraph("<b>Gesamt netto</b>", right),
             Paragraph("<b>USt.</b>", right),
         ]
@@ -262,13 +263,17 @@ def build_offer_pdf(offer: CustomerOffer, settings: Settings) -> bytes:
                 Paragraph(_esc(line.description), body),
                 Paragraph(_quantity(line.quantity, line.unit.value), right),
                 Paragraph(_unit_price(line.unit_price_net, offer.currency.value), right),
+                Paragraph(
+                    _rate(line.discount_rate) if line.discount_rate > 0 else "—",
+                    right,
+                ),
                 Paragraph(_money(line.total_net, offer.currency.value), right),
                 Paragraph(_rate(line.vat_rate), right),
             ]
         )
     table = Table(
         rows,
-        colWidths=[13 * mm, 76 * mm, 22 * mm, 25 * mm, 25 * mm, 13 * mm],
+        colWidths=[11 * mm, 55 * mm, 20 * mm, 25 * mm, 18 * mm, 25 * mm, 20 * mm],
         repeatRows=1,
     )
     table.setStyle(
@@ -281,6 +286,9 @@ def build_offer_pdf(offer: CustomerOffer, settings: Settings) -> bytes:
                 ("VALIGN", (0, 0), (-1, -1), "TOP"),
                 ("GRID", (0, 0), (-1, -1), 0.4, _BORDER),
                 ("ALIGN", (2, 1), (-1, -1), "RIGHT"),
+                ("FONTSIZE", (0, 0), (-1, -1), 8),
+                ("LEFTPADDING", (0, 0), (-1, -1), 3),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 3),
                 ("TOPPADDING", (0, 0), (-1, -1), 4),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
             ]
@@ -331,15 +339,21 @@ def build_offer_pdf(offer: CustomerOffer, settings: Settings) -> bytes:
     story.extend([totals, Spacer(1, 14)])
 
     terms: list[str] = []
+    currency_code = _esc(offer.currency.value)
+    if offer.notes:
+        terms.append(f"Hinweise / Notes: {_esc(offer.notes)}")
     if offer.payment_terms:
         terms.append(f"Zahlungsbedingungen / Payment terms: {_esc(offer.payment_terms)}")
     if offer.delivery_terms:
         terms.append(f"Lieferung / Delivery: {_esc(offer.delivery_terms)}")
     terms.append(
-        "Alle Preise in EUR netto zzgl. gesetzlicher Umsatzsteuer. "
+        f"Alle Preise in {currency_code} netto zzgl. gesetzlicher Umsatzsteuer. "
         "Es gelten unsere allgemeinen Geschäftsbedingungen."
     )
-    terms.append("This quotation is valid until the date stated above. Prices are net of statutory VAT.")
+    terms.append(
+        f"This quotation is valid until the date stated above. Prices in {currency_code} "
+        "are net of statutory VAT."
+    )
     story.append(KeepTogether([Paragraph("Hinweise / Notes", section), Paragraph("<br/>".join(terms), body)]))
 
     story.extend(

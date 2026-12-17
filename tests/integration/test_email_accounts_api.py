@@ -632,6 +632,48 @@ def test_attachment_view_streams_inline_and_supports_download() -> None:
     ]
 
 
+def test_sales_message_rbac_is_owner_scoped_across_message_endpoints() -> None:
+    client, messages, service, settings, _ = make_client()
+    client.app.state.test_tender_repository.owner = "another-sales"
+    headers = auth(settings, Role.SALES)
+    with client:
+        listed = client.get("/api/v1/email-accounts/messages", headers=headers)
+        read = client.post(
+            f"/api/v1/email-accounts/messages/{MESSAGE.id}/read",
+            headers=headers,
+        )
+        attachment = client.get(
+            f"/api/v1/email-accounts/messages/{MESSAGE.id}/attachments/a-1",
+            headers=headers,
+        )
+        sent = client.post(
+            f"/api/v1/email-accounts/{ACCOUNT_ID}/send",
+            headers=headers,
+            json={
+                "to_emails": ["supplier@example.de"],
+                "cc_emails": [],
+                "subject": "Re: RFQ",
+                "body_text": "No access",
+                "reply_to_message_id": str(MESSAGE.id),
+                "tender_id": str(MESSAGE.matched_tender_id),
+            },
+        )
+        linked = client.post(
+            f"/api/v1/email-accounts/messages/{MESSAGE.id}/link",
+            json={"tender_id": str(uuid4())},
+            headers=headers,
+        )
+
+    assert listed.status_code == 200, listed.text
+    assert messages.filters["owner"] == "admin-user"
+    assert read.status_code == 403
+    assert attachment.status_code == 403
+    assert sent.status_code == 403
+    assert linked.status_code == 403
+    assert service.sent == []
+    assert service.attachments == []
+
+
 def test_attachment_view_errors_are_structured() -> None:
     client, _, _, settings, _ = make_client()
     headers = auth(settings, Role.VIEWER)

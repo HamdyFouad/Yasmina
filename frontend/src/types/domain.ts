@@ -1208,6 +1208,16 @@ export interface RfqDispatchRequest {
   transport?: RfqTransport
 }
 
+export interface RfqDelivery {
+  supplier_id?: string | null
+  name?: string
+  email: string
+  status: 'sent' | 'failed' | 'dispatched'
+  error?: string
+  provider_message_id?: string
+  email_message_id?: string
+}
+
 export interface RfqDispatchResponse {
   status: string
   dispatch_status?: 'SENT'
@@ -1220,6 +1230,7 @@ export interface RfqDispatchResponse {
   recipients?: string[]
   provider_message_ids?: string[]
   email_message_ids?: string[]
+  deliveries?: RfqDelivery[]
   replayed: boolean
   audit_recorded?: boolean
 }

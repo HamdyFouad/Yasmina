@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Inbox, Loader2, Mail, Reply, Send } from 'lucide-react'
+import { Inbox, Loader2, Mail, MailOpen, Reply, Send } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Badge } from '@/components/ui/badge'
@@ -10,10 +10,12 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { useAuth } from '@/features/auth/auth-context'
+import { EmailAttachments } from '@/features/email-accounts/email-attachments'
+import { EmailMessageReader } from '@/features/email-accounts/email-message-reader'
 import { EmailQuoteCard } from '@/features/email-accounts/email-quote-card'
 import { useAutoEmailSync } from '@/features/email-accounts/use-auto-email-sync'
 import { apiErrorMessage } from '@/lib/api-error'
-import { fetchEmailMessages, sendEmail } from '@/lib/email-accounts-api'
+import { fetchEmailAccounts, fetchEmailMessages, sendEmail } from '@/lib/email-accounts-api'
 import type { EmailMessage } from '@/types/email'
 
 const DATE_FORMAT = new Intl.DateTimeFormat('de-DE', {
@@ -126,7 +128,18 @@ export function TenderEmailThreads({ tenderId }: { tenderId: string }) {
     queryFn: () => fetchEmailMessages({ tenderId, limit: 50 }),
     enabled: tenderId.length > 0,
   })
+  const accountsQuery = useQuery({
+    queryKey: ['email-accounts'],
+    queryFn: fetchEmailAccounts,
+    enabled: canReply,
+  })
+  const accounts = accountsQuery.data?.accounts ?? []
+  const activeAccount =
+    accounts.find((account) => account.is_default_sender && account.status === 'active') ??
+    accounts.find((account) => account.status === 'active') ??
+    accounts[0]
   const messages = query.data?.messages ?? []
+  const [readerMessage, setReaderMessage] = React.useState<EmailMessage | null>(null)
 
   return (
     <Card>
@@ -168,8 +181,20 @@ export function TenderEmailThreads({ tenderId }: { tenderId: string }) {
                   </time>
                 </div>
                 <p className="mt-2 line-clamp-2 text-sm text-muted-foreground">{message.snippet}</p>
+                <EmailAttachments message={message} className="mt-2" />
                 <EmailQuoteCard message={message} />
-                {message.account_id !== null && canReply ? (
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setReaderMessage(message)}
+                  >
+                    <MailOpen aria-hidden="true" />
+                    Read full message
+                  </Button>
+                </div>
+                {canReply && (message.account_id ?? activeAccount?.id) !== undefined ? (
                   <details className="mt-3">
                     <summary className="flex cursor-pointer list-none items-center gap-1 text-xs font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
                       <Reply className="h-3.5 w-3.5" aria-hidden="true" />
@@ -177,7 +202,7 @@ export function TenderEmailThreads({ tenderId }: { tenderId: string }) {
                     </summary>
                     <ReplyForm
                       message={message}
-                      accountId={message.account_id}
+                      accountId={message.account_id ?? activeAccount?.id ?? ''}
                       onSent={() => {
                         void queryClient.invalidateQueries({
                           queryKey: ['email-messages', 'tender', tenderId],
@@ -191,6 +216,12 @@ export function TenderEmailThreads({ tenderId }: { tenderId: string }) {
             ))}
           </ul>
         )}
+        {readerMessage !== null ? (
+          <EmailMessageReader
+            message={readerMessage}
+            onClose={() => setReaderMessage(null)}
+          />
+        ) : null}
       </CardContent>
     </Card>
   )

@@ -7,6 +7,7 @@ import os
 import socket
 from asyncio import Event
 from collections.abc import Awaitable, Callable
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID
@@ -57,8 +58,19 @@ async def queue_erpnext_document(
 
     The HTTP request never calls ERPNext directly: it only commits the outbox
     row, and the background worker retries the external call with backoff.
+    Unconfigured deployments skip the queue instead of accumulating jobs that
+    the worker would never process.
     """
 
+    if not ERPNextClient(settings).configured:
+        return {
+            "status": "skipped",
+            "reason": "ERPNext API credentials are not configured",
+            "doctype": doctype,
+            "job_id": None,
+            "created": False,
+            "reference": reference,
+        }
     job, queued = await jobs.enqueue_document(
         doctype,
         reference_type,
@@ -469,11 +481,19 @@ async def _resolve_document(
             stored_invoice.id,
             stored_invoice.invoice.invoice_number,
         )
+        payment_date: date | None = None
+        raw_payment_date = job.payload.get("payment_date")
+        if raw_payment_date:
+            try:
+                payment_date = date.fromisoformat(str(raw_payment_date)[:10])
+            except ValueError:
+                payment_date = None
         return job.document_name, lambda: client.create_payment_entry(
             stored_invoice,
             amount=amount,
             reference=reference,
             sales_invoice_name=sales_invoice_name,
+            payment_date=payment_date,
         )
 
     await jobs.skip(job.id, f"unsupported ERPNext document type {job.doctype}")

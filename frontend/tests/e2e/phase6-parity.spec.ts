@@ -295,6 +295,7 @@ test('issues a standalone invoice and renders the per-invoice dunning preview li
   await dialog.getByLabel('Street').fill('Klinikweg 1')
   await dialog.getByLabel('City').fill('Regensburg')
   await dialog.getByLabel('Postal code').fill('93047')
+  await dialog.getByLabel(/Buyer reference \/ Leitweg-ID/).fill('991-03730-19')
   await dialog.getByLabel('Description 1').fill('Standalone Reinigungsservice')
   await dialog.getByLabel('Quantity 1').fill('1')
   await dialog.getByLabel('Unit price net 1').fill('100.00')
@@ -304,11 +305,13 @@ test('issues a standalone invoice and renders the per-invoice dunning preview li
   expect(invoiceBodies[0]).toMatchObject({
     buyer_name: 'Klinik Solo GmbH',
     buyer: { street: 'Klinikweg 1', postal_code: '93047', city: 'Regensburg' },
+    buyer_reference: '991-03730-19',
+    currency: 'EUR',
     lines: [
       {
         description: 'Standalone Reinigungsservice',
         quantity: '1',
-        unit_price_net: '100.00',
+        unit_price_net: '100.0000',
       },
     ],
   })

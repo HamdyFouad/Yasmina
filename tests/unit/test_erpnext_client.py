@@ -113,8 +113,13 @@ def test_quotation_payload_maps_decimals_and_customer() -> None:
             "uom": "Carton",
             "rate": "11.5000",
             "amount": "115.00",
+            "tax_rate": "19.00",
+            "tax_amount": "21.85",
+            "total_amount": "136.85",
         }
     ]
+    assert payload["taxes"][0]["rate"] == "19.00"
+    assert payload["taxes"][0]["tax_amount"] == "21.85"
 
 
 async def test_sync_item_retries_transient_failures() -> None:

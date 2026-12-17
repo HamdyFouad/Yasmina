@@ -300,6 +300,17 @@ def test_sync_default_window_and_year_backfill(api: Any) -> None:
     assert denied.status_code == 403
 
 
+def test_sync_value_error_returns_422(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def failing_sync(**kwargs: Any) -> dict[str, Any]:
+        raise ValueError("year must be between 2000 and 2100")
+
+    monkeypatch.setattr(api.service, "sync", failing_sync)
+    response = api.client.post("/api/v1/market-intelligence/sync", headers=ADMIN, json={})
+
+    assert response.status_code == 422, response.text
+    assert "year must be between" in response.json()["detail"]
+
+
 def test_promote_winner_to_supplier(api: Any) -> None:
     response = api.client.post(
         f"/api/v1/market-intelligence/{AWARD_ID}/promote-supplier",

@@ -261,6 +261,7 @@ async def test_supplier_quote_update_reject_and_delete_lifecycle() -> None:
     quote_id = uuid4()
     tender_id: UUID | None = None
     second_id: UUID | None = None
+    other_tender_id: UUID | None = None
     try:
         async with factory() as session:
             supplier = Supplier(
@@ -313,6 +314,34 @@ async def test_supplier_quote_update_reject_and_delete_lifecycle() -> None:
             repository = SupplierQuoteRepository(session)
             created = await repository.save(quote)
             assert created.created is True
+
+            other_tender = await TenderRepository(session).save(
+                build_manual_tender(
+                    title=f"Other lifecycle quote tender {suffix}",
+                    buyer_name="Other Buyer GmbH",
+                    positions=[
+                        {
+                            "pos_nr": "1",
+                            "short_text": "Nitrile gloves",
+                            "quantity": "5",
+                            "unit": "Karton",
+                        }
+                    ],
+                )
+            )
+            other_tender_id = other_tender.tender.id
+            mismatched = quote.model_copy(
+                update={
+                    "id": uuid4(),
+                    "quote_reference": "LIFECYCLE-Q-MISMATCH",
+                    "tender_id": other_tender_id,
+                    "lines": [
+                        quote.lines[0].model_copy(update={"id": uuid4(), "supplier_quote_id": uuid4()})
+                    ],
+                }
+            )
+            with pytest.raises(SupplierQuoteRepositoryError, match="different tender"):
+                await repository.save(mismatched)
 
             updated_quote = quote.model_copy(
                 update={
@@ -397,6 +426,8 @@ async def test_supplier_quote_update_reject_and_delete_lifecycle() -> None:
             await session.execute(delete(SupplierQuoteORM).where(SupplierQuoteORM.id.in_(quote_ids)))
             if tender_id is not None:
                 await session.execute(delete(Tender).where(Tender.id == tender_id))
+            if other_tender_id is not None:
+                await session.execute(delete(Tender).where(Tender.id == other_tender_id))
             await session.execute(delete(Supplier).where(Supplier.id == supplier_id))
             await session.commit()
         await dispose_engine()

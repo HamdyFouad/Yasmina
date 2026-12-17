@@ -105,6 +105,48 @@ def test_x84_export_includes_freight_and_pallet_surcharges(workspace_tmp: Path) 
     assert any(item.oz.startswith("ZPALETT") for item in items)
 
 
+def test_x84_export_prices_duplicate_positions_across_lots_by_tender_item(
+    workspace_tmp: Path,
+) -> None:
+    source = workspace_tmp / "multi-lot.X83"
+    builder = BoQBuilder(phase="X83")
+    builder.project(
+        project_name="Multi lot",
+        client="Stadt Muster",
+        award_no="T-P6-MULTI",
+        currency="EUR",
+        description="Multi lot",
+    )
+    for lot_number in ("1", "2"):
+        lot = builder.add_lot(lot_number, f"Los {lot_number}")
+        category = lot.add_category(lot_number, "Reinigung")
+        category.add_item(
+            oz="1.1",
+            short_text="Nitrilhandschuhe",
+            qty=Decimal("10"),
+            unit="Stk",
+        )
+    GAEBWriter.write(builder.build(), source, phase=ExchangePhase.X83)
+    parsed = parse_gaeb(source)
+    assert [item.lot for item in parsed.tender.items] == ["Los 1", "Los 2"]
+    first, second = parsed.tender.items
+    first_line = _line("1.1 [Los 1]", cost="10.00").model_copy(update={"tender_item_id": first.id})
+    second_line = _line("1.1 [Los 2]", cost="20.00").model_copy(update={"tender_item_id": second.id})
+    offer = _signed_offer([first_line, second_line])
+    output = workspace_tmp / "multi-lot.x84"
+    write_x84(
+        parsed.document,
+        offer,
+        output,
+        approval_service=ApprovalService(PUBLIC_KEY),
+        tender=parsed.tender,
+    )
+    written = GAEBParser.parse(output)
+    prices = sorted(item.unit_price for item in written.iter_items())
+    assert prices == [Decimal("11.0000"), Decimal("22.0000")]
+    assert written.grand_total == offer.total_net
+
+
 def test_audit_verify_chain_recomputes_hashes() -> None:
     from src.services.audit_service import audit_entry_hash
 

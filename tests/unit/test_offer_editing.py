@@ -264,6 +264,32 @@ def test_edit_rejects_negative_charge_values() -> None:
         edit_draft_offer(offer, freight_flat_net=Decimal("-1.00"))
 
 
+def test_edit_quantizes_freight_and_pallet_to_two_decimals() -> None:
+    offer = make_offer(freight="25.0000", pallet_unit="5.0000", pallet_count=2)
+
+    updated = edit_draft_offer(
+        offer,
+        freight_flat_net=Decimal("25.555"),
+        pallet_unit_net=Decimal("5.555"),
+        pallet_count=2,
+    )
+
+    by_position = {line.position_number: line for line in updated.lines}
+    assert by_position["FREIGHT"].unit_price_net == Decimal("25.56")
+    assert by_position["PALLET"].unit_price_net == Decimal("5.56")
+    assert by_position["PALLET"].total_net == Decimal("11.12")
+
+
+def test_edit_normalizes_existing_charge_lines_even_when_charges_are_not_edited() -> None:
+    offer = make_offer(freight="25.0050")
+
+    updated = edit_draft_offer(offer, customer_name="Neue Stadt")
+
+    by_position = {line.position_number: line for line in updated.lines}
+    assert by_position["FREIGHT"].unit_price_net == Decimal("25.01")
+    assert by_position["FREIGHT"].total_net == Decimal("25.01")
+
+
 def test_edit_rejects_charge_lines_directly() -> None:
     offer = make_offer(freight="25.00")
 

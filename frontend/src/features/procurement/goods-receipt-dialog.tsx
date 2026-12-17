@@ -35,10 +35,13 @@ export function GoodsReceiptDialog({
 }) {
   const [quantities, setQuantities] = React.useState<Record<string, string>>(() =>
     Object.fromEntries(
-      purchaseOrder.lines.map((line) => [
-        line.id,
-        String(remainingQuantity(line.quantity, line.received_quantity)),
-      ]),
+      purchaseOrder.lines
+        .map((line) => ({
+          id: line.id,
+          remaining: remainingQuantity(line.quantity, line.received_quantity),
+        }))
+        .filter((line) => line.remaining > 0)
+        .map((line) => [line.id, String(line.remaining)]),
     ),
   )
   const [deliveryDate, setDeliveryDate] = React.useState(() => new Date().toISOString().slice(0, 10))

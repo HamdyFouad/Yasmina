@@ -475,9 +475,16 @@ def _install_extras(root: Path, *, output: Any = print) -> bool:
     return True
 
 
-def _run_step(root: Path, label: str, command: Sequence[str], *, output: Any = print) -> bool:
+def _run_step(
+    root: Path,
+    label: str,
+    command: Sequence[str],
+    *,
+    output: Any = print,
+    cwd: Path | None = None,
+) -> bool:
     output(f"{label}: {' '.join(command)}")
-    result = run_command(command, cwd=root)
+    result = run_command(command, cwd=cwd or root)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip()
         output(f"ERROR: {label} failed ({result.returncode}): {detail[-2000:]}")
@@ -590,10 +597,18 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
         install_args = ("ci",) if (frontend / "package-lock.json").is_file() else ("install",)
         try:
             if not _run_step(
-                project_root, "Installing frontend dependencies", _npm_command(project_root, *install_args)
+                project_root,
+                "Installing frontend dependencies",
+                _npm_command(project_root, *install_args),
+                cwd=frontend,
             ):
                 return 1
-            if not _run_step(project_root, "Building frontend", _npm_command(project_root, "run", "build")):
+            if not _run_step(
+                project_root,
+                "Building frontend",
+                _npm_command(project_root, "run", "build"),
+                cwd=frontend,
+            ):
                 return 1
         except FileNotFoundError as exc:
             print(f"ERROR: {exc}")

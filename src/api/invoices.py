@@ -216,6 +216,10 @@ def build_standalone_invoice(
     buyer_name = (request.buyer_name or "").strip()
     if not buyer_name:
         raise InvoiceWiringError("standalone invoice requires a buyer name")
+    if request.currency.value != "EUR":
+        raise InvoiceWiringError("standalone e-invoices are issued in EUR only")
+    if not (request.buyer_reference or "").strip():
+        raise InvoiceWiringError("standalone invoices require a buyer reference (Leitweg-ID)")
 
     lines = [
         InvoiceLine(

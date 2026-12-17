@@ -80,6 +80,15 @@ def _attribute(attributes: Mapping[str, Any], *names: str) -> Decimal | None:
     return None
 
 
+def _units_per_pack(
+    attributes: Mapping[str, Any],
+    *,
+    pack_size: Decimal | None,
+) -> Decimal | None:
+    value = _attribute(attributes, "units_per_pack", "pieces_per_pack")
+    return value if value is not None else pack_size
+
+
 def _carton_factor(
     attributes: Mapping[str, Any],
     *,
@@ -88,12 +97,12 @@ def _carton_factor(
     explicit = _attribute(attributes, "units_per_carton", "pieces_per_carton", "carton_pack_size")
     if explicit is not None:
         return explicit
-    if pack_size is not None:
-        return pack_size
-    units_per_pack = _attribute(attributes, "units_per_pack", "pieces_per_pack")
+    units_per_pack = _units_per_pack(attributes, pack_size=pack_size)
     packs_per_carton = _attribute(attributes, "packs_per_carton")
     if units_per_pack is not None and packs_per_carton is not None:
         return units_per_pack * packs_per_carton
+    if pack_size is not None:
+        return pack_size
     return None
 
 
@@ -116,12 +125,8 @@ def _source_base_factor(
     if unit is UnitOfMeasure.STUECK:
         return _ONE
     if unit is UnitOfMeasure.PACK:
-        value = _attribute(attributes, "units_per_pack", "pieces_per_pack")
-        return (
-            value
-            if value is not None
-            else _require(pack_size, "PACK conversion requires pack_size or units_per_pack")
-        )
+        value = _units_per_pack(attributes, pack_size=pack_size)
+        return _require(value, "PACK conversion requires pack_size or units_per_pack")
     if unit is UnitOfMeasure.KARTON:
         value = _carton_factor(attributes, pack_size=pack_size)
         return _require(
@@ -145,15 +150,18 @@ def _target_base_factor(
     unit: UnitOfMeasure,
     *,
     attributes: Mapping[str, Any],
+    pack_size: Decimal | None,
     carton_factor: Decimal | None,
 ) -> Decimal:
     if unit is UnitOfMeasure.STUECK:
         return _ONE
     if unit is UnitOfMeasure.PACK:
-        value = _attribute(attributes, "units_per_pack", "pieces_per_pack")
-        return _require(value, "target PACK conversion requires units_per_pack")
+        value = _units_per_pack(attributes, pack_size=pack_size)
+        return _require(value, "target PACK conversion requires units_per_pack or pack_size")
     if unit is UnitOfMeasure.KARTON:
-        value = _carton_factor(attributes, pack_size=None)
+        value = (
+            carton_factor if carton_factor is not None else _carton_factor(attributes, pack_size=pack_size)
+        )
         return _require(
             value, "target KARTON conversion requires units_per_carton or units_per_pack+packs_per_carton"
         )
@@ -208,7 +216,12 @@ def _factor_from_attributes(
 
     carton = _carton_factor(attributes, pack_size=pack_size)
     source_base = _source_base_factor(source, attributes=attributes, pack_size=pack_size)
-    target_base = _target_base_factor(target, attributes=attributes, carton_factor=carton)
+    target_base = _target_base_factor(
+        target,
+        attributes=attributes,
+        pack_size=pack_size,
+        carton_factor=carton,
+    )
     factor = source_base / target_base
     if factor <= 0 or not factor.is_finite():
         raise UnitConversionError(f"invalid conversion factor for {source.value} -> {target.value}")
@@ -314,6 +327,10 @@ class UnitConverter:
         result = self.factor_for_line(line, target)
         if result.identity:
             return line
+        carton_factor = _carton_factor(
+            line.attributes,
+            pack_size=_positive(line.pack_size, "pack_size") if line.pack_size is not None else None,
+        )
 
         converted_quantity = q4(line.quantity * result.factor)
         if converted_quantity <= 0:
@@ -335,6 +352,27 @@ class UnitConverter:
             for tier in line.tiers
             if q4(tier.min_quantity * result.factor) > 0
         ]
+        converted_pack_size: int | None = None
+        if line.pack_size is not None:
+            if target is UnitOfMeasure.STUECK:
+                converted_pack_size = line.pack_size
+            elif target in {UnitOfMeasure.PACK, UnitOfMeasure.KARTON}:
+                pack_value = _positive(line.pack_size, "pack_size")
+                try:
+                    target_base = _target_base_factor(
+                        target,
+                        attributes=attributes,
+                        pack_size=pack_value,
+                        carton_factor=carton_factor,
+                    )
+                except UnitConversionError:
+                    target_base = None
+                if (
+                    target_base is not None
+                    and target_base == target_base.to_integral_value()
+                    and 0 < target_base <= Decimal(1_000_000)
+                ):
+                    converted_pack_size = int(target_base)
         return line.model_copy(
             update={
                 "unit": target,
@@ -342,7 +380,7 @@ class UnitConverter:
                 "unit_price_net": q4(line.unit_price_net / result.factor),
                 "moq": q4(line.moq * result.factor) if line.moq is not None else None,
                 "tiers": tiers,
-                "pack_size": None,
+                "pack_size": converted_pack_size,
                 "attributes": attributes,
             }
         )

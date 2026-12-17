@@ -461,7 +461,7 @@ async def update_private_purchase_status(
 @router.post("/{opportunity_id}/promote-customer")
 async def promote_private_customer(
     opportunity_id: UUID,
-    principal: Principal = Depends(require_roles(*WRITE_ROLES)),
+    principal: Principal = Depends(require_roles(Role.ADMIN)),
     service: PrivateProcurementService = Depends(get_private_purchases_service),
 ) -> dict[str, Any]:
     try:
@@ -475,7 +475,7 @@ async def promote_private_customer(
 @router.post("/{opportunity_id}/promote-supplier")
 async def promote_private_supplier(
     opportunity_id: UUID,
-    principal: Principal = Depends(require_roles(*WRITE_ROLES)),
+    principal: Principal = Depends(require_roles(Role.ADMIN)),
     service: PrivateProcurementService = Depends(get_private_purchases_service),
 ) -> dict[str, Any]:
     try:

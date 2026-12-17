@@ -177,6 +177,7 @@ function OfferDetailSheet({ offerId, onClose }: { offerId: string; onClose: () =
     queryFn: () => fetchOffer(offerId),
   })
   const canWrite = hasRole('sales', 'admin')
+  const canGenerateX84 = hasRole('sales', 'approver', 'admin')
   const [downloading, setDownloading] = React.useState(false)
   const [pdfDownloading, setPdfDownloading] = React.useState(false)
   const [xlsxDownloading, setXlsxDownloading] = React.useState(false)
@@ -244,7 +245,10 @@ function OfferDetailSheet({ offerId, onClose }: { offerId: string; onClose: () =
     }
     setDownloading(true)
     try {
-      await downloadX84Bid(data.offer.id, `${data.offer.offer_number}.x84`)
+      await downloadX84Bid(data.offer.id, `${data.offer.offer_number}.x84`, {
+        existing: data.offer.gaeb_export_path !== null,
+        readOnly: !canGenerateX84,
+      })
       toast.success('GAEB .x84 bid downloaded')
     } catch (error) {
       toast.error('GAEB export failed', { description: apiErrorMessage(error) })

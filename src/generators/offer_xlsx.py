@@ -65,6 +65,7 @@ def build_offer_xlsx(offer: CustomerOffer) -> bytes:
         "Einzelpreis netto / Unit price net",
         "Gesamt netto / Total net",
         "USt-Satz / VAT rate",
+        "Rabatt / Discount",
     ]
     for column, label in enumerate(headers, start=1):
         cell = sheet.cell(row=table_header_row, column=column, value=label)
@@ -81,9 +82,11 @@ def build_offer_xlsx(offer: CustomerOffer) -> bytes:
         sheet.cell(row=row_number, column=5, value=float(line.unit_price_net))
         sheet.cell(row=row_number, column=6, value=float(line.total_net))
         sheet.cell(row=row_number, column=7, value=float(line.vat_rate))
+        sheet.cell(row=row_number, column=8, value=float(line.discount_rate))
         sheet.cell(row=row_number, column=5).number_format = "#,##0.0000"
         sheet.cell(row=row_number, column=6).number_format = "#,##0.00"
         sheet.cell(row=row_number, column=7).number_format = "0.00%"
+        sheet.cell(row=row_number, column=8).number_format = "0.00%"
         row_number += 1
 
     row_number += 1
@@ -95,7 +98,9 @@ def build_offer_xlsx(offer: CustomerOffer) -> bytes:
     for label, amount in totals:
         sheet.cell(row=row_number, column=5, value=label).font = Font(bold=True)
         amount_cell = sheet.cell(row=row_number, column=6, value=float(amount))
-        amount_cell.number_format = '#,##0.00 "€"' if offer.currency.value == "EUR" else "#,##0.00"
+        amount_cell.number_format = (
+            '#,##0.00 "€"' if offer.currency.value == "EUR" else f'#,##0.00 "{offer.currency.value}"'
+        )
         amount_cell.font = Font(bold=True)
         row_number += 1
 
@@ -125,7 +130,7 @@ def build_offer_xlsx(offer: CustomerOffer) -> bytes:
         value=f"Erstellt mit Yasmina · Version {offer.version}",
     ).font = muted_font
 
-    widths = [10, 46, 14, 12, 22, 20, 12]
+    widths = [10, 46, 14, 12, 22, 20, 12, 14]
     for index, width in enumerate(widths, start=1):
         sheet.column_dimensions[get_column_letter(index)].width = width
     sheet.freeze_panes = f"A{table_header_row + 1}"

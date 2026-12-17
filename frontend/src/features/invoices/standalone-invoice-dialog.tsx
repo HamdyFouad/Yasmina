@@ -40,7 +40,8 @@ const UNITS: UnitOfMeasure[] = [
   'NOT_APPLICABLE',
 ]
 
-const CURRENCIES: Currency[] = ['EUR', 'USD', 'CHF']
+// E-invoicing output (XRechnung/ZUGFeRD) is EUR-only.
+const STANDALONE_CURRENCY: Currency = 'EUR'
 
 interface StandaloneLine {
   key: string
@@ -88,7 +89,7 @@ export function StandaloneInvoiceDialog({
   const [dueDate, setDueDate] = React.useState(() => isoDateAfterDays(14))
   const [deliveryDate, setDeliveryDate] = React.useState('')
   const [paymentTerms, setPaymentTerms] = React.useState('Zahlbar innerhalb 14 Tagen netto.')
-  const [currency, setCurrency] = React.useState<Currency>('EUR')
+  const currency: Currency = STANDALONE_CURRENCY
   const [lines, setLines] = React.useState<StandaloneLine[]>(() => [newLine(1)])
   const [error, setError] = React.useState<string | null>(null)
   const sellerProfile = useQuery({
@@ -127,13 +128,16 @@ export function StandaloneInvoiceDialog({
       }
       if (!dueDate) throw new Error('Choose a due date.')
       const reference = buyerReference.trim()
-      if (reference && (reference.length < 5 || reference.length > 46)) {
+      if (!reference) {
+        throw new Error('Enter the buyer reference / Leitweg-ID.')
+      }
+      if (reference.length < 5 || reference.length > 46) {
         throw new Error('The buyer reference must be 5 to 46 characters long.')
       }
       const preparedLines = lines.map((line, index) => {
-        const quantity = Number(line.quantity)
-        const price = Number(line.unitPriceNet)
-        const rate = Number(line.vatRate)
+        const quantity = Number(line.quantity.trim().replace(',', '.'))
+        const price = Number(line.unitPriceNet.trim().replace(',', '.'))
+        const rate = Number(line.vatRate.trim().replace(',', '.'))
         if (!line.description.trim()) {
           throw new Error(`Line ${index + 1}: enter a description.`)
         }
@@ -148,9 +152,9 @@ export function StandaloneInvoiceDialog({
         }
         return {
           description: line.description.trim(),
-          quantity: line.quantity.trim(),
+          quantity: line.quantity.trim().replace(',', '.'),
           unit: line.unit,
-          unit_price_net: price.toFixed(2),
+          unit_price_net: price.toFixed(4),
           vat_rate: rate.toFixed(4),
         }
       })
@@ -164,7 +168,7 @@ export function StandaloneInvoiceDialog({
           ...(vatId.trim() ? { vat_id: vatId.trim() } : {}),
           ...(email.trim() ? { email: email.trim() } : {}),
         },
-        ...(reference ? { buyer_reference: reference } : {}),
+        buyer_reference: reference,
         ...(orderReference.trim() ? { order_reference: orderReference.trim() } : {}),
         due_date: dueDate,
         ...(deliveryDate ? { delivery_date: deliveryDate } : {}),
@@ -282,11 +286,16 @@ export function StandaloneInvoiceDialog({
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="standalone-buyer-reference">Buyer reference / Leitweg-ID</Label>
+              <Label htmlFor="standalone-buyer-reference">
+                Buyer reference / Leitweg-ID <span aria-hidden="true">*</span>
+              </Label>
               <Input
                 id="standalone-buyer-reference"
                 value={buyerReference}
-                placeholder="Optional, 5-46 characters"
+                placeholder="Required, 5-46 characters"
+                required
+                minLength={5}
+                maxLength={46}
                 onChange={(event) => setBuyerReference(event.target.value)}
                 disabled={create.isPending}
               />
@@ -323,22 +332,10 @@ export function StandaloneInvoiceDialog({
             </div>
             <div className="space-y-1">
               <Label htmlFor="standalone-currency">Currency</Label>
-              <Select
-                value={currency}
-                onValueChange={(value) => setCurrency(value as Currency)}
-                disabled={create.isPending}
-              >
-                <SelectTrigger id="standalone-currency">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {CURRENCIES.map((item) => (
-                    <SelectItem key={item} value={item}>
-                      {item}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Input id="standalone-currency" value="EUR" readOnly disabled />
+              <p className="text-xs text-muted-foreground">
+                XRechnung and ZUGFeRD e-invoices are issued in EUR only.
+              </p>
             </div>
             <div className="space-y-1 sm:col-span-2">
               <Label htmlFor="standalone-payment-terms">Payment terms</Label>

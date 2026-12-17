@@ -219,3 +219,33 @@ def test_pdf_marks_accepted_offers_as_won() -> None:
     text = extract_text(build_offer_pdf(offer, make_settings()))
 
     assert "Angenommen / Won" in text
+
+
+def test_pdf_renders_notes_currency_and_line_discount() -> None:
+    from src.models.enums import Currency
+
+    line = CustomerOfferLine(
+        position_number="1.1",
+        description="Nitrilhandschuhe blau Gr. M",
+        quantity=Decimal("10.0000"),
+        unit=UnitOfMeasure.KARTON,
+        cost_unit_price_net=Decimal("10.0000"),
+        margin_rate=Decimal("0.1500"),
+        unit_price_net=Decimal("10.3500"),
+        total_net=Decimal("103.50"),
+        discount_rate=Decimal("0.1000"),
+        vat_rate=Decimal("0.1900"),
+    )
+    offer = make_offer(lines=[line]).model_copy(
+        update={
+            "currency": Currency.CHF,
+            "notes": "Lieferung nur vormittags.",
+        }
+    )
+
+    text = extract_text(build_offer_pdf(offer, make_settings()))
+
+    assert "Hinweise / Notes: Lieferung nur vormittags." in text
+    assert "Alle Preise in CHF" in text
+    assert "Rabatt" in text
+    assert "10,00 %" in text

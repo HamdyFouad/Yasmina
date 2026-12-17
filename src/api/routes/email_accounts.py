@@ -67,6 +67,39 @@ def _ensure_tender_access(tender: Any, principal: Principal) -> None:
         )
 
 
+async def _ensure_message_access(
+    message_id: UUID,
+    principal: Principal,
+    messages: EmailMessageRepository,
+    tenders: TenderRepository,
+) -> None:
+    """Apply tender-owner RBAC to the tender currently linked to a message."""
+
+    if not _is_sales_only(principal):
+        return
+    row = await messages.get(message_id)
+    if row is None:
+        return
+    tender_id = getattr(row, "matched_tender_id", None)
+    if tender_id is None:
+        return
+    stored = await tenders.get(tender_id)
+    if stored is not None:
+        _ensure_tender_access(stored.tender, principal)
+
+
+async def _ensure_target_tender_access(
+    tender_id: UUID | None,
+    principal: Principal,
+    tenders: TenderRepository,
+) -> None:
+    if tender_id is None or not _is_sales_only(principal):
+        return
+    stored = await tenders.get(tender_id)
+    if stored is not None:
+        _ensure_tender_access(stored.tender, principal)
+
+
 def _callback_redirect(settings: Settings, query: str) -> RedirectResponse:
     base = settings.frontend_base_url.rstrip("/")
     return RedirectResponse(f"{base}/email-accounts?{query}", status_code=status.HTTP_303_SEE_OTHER)
@@ -167,7 +200,7 @@ async def list_email_messages(
     principal: Principal = Depends(require_roles(Role.ADMIN, Role.SALES, Role.APPROVER, Role.VIEWER)),
     messages: EmailMessageRepository = Depends(get_email_message_repository),
 ) -> dict[str, Any]:
-    del principal
+    owner_scope = principal.sub if _is_sales_only(principal) else None
     direction_value = EmailDirection(direction) if direction else None
     rows = await messages.list_messages(
         account_id=account_id,
@@ -176,6 +209,7 @@ async def list_email_messages(
         supplier_replies=supplier_replies,
         linked_only=linked,
         unlinked_only=unlinked,
+        owner=owner_scope,
         limit=limit,
         offset=offset,
     )
@@ -186,6 +220,7 @@ async def list_email_messages(
         supplier_replies=supplier_replies,
         linked_only=linked,
         unlinked_only=unlinked,
+        owner=owner_scope,
     )
     return {
         "messages": [row.as_dict() for row in rows],
@@ -200,10 +235,11 @@ async def mark_email_message_read(
     message_id: UUID,
     principal: Principal = Depends(require_roles(Role.ADMIN, Role.SALES, Role.APPROVER, Role.VIEWER)),
     messages: EmailMessageRepository = Depends(get_email_message_repository),
+    tenders: TenderRepository = Depends(get_tender_repository),
 ) -> dict[str, Any]:
     """Mark one linked supplier reply as reviewed for the notifications count."""
 
-    del principal
+    await _ensure_message_access(message_id, principal, messages, tenders)
     row = await messages.mark_read(message_id)
     if row is None:
         raise HTTPException(
@@ -244,11 +280,7 @@ async def reparse_email_message(
     messages: EmailMessageRepository = Depends(get_email_message_repository),
     tenders: TenderRepository = Depends(get_tender_repository),
 ) -> dict[str, Any]:
-    row = await messages.get(message_id)
-    if row is not None and row.matched_tender_id is not None:
-        stored = await tenders.get(row.matched_tender_id)
-        if stored is not None:
-            _ensure_tender_access(stored.tender, principal)
+    await _ensure_message_access(message_id, principal, messages, tenders)
     try:
         outcome = await service.reparse_message(
             message_id,
@@ -287,12 +319,12 @@ async def link_email_message(
     principal: Principal = Depends(require_roles(Role.ADMIN, Role.SALES)),
     service: EmailAccountService = Depends(get_email_account_service),
     tenders: TenderRepository = Depends(get_tender_repository),
+    messages: EmailMessageRepository = Depends(get_email_message_repository),
 ) -> dict[str, Any]:
     """Link an unlinked inbound supplier reply to a tender and parse its quote."""
 
-    stored_tender = await tenders.get(payload.tender_id)
-    if stored_tender is not None:
-        _ensure_tender_access(stored_tender.tender, principal)
+    await _ensure_message_access(message_id, principal, messages, tenders)
+    await _ensure_target_tender_access(payload.tender_id, principal, tenders)
     try:
         outcome = await service.link_message_to_tender(
             message_id,
@@ -333,9 +365,12 @@ async def download_email_attachment(
     download: bool = Query(default=False),
     principal: Principal = Depends(require_roles(Role.ADMIN, Role.SALES, Role.APPROVER, Role.VIEWER)),
     service: EmailAccountService = Depends(get_email_account_service),
+    messages: EmailMessageRepository = Depends(get_email_message_repository),
+    tenders: TenderRepository = Depends(get_tender_repository),
 ) -> Response:
     """Stream one attachment inline (viewer) or as a download, after a clean scan."""
 
+    await _ensure_message_access(message_id, principal, messages, tenders)
     try:
         attachment = await service.attachment_bytes(
             message_id,
@@ -398,7 +433,12 @@ async def send_email(
     payload: EmailSendPayload,
     principal: Principal = Depends(require_roles(Role.ADMIN, Role.SALES)),
     service: EmailAccountService = Depends(get_email_account_service),
+    messages: EmailMessageRepository = Depends(get_email_message_repository),
+    tenders: TenderRepository = Depends(get_tender_repository),
 ) -> dict[str, Any]:
+    if payload.reply_to_message_id is not None:
+        await _ensure_message_access(payload.reply_to_message_id, principal, messages, tenders)
+    await _ensure_target_tender_access(payload.tender_id, principal, tenders)
     try:
         message = await service.send_message(
             account_id,

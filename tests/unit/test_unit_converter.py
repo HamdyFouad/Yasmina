@@ -59,9 +59,38 @@ def test_converted_line_rewrites_tiers_moq_and_attributes() -> None:
     assert converted.moq == Decimal("2000.0000")
     assert converted.tiers[0].min_quantity == Decimal("2000.0000")
     assert converted.tiers[0].unit_price_net == Decimal("0.0090")
-    assert converted.pack_size is None
+    assert converted.pack_size == 1000
     assert converted.attributes["converted_from_unit"] == "KARTON"
     assert converted.attributes["conversion_factor"] == "1000"
+
+
+def test_target_carton_and_pack_conversion_use_pack_size() -> None:
+    line = make_line(unit=UnitOfMeasure.STUECK, pack_size=12, unit_price_net=Decimal("1.00"))
+    converted_carton = UnitConverter().convert_line(
+        line,
+        UnitOfMeasure.KARTON,
+    )
+    assert converted_carton.unit is UnitOfMeasure.KARTON
+    assert converted_carton.pack_size == 12
+    assert converted_carton.unit_price_net == Decimal("12.0000")
+
+    line_with_carton_and_packs = make_line(
+        unit=UnitOfMeasure.STUECK,
+        pack_size=10,
+        attributes={"packs_per_carton": 5},
+    )
+    result = conversion_factor(
+        UnitOfMeasure.KARTON,
+        UnitOfMeasure.STUECK,
+        pack_size=10,
+        attributes={"packs_per_carton": 5},
+    )
+    assert result.factor == Decimal("50")
+    assert line_with_carton_and_packs.pack_size == 10
+
+    pack_converted = UnitConverter().convert_line(line, UnitOfMeasure.PACK)
+    assert pack_converted.unit is UnitOfMeasure.PACK
+    assert pack_converted.pack_size == 12
 
 
 def test_piece_to_carton_uses_explicit_units_per_carton() -> None:

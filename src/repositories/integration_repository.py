@@ -169,18 +169,36 @@ class IntegrationRepository:
             .values(status="succeeded", response=response, updated_at=func.now())
         )
 
-    async def mark_failed(self, key: str, error: str) -> None:
+    async def mark_failed(
+        self,
+        key: str,
+        error: str,
+        *,
+        response: dict[str, Any] | None = None,
+    ) -> None:
+        payload: dict[str, Any] = {"error": error}
+        if response:
+            payload.update({k: v for k, v in response.items() if k != "error"})
         await self.session.execute(
             update(IntegrationIdempotency)
             .where(IntegrationIdempotency.key == key)
-            .values(status="failed", response={"error": error}, updated_at=func.now())
+            .values(status="failed", response=payload, updated_at=func.now())
         )
 
-    async def reopen(self, key: str) -> None:
-        """Allow a new attempt after a recorded failure."""
+    async def reopen(
+        self,
+        key: str,
+        *,
+        response: dict[str, Any] | None = None,
+    ) -> None:
+        """Allow a new attempt after a recorded failure.
+
+        ``response`` may carry per-recipient progress so a retry does not send
+        duplicate messages to recipients that were already delivered.
+        """
 
         await self.session.execute(
             update(IntegrationIdempotency)
             .where(IntegrationIdempotency.key == key)
-            .values(status="pending", response=None, updated_at=func.now())
+            .values(status="pending", response=response, updated_at=func.now())
         )

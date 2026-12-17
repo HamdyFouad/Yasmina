@@ -121,7 +121,9 @@ def _ingestion_payload(job: IngestionJobView) -> dict[str, object]:
 
 
 def _is_sales_only(principal: Principal) -> bool:
-    return principal.has_any((Role.SALES,)) and not principal.has_any((Role.ADMIN, Role.VIEWER))
+    return principal.has_any((Role.SALES,)) and not principal.has_any(
+        (Role.ADMIN, Role.VIEWER, Role.APPROVER)
+    )
 
 
 @router.get("/healthz/worker")

@@ -342,7 +342,13 @@ def edit_draft_offer(
     if freight < 0 or pallet_unit < 0 or pallets < 0:
         raise OfferEditError("freight and pallet values must not be negative")
 
-    if freight_flat_net is not None or pallet_unit_net is not None or pallet_count is not None:
+    has_charge_lines = any(line.position_number in {_FREIGHT, _PALLET} for line in updated_lines)
+    if (
+        freight_flat_net is not None
+        or pallet_unit_net is not None
+        or pallet_count is not None
+        or has_charge_lines
+    ):
         updated_lines = [line for line in updated_lines if line.position_number not in {_FREIGHT, _PALLET}]
         charges = PricingService().calculate_charges(
             freight_flat_net=freight,
@@ -357,12 +363,12 @@ def edit_draft_offer(
                     description=charge.description,
                     quantity=q4(charge.quantity),
                     unit=charge.unit,
-                    cost_unit_price_net=charge.unit_price_net,
+                    cost_unit_price_net=q2(charge.unit_price_net),
                     margin_rate=Decimal("0.0000"),
                     margin_mode=MarginMode.MARKUP,
                     discount_rate=_ZERO,
-                    unit_price_net=charge.unit_price_net,
-                    total_net=charge.total_net,
+                    unit_price_net=q2(charge.unit_price_net),
+                    total_net=q2(charge.total_net),
                     vat_rate=offer.vat_rate,
                 )
             )

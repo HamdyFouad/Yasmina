@@ -91,7 +91,10 @@ function OverrideDialog({
       toast.success('Catalogue overrides updated', {
         description: `${override.supplier_name} · ${override.article_number}`,
       })
-      await queryClient.invalidateQueries({ queryKey: ['catalog-overrides'] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['catalog-overrides'] }),
+        queryClient.invalidateQueries({ queryKey: ['catalog-articles'] }),
+      ])
       onOpenChange(false)
     },
   })

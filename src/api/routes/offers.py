@@ -48,7 +48,7 @@ from src.models.enums import (
     UnitOfMeasure,
 )
 from src.models.schemas import CustomerOffer, CustomerOfferLine, q2, selling_price_tolerance
-from src.parsers.gaeb_parser import GaebExportError, write_x84
+from src.parsers.gaeb_parser import GaebExportError, standalone_offer_document, write_x84
 from src.repositories.invoice_repository import InvoiceRepository
 from src.repositories.offer_repository import (
     OfferRepository,
@@ -379,7 +379,7 @@ def _ensure_offer_access(offer: CustomerOffer, principal: Principal) -> None:
 
 def _export_target(settings: Settings, offer: CustomerOffer) -> Path:
     safe = re.sub(r"[^A-Za-z0-9._-]+", "-", offer.offer_number).strip("-") or "offer"
-    root = settings.gaeb_export_dir.resolve()
+    root = Path(settings.gaeb_export_dir).resolve()
     root.mkdir(parents=True, exist_ok=True)
     return root / f"{safe[:120]}.x84"
 
@@ -387,7 +387,7 @@ def _export_target(settings: Settings, offer: CustomerOffer) -> Path:
 def _existing_export(settings: Settings, offer: CustomerOffer) -> Path | None:
     if not offer.gaeb_export_path:
         return None
-    root = settings.gaeb_export_dir.resolve()
+    root = Path(settings.gaeb_export_dir).resolve()
     candidate = Path(offer.gaeb_export_path)
     resolved = (candidate if candidate.is_absolute() else root / candidate).resolve()
     if not resolved.is_relative_to(root) or not resolved.is_file():
@@ -452,27 +452,34 @@ async def export_x84_bid(
             status_code=status.HTTP_409_CONFLICT,
             detail="only an approved offer can be exported as a GAEB bid",
         )
-    if offer.tender_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="offer is not linked to a tender with a GAEB source",
-        )
 
-    tender = await tenders.get(offer.tender_id)
-    if tender is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="source tender not found")
-    try:
-        hydrated = await load_tender_document(tender, storage)
-    except TenderDocumentError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
-    if hydrated.document is None:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="a GAEB .x83/.d83 source document is required to export an .x84 bid",
-        )
+    gaeb_document = None
+    source_tender = None
+    if offer.tender_id is not None:
+        source_tender = await tenders.get(offer.tender_id)
+        if source_tender is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="source tender not found")
+        try:
+            hydrated = await load_tender_document(source_tender, storage)
+        except TenderDocumentError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=str(exc),
+            ) from exc
+        gaeb_document = hydrated.document
+        if gaeb_document is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="a GAEB .x83/.d83 source document is required to export an .x84 bid",
+            )
+    else:
+        try:
+            gaeb_document = standalone_offer_document(offer)
+        except GaebExportError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"GAEB X84 export failed: {exc}",
+            ) from exc
 
     service = ApprovalService(settings.ed25519_approval_public_key)
     if not service.configured:
@@ -483,7 +490,13 @@ async def export_x84_bid(
 
     target = _export_target(settings, offer)
     try:
-        write_x84(hydrated.document, offer, target, approval_service=service)
+        write_x84(
+            gaeb_document,
+            offer,
+            target,
+            approval_service=service,
+            tender=source_tender.tender if source_tender is not None else None,
+        )
     except GaebExportError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -775,11 +788,12 @@ async def revise_offer(
             )
     else:
         suffix = f"-V{new_version}"
-        base_number = parent.offer_number[: max(1, 128 - len(suffix))]
+        base_parent = re.sub(r"-V\d+$", "", parent.offer_number, flags=re.IGNORECASE) or parent.offer_number
+        base_number = base_parent[: max(1, 128 - len(suffix))]
         new_number = f"{base_number}{suffix}"
         while await repository.get_by_number(new_number) is not None:
             suffix = f"-V{new_version}-{uuid4().hex[:4].upper()}"
-            base_number = parent.offer_number[: max(1, 128 - len(suffix))]
+            base_number = base_parent[: max(1, 128 - len(suffix))]
             new_number = f"{base_number}{suffix}"
     copied_lines = [line.model_copy(update={"id": uuid4(), "offer_id": None}) for line in parent.lines]
     revised = parent.model_copy(
@@ -1016,6 +1030,7 @@ async def send_customer_offer(
                             offer,
                             target,
                             approval_service=approval_service,
+                            tender=tender.tender,
                         )
                     except GaebExportError as exc:
                         logger.warning("auto .x84 export failed for %s: %s", offer.offer_number, exc)

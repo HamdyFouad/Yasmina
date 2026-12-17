@@ -295,6 +295,52 @@ def test_payment_entry_payload_uses_reference_and_amount() -> None:
     assert "paid_to" not in payload
 
 
+def test_erpnext_invoice_payloads_include_vat_tax_lines_and_rates() -> None:
+    sales = sales_invoice_payload(
+        make_stored_invoice(),
+        make_offer(),
+        company="Yasmina",
+        selling_price_list="Standard Selling",
+    )
+    assert sales["items"][0]["tax_rate"] == "19.00"
+    assert sales["items"][0]["tax_amount"] == "21.85"
+    assert sales["items"][0]["total_amount"] == "136.85"
+    assert sales["taxes"] == [
+        {
+            "charge_type": "On Net Total",
+            "account_head": "VAT",
+            "description": "VAT 19.00%",
+            "rate": "19.00",
+            "tax_amount": "21.85",
+            "total": "136.85",
+        }
+    ]
+
+    purchase = purchase_invoice_payload(
+        make_supplier_invoice(),
+        company="Yasmina",
+        buying_price_list="Standard Buying",
+    )
+    assert purchase["items"][0]["tax_rate"] == "19.00"
+    assert purchase["taxes"][0]["account_head"] == "Input VAT"
+    assert purchase["taxes"][0]["tax_amount"] == "19.00"
+    assert purchase["taxes"][0]["rate"] == "19.00"
+
+
+def test_payment_entry_payload_uses_actual_payment_date() -> None:
+    payload = payment_entry_payload(
+        make_stored_invoice(),
+        amount=Decimal("50.00"),
+        reference="TRX-77",
+        company="Yasmina",
+        payment_date=date(2026, 2, 3),
+    )
+
+    assert payload["posting_date"] == "2026-02-03"
+    assert payload["reference_date"] == "2026-02-03"
+    assert payload["references"][0]["allocated_amount"] == "50.00"
+
+
 # --------------------------------------------------------------------------- client
 
 
@@ -585,8 +631,12 @@ class FakeClient:
         amount: Any,
         reference: Any,
         sales_invoice_name: str | None = None,
+        payment_date: Any = None,
     ) -> Any:
-        return self._record("Payment Entry", (stored, amount, reference, sales_invoice_name))
+        return self._record(
+            "Payment Entry",
+            (stored, amount, reference, sales_invoice_name, payment_date),
+        )
 
     async def create_credit_note(
         self,
@@ -798,10 +848,11 @@ async def test_payment_entry_job_uses_payload_amount() -> None:
 
     assert summary["status"] == "succeeded"
     assert client.calls[0][0] == "Payment Entry"
-    _, amount, reference, sales_invoice_name = client.calls[0][1]
+    _, amount, reference, sales_invoice_name, payment_date = client.calls[0][1]
     assert amount == Decimal("50.00")
     assert reference == "TRX-9"
     assert sales_invoice_name == stored.invoice.invoice_number
+    assert payment_date is None
 
 
 async def test_payment_entry_job_resolves_invoice_from_payload_and_generates_fallback_reference() -> None:
@@ -831,10 +882,11 @@ async def test_payment_entry_job_resolves_invoice_from_payload_and_generates_fal
     )
 
     assert summary["status"] == "succeeded"
-    _, amount, reference, sales_invoice_name = client.calls[0][1]
+    _, amount, reference, sales_invoice_name, payment_date = client.calls[0][1]
     assert amount == Decimal("50.00")
     assert reference == f"{stored.invoice.invoice_number}-PAY-{event_id}"
     assert sales_invoice_name == stored.invoice.invoice_number
+    assert payment_date is None
 
 
 async def test_payment_entry_job_uses_the_synced_sales_invoice_docname() -> None:
@@ -861,10 +913,11 @@ async def test_payment_entry_job_uses_the_synced_sales_invoice_docname() -> None
     )
 
     assert summary["status"] == "succeeded"
-    _, amount, reference, sales_invoice_name = client.calls[0][1]
+    _, amount, reference, sales_invoice_name, payment_date = client.calls[0][1]
     assert amount == Decimal("50.00")
     assert reference == "TRX-10"
     assert sales_invoice_name == "SINV-2026-0042"
+    assert payment_date is None
 
 
 async def test_credit_note_job_resolves_parent_docname_and_audits_distinctly() -> None:

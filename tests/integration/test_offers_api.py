@@ -41,6 +41,7 @@ from src.repositories.offer_repository import StoredOffer
 from src.services.approval_service import (
     approval_payload,
     generate_keypair,
+    sign_offer,
     verify_offer_signature,
 )
 from src.services.email_accounts import EmailNotFoundError
@@ -1587,6 +1588,57 @@ def test_approval_clears_returned_offer_rejection_metadata(api: Any) -> None:
     assert stored.rejection_reason is None
     assert stored.rejected_by is None
     assert stored.rejected_at is None
+
+
+def test_sequential_revisions_replace_the_previous_version_suffix(api: Any) -> None:
+    draft = make_offer(offer_number="AN-2026-REV").model_copy(update={"owner": "sales-a"})
+    api.repository.offers[draft.offer_number] = draft
+
+    v2 = api.client.post(
+        f"/api/v1/offers/{draft.id}/revise",
+        json={},
+        headers=auth(SALES_A),
+    )
+    assert v2.status_code == 200, v2.text
+    assert v2.json()["offer"]["offer_number"] == "AN-2026-REV-V2"
+
+    v3 = api.client.post(
+        f"/api/v1/offers/{v2.json()['offer']['id']}/revise",
+        json={},
+        headers=auth(SALES_A),
+    )
+    assert v3.status_code == 200, v3.text
+    assert v3.json()["offer"]["offer_number"] == "AN-2026-REV-V3"
+    assert v3.json()["offer"]["version"] == 3
+
+
+def test_standalone_offer_exports_x84_and_viewer_downloads_existing_via_get(
+    api: Any, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pathlib import Path
+
+    monkeypatch.setattr(SETTINGS, "gaeb_export_dir", Path(tmp_path))
+    draft = make_offer(offer_number="AN-2026-STANDALONE").model_copy(update={"owner": "sales-a"})
+    signed = sign_offer(draft, PRIVATE_KEY, approver="C. Mueller", approved_at=NOW)
+    api.repository.offers[signed.offer_number] = signed
+
+    exported = api.client.post(
+        f"/api/v1/offers/{signed.id}/x84",
+        headers=auth(SALES_A),
+    )
+    assert exported.status_code == 200, exported.text
+    assert b"<GAEB" in exported.content
+    download = api.client.get(
+        f"/api/v1/offers/{signed.id}/x84",
+        headers=auth(VIEWER),
+    )
+    assert download.status_code == 200
+    assert download.content == exported.content
+    viewer_post = api.client.post(
+        f"/api/v1/offers/{signed.id}/x84",
+        headers=auth(VIEWER),
+    )
+    assert viewer_post.status_code == 403
 
 
 def test_standalone_offer_create_guards_reserved_positions_and_unit_price_discount(api: Any) -> None:

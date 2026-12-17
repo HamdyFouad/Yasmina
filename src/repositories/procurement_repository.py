@@ -234,6 +234,7 @@ class SupplierInvoiceView:
     lines: tuple[SupplierInvoiceLineView, ...]
     created_at: datetime
     updated_at: datetime
+    vat_rate: Decimal = Decimal("0.1900")
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -344,6 +345,7 @@ def _invoice_view(row: SupplierInvoiceORM) -> SupplierInvoiceView:
         lines=tuple(_invoice_line_view(line) for line in row.lines),
         created_at=row.created_at,
         updated_at=row.updated_at,
+        vat_rate=row.vat_rate,
     )
 
 
@@ -767,6 +769,10 @@ class ProcurementRepository:
         ).scalar_one_or_none()
         if purchase_order is None:
             raise ProcurementNotFound("purchase order not found")
+        if purchase_order.status in {PurchaseOrderStatus.DRAFT, PurchaseOrderStatus.CANCELLED}:
+            raise ProcurementConflict(
+                f"cannot record a supplier invoice for a {purchase_order.status.value.lower()} purchase order"
+            )
 
         po_lines = {line.id: line for line in purchase_order.lines}
         input_lines: list[SupplierInvoiceLineInput] = list(payload.lines)
@@ -861,6 +867,10 @@ class ProcurementRepository:
         ).scalar_one_or_none()
         if invoice is None:
             raise ProcurementNotFound("supplier invoice not found")
+        if invoice.status in {SupplierInvoiceStatus.APPROVED, SupplierInvoiceStatus.REJECTED}:
+            raise ProcurementConflict(
+                f"supplier invoice is {invoice.status.value.lower()} and cannot be re-matched"
+            )
         purchase_order = (
             await self.session.execute(
                 self._po_statement().where(PurchaseOrderORM.id == invoice.purchase_order_id)
@@ -870,9 +880,13 @@ class ProcurementRepository:
             raise ProcurementNotFound("purchase order not found")
         now = datetime.now(UTC)
         result = match_supplier_invoice(_match_po(purchase_order), _match_invoice(invoice), matched_at=now)
+        details = dict(result.as_dict())
+        previous = invoice.match_details if isinstance(invoice.match_details, dict) else {}
+        if "resolution" in previous:
+            details["resolution"] = previous["resolution"]
         invoice.status = result.status
         invoice.exception_codes = list(result.exception_codes)
-        invoice.match_details = result.as_dict()
+        invoice.match_details = details
         invoice.variance_net = result.variance_net
         invoice.matched_at = now
         await self.session.commit()

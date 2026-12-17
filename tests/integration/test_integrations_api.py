@@ -225,11 +225,25 @@ class FakeIntegrationRepository:
     async def mark_succeeded(self, key: str, response: dict[str, Any]) -> None:
         self.records[key] = replace(self.records[key], status="succeeded", response=response)
 
-    async def mark_failed(self, key: str, error: str) -> None:
-        self.records[key] = replace(self.records[key], status="failed", response={"error": error})
+    async def mark_failed(
+        self,
+        key: str,
+        error: str,
+        *,
+        response: dict[str, Any] | None = None,
+    ) -> None:
+        payload: dict[str, Any] = {"error": error}
+        if response:
+            payload.update(response)
+        self.records[key] = replace(self.records[key], status="failed", response=payload)
 
-    async def reopen(self, key: str) -> None:
-        self.records[key] = replace(self.records[key], status="pending", response=None)
+    async def reopen(
+        self,
+        key: str,
+        *,
+        response: dict[str, Any] | None = None,
+    ) -> None:
+        self.records[key] = replace(self.records[key], status="pending", response=response)
 
 
 class FakeQuoteRepository:
@@ -702,7 +716,69 @@ def test_smtp_rfq_dispatch_marks_failure_with_clear_error(api: Any, monkeypatch:
     assert response.status_code == 502
     assert "SMTP RFQ dispatch failed" in response.text
     assert "connection refused" in response.text
-    assert api.integrations.records["rfq-smtp-fail"].status == "failed"
+    record = api.integrations.records["rfq-smtp-fail"]
+    assert record.status == "failed"
+    assert record.response is not None
+    assert record.response["deliveries"][0]["status"] == "failed"
+
+
+def test_smtp_rfq_partial_failure_retry_skips_delivered_recipients(
+    api: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(SETTINGS, "rfq_dispatch_transport", "smtp")
+
+    class FlakySmtp(FakeSmtp):
+        def __init__(self) -> None:
+            super().__init__()
+            self.attempts: list[str] = []
+
+        async def send_rfq(self, recipient: str, **kwargs: Any) -> None:
+            self.attempts.append(recipient)
+            if recipient == "rfq@example.org" and self.attempts.count(recipient) == 1:
+                raise SmtpError("SMTP delivery failed: temporary rejection")
+            self.calls.append({"recipient": recipient, **kwargs})
+
+    smtp = FlakySmtp()
+    api.app.dependency_overrides[get_smtp_notifier] = lambda: smtp
+    payload = {
+        "tender_id": str(api.tender.id),
+        "suppliers": [
+            {
+                "supplier_id": "11111111-1111-4111-8111-111111111111",
+                "name": "Hygiene Gross GmbH",
+                "email": "sales@example.com",
+            },
+            {"name": "Paper Trade AG", "email": "rfq@example.org"},
+        ],
+    }
+    headers = _dispatch_headers("rfq-smtp-partial")
+
+    first = api.client.post(
+        "/api/v1/integrations/rfq/dispatch",
+        json=payload,
+        headers=headers,
+    )
+    assert first.status_code == 502, first.text
+    record = api.integrations.records["rfq-smtp-partial"]
+    assert record.status == "failed"
+    assert [item["status"] for item in record.response["deliveries"]] == ["sent", "failed"]
+    assert record.response["deliveries"][0]["supplier_id"] == "11111111-1111-4111-8111-111111111111"
+    assert len(api.email_accounts.outbound) == 1
+
+    second = api.client.post(
+        "/api/v1/integrations/rfq/dispatch",
+        json=payload,
+        headers=headers,
+    )
+    assert second.status_code == 200, second.text
+    body = second.json()
+    assert [item["status"] for item in body["deliveries"]] == ["sent", "sent"]
+    assert smtp.attempts.count("sales@example.com") == 1
+    assert smtp.attempts.count("rfq@example.org") == 2
+    assert len(api.email_accounts.outbound) == 2
+    assert api.integrations.records["rfq-smtp-partial"].status == "succeeded"
+    audit_payload = api.audit.entries[-1]["payload"]
+    assert [item["status"] for item in audit_payload["deliveries"]] == ["sent", "sent"]
 
 
 def _signed_callback(body: bytes, *, timestamp: int | None = None) -> dict[str, str]:

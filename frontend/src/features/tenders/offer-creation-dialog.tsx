@@ -353,10 +353,13 @@ export function OfferCreationDialog({
     queryFn: () => fetchSupplierQuotes(tender.id, { limit: 50 }),
   })
   const availableQuotes = quotes.data?.quotes ?? []
+  const autoSelectableQuotes = availableQuotes.filter(
+    (quote) => quote.status !== 'REJECTED' && quote.status !== 'EXPIRED',
+  )
   // Prefer the synced/persisted supplier quote automatically; "manual" stays a
   // deliberate choice once the operator selects it.
   const effectiveQuoteId =
-    selectedQuoteId === 'auto' ? (availableQuotes[0]?.id ?? 'manual') : selectedQuoteId
+    selectedQuoteId === 'auto' ? (autoSelectableQuotes[0]?.id ?? 'manual') : selectedQuoteId
   const selectedQuote = availableQuotes.find((quote) => quote.id === effectiveQuoteId)
   const quoteLines = React.useMemo(() => quoteLineMap(selectedQuote), [selectedQuote])
   const missingItems = tender.items.filter((item) => !quoteLines.has(item.id))

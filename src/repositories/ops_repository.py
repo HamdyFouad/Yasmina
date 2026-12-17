@@ -85,17 +85,24 @@ class OpsRepository:
         invoice_statement = (
             select(
                 func.count(InvoiceORM.id),
-                func.coalesce(func.sum(InvoiceORM.total_gross), 0),
+                func.coalesce(
+                    func.sum(InvoiceORM.total_gross - InvoiceORM.credited_amount),
+                    0,
+                ),
                 func.coalesce(func.sum(InvoiceORM.paid_amount), 0),
             )
             .select_from(InvoiceORM)
             .outerjoin(CustomerOfferORM, InvoiceORM.offer_id == CustomerOfferORM.id)
+            .where(InvoiceORM.status != InvoiceStatus.CANCELLED)
         )
         overdue_statement = (
             select(func.count(InvoiceORM.id))
             .select_from(InvoiceORM)
             .outerjoin(CustomerOfferORM, InvoiceORM.offer_id == CustomerOfferORM.id)
-            .where(InvoiceORM.status == InvoiceStatus.OVERDUE)
+            .where(
+                InvoiceORM.status == InvoiceStatus.OVERDUE,
+                InvoiceORM.status != InvoiceStatus.CANCELLED,
+            )
         )
         if owner is not None:
             tender_statement = tender_statement.where(TenderORM.owner == owner)

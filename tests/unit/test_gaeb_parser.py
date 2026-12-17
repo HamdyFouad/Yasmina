@@ -17,7 +17,12 @@ from src.models.enums import (
     UnitOfMeasure,
 )
 from src.models.schemas import CustomerOffer, CustomerOfferLine, q2, q4
-from src.parsers.gaeb_parser import GaebExportError, parse_gaeb, write_x84
+from src.parsers.gaeb_parser import (
+    GaebExportError,
+    parse_gaeb,
+    standalone_offer_document,
+    write_x84,
+)
 from src.services.approval_service import ApprovalService, generate_keypair, sign_offer
 
 pygaeb = pytest.importorskip("pygaeb")
@@ -175,3 +180,14 @@ def test_parse_rejects_unsupported_extension(workspace_tmp) -> None:  # type: ig
 
     with pytest.raises(ValueError, match="unsupported"):
         parse_gaeb(bogus)
+
+
+def test_standalone_offer_exports_x84_without_a_tender(workspace_tmp) -> None:  # type: ignore[no-untyped-def]
+    offer = make_offer("1.1")
+    document = standalone_offer_document(offer)
+    output = workspace_tmp / "standalone.x84"
+    write_x84(document, offer, output, approval_service=APPROVAL)
+    written = GAEBParser.parse(output)
+    item = next(written.iter_items())
+    assert item.unit_price == Decimal("11.0000")
+    assert written.grand_total == Decimal("110.00")

@@ -45,6 +45,9 @@ def make_settings() -> Settings:
         app_env="test",
         jwt_secret_key="phase4-trigger-jwt-secret-with-32-bytes",
         api_admin_password="test-admin-password",
+        erpnext_base_url="https://erp.example.test",
+        erpnext_api_key="erp-key",
+        erpnext_api_secret="erp-secret",
     )
 
 
@@ -365,6 +368,7 @@ class FakeInvoiceRepository:
                 "id": str(uuid4()),
                 "event_type": "PAYMENT_RECORDED",
                 "sequence": len(self.payment_events) + 2,
+                "occurred_at": NOW.isoformat(),
             }
         )
         return SimpleNamespace(
@@ -402,6 +406,7 @@ async def test_recording_a_payment_queues_a_payment_entry() -> None:
         "amount": "50.00",
         "reference": "TRX-77",
         "invoice_id": str(invoice_id),
+        "payment_date": NOW.date().isoformat(),
     }
 
 
@@ -500,6 +505,34 @@ async def test_creating_an_invoice_queues_a_sales_invoice(monkeypatch: pytest.Mo
 
 async def _empty_events() -> list[dict[str, Any]]:
     return []
+
+
+async def test_queueing_is_skipped_when_erpnext_is_not_configured() -> None:
+    settings = Settings(
+        _env_file=None,
+        database_url=None,
+        app_env="test",
+        jwt_secret_key="phase4-trigger-jwt-secret-with-32-bytes",
+        api_admin_password="test-admin-password",
+    )
+    offer = make_offer()
+    sync_jobs = FakeSyncJobs()
+    audit = FakeAudit()
+
+    response = await change_offer_status(
+        offer.id,
+        OfferStatusPayload(status="ACCEPTED"),
+        settings=settings,
+        repository=FakeOfferRepository(offer),  # type: ignore[arg-type]
+        tenders=FakeTenderRepository(),  # type: ignore[arg-type]
+        sync_jobs=sync_jobs,  # type: ignore[arg-type]
+        audit=audit,  # type: ignore[arg-type]
+        principal=SALES,
+    )
+
+    assert response["erpnext"]["status"] == "skipped"
+    assert sync_jobs.documents == []
+    assert audit.events[-1]["payload"]["erpnext_status"] == "skipped"
 
 
 def test_invoice_wiring_error_is_still_importable() -> None:

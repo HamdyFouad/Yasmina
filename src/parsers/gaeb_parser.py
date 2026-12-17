@@ -42,6 +42,7 @@ __all__ = [
     "GaebParseError",
     "GaebParseResult",
     "parse_gaeb",
+    "standalone_offer_document",
     "write_x84",
 ]
 
@@ -413,6 +414,53 @@ def parse_gaeb(path: str | Path, *, vat_rate: Decimal = Decimal("0.19")) -> Gaeb
     )
 
 
+_GAEB_UNITS: dict[UnitOfMeasure, str] = {
+    UnitOfMeasure.STUECK: "Stk",
+    UnitOfMeasure.PACK: "Pack",
+    UnitOfMeasure.KARTON: "Karton",
+    UnitOfMeasure.PALETTE: "Palette",
+    UnitOfMeasure.ROLLE: "Rolle",
+    UnitOfMeasure.KILOGRAMM: "kg",
+    UnitOfMeasure.LITER: "l",
+    UnitOfMeasure.METER: "m",
+    UnitOfMeasure.QUADRATMETER: "m2",
+    UnitOfMeasure.NOT_APPLICABLE: "Stk",
+}
+
+
+def standalone_offer_document(offer: CustomerOffer) -> Any:
+    """Build a synthetic GAEB X83 source document for a standalone offer."""
+
+    try:
+        from pygaeb.builder import BoQBuilder
+    except ImportError as exc:  # pragma: no cover - optional dependency
+        raise GaebExportError("pyGAEB is not installed; install the 'parsing' extra") from exc
+
+    lines = [
+        line for line in offer.lines if line.position_number.upper() not in {"FREIGHT", "PALLET"}
+    ] or list(offer.lines)
+    if not lines:
+        raise GaebExportError("standalone offer has no lines to export")
+    builder = BoQBuilder(phase="X83")
+    builder.project(
+        project_name=f"Angebot {offer.offer_number}",
+        client=offer.customer_name,
+        award_no=(offer.customer_reference or offer.offer_number)[:64],
+        currency=offer.currency.value,
+        description=f"Standalone offer {offer.offer_number}",
+    )
+    lot = builder.add_lot("1", "Los 1")
+    category = lot.add_category("1", "Angebot")
+    for line in lines:
+        category.add_item(
+            oz=line.position_number[:64],
+            short_text=line.description[:250],
+            qty=line.quantity,
+            unit=_GAEB_UNITS.get(line.unit, "Stk"),
+        )
+    return builder.build()
+
+
 def _ensure_exportable(offer: CustomerOffer) -> None:
     if offer.status not in APPROVED_EXPORT_STATUSES:
         raise GaebExportError(f"offer {offer.offer_number} is not approved (status={offer.status})")
@@ -429,13 +477,16 @@ def write_x84(
     prog_name: str = "Yasmina",
     xsd_dir: str | Path | None = None,
     approval_service: ApprovalService,
+    tender: Tender | None = None,
 ) -> tuple[str, ...]:
     """Write an approved offer as a GAEB ``.x84`` bid.
 
     The pyGAEB document from :func:`parse_gaeb` must be reused so the bid keeps
     the tender's positions and identifiers. Unit prices are copied from the
-    offer lines by position number. ``approval_service`` must verify the
-    offer's Ed25519 signature against the configured public key.
+    offer lines by tender-item identity when available (multi-lot tenders may
+    reuse a position number in different lots), falling back to position
+    number. ``approval_service`` must verify the offer's Ed25519 signature
+    against the configured public key.
     """
 
     try:
@@ -452,18 +503,35 @@ def write_x84(
     if not approval_service.verify(offer):
         raise GaebExportError("offer Ed25519 signature does not verify against the configured public key")
 
-    prices: dict[str, Decimal] = {}
-    for line in offer.lines:
-        prices[line.position_number] = line.unit_price_net
+    line_by_item_id = {line.tender_item_id: line for line in offer.lines if line.tender_item_id is not None}
+    line_by_position = {line.position_number: line for line in offer.lines}
+    tender_by_key: dict[tuple[str, str], TenderItem] = {}
+    if tender is not None:
+        for tender_item in tender.items:
+            tender_by_key[(tender_item.lot or "", tender_item.position_number)] = tender_item
+    lot_labels = _lot_labels(document)
+
+    def resolve_line(item: Any) -> Any | None:
+        full_oz = str(getattr(item, "full_oz", None) or getattr(item, "oz", "")).strip()
+        oz = str(getattr(item, "oz", "")).strip()
+        lot_label = lot_labels.get(id(item)) or str(getattr(item, "lot_label", "") or "")
+        if tender is not None:
+            for lot_key in (lot_label, ""):
+                for position_key in (full_oz, oz):
+                    tender_item = tender_by_key.get((lot_key, position_key))
+                    if tender_item is None:
+                        continue
+                    line = line_by_item_id.get(tender_item.id)
+                    if line is not None:
+                        return line
+        return line_by_position.get(full_oz) or line_by_position.get(oz)
 
     matched = 0
     for item in document.iter_items():
-        position = str(getattr(item, "full_oz", None) or getattr(item, "oz", "")).strip()
-        price = prices.get(position)
-        if price is None:
-            price = prices.get(str(getattr(item, "oz", "")).strip())
-        if price is None:
+        line = resolve_line(item)
+        if line is None:
             continue
+        price = line.unit_price_net
         item.unit_price = price
         quantity = _as_decimal(getattr(item, "qty", None))
         if quantity is not None and quantity > 0:

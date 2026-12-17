@@ -269,7 +269,11 @@ class PricingService:
         mode = _margin_mode(margin_mode)
         discount = _discount(_decimal(discount_rate, "discount_rate"))
         moq = _decimal(line.moq, "moq") if line.moq is not None else None
-        billed = round_quantity(requested, moq=moq, pack_size=line.pack_size) if round_to_moq else requested
+        if round_to_moq and line.pack_size is not None:
+            rounding_pack = line.pack_size if line.unit is UnitOfMeasure.STUECK else 1
+            billed = round_quantity(requested, moq=moq, pack_size=rounding_pack)
+        else:
+            billed = round_quantity(requested, moq=moq) if round_to_moq else requested
         cost, applied_tier = select_tier_price(line, billed)
         list_price = calculate_unit_price(cost, margin, margin_mode=mode)
         unit_price = apply_discount_rate(list_price, discount)

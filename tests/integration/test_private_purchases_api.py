@@ -486,6 +486,14 @@ def test_private_purchases_promote_and_draft_outreach() -> None:
             f"/api/v1/private-purchases/{row.id}/promote-supplier",
             headers=ADMIN,
         )
+        sales_customer = client.post(
+            f"/api/v1/private-purchases/{row.id}/promote-customer",
+            headers=SALES,
+        )
+        sales_supplier = client.post(
+            f"/api/v1/private-purchases/{row.id}/promote-supplier",
+            headers=SALES,
+        )
         draft = client.post(
             f"/api/v1/private-purchases/{row.id}/draft-outreach",
             json={"language": "de_en", "save_to_zoho": True},
@@ -512,6 +520,8 @@ def test_private_purchases_promote_and_draft_outreach() -> None:
     assert customer.status_code == 200, customer.text
     assert customer.json()["created"] is True
     assert supplier.status_code == 200, supplier.text
+    assert sales_customer.status_code == 403
+    assert sales_supplier.status_code == 403
     assert supplier.json()["supplier"]["relationship_type"] == "supplier"
     assert draft.status_code == 200, draft.text
     assert draft.json()["zoho_saved"] is True

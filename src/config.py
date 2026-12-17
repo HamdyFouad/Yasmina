@@ -193,6 +193,8 @@ class Settings(BaseSettings):
     erpnext_payment_entry_series: str = "ACC-PAY-.YYYY.-"
     erpnext_payment_paid_from: str | None = None
     erpnext_payment_paid_to: str | None = None
+    erpnext_output_tax_account: str = "VAT"
+    erpnext_input_tax_account: str = "Input VAT"
     erpnext_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
     erpnext_max_retries: int = Field(default=2, ge=0, le=5)
     erpnext_retry_backoff_seconds: float = Field(default=0.5, ge=0, le=10)

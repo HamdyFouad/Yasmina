@@ -351,6 +351,7 @@ async def test_reporting_aging_paid_overdue_and_gross_with_partials_and_credits(
             repository = ReportingRepository(session)
             aging = await repository.aging(owner=owner, today=today)
             summary = await repository.summary(owner=owner)
+            ops_summary = await OpsRepository(session).summary(owner=owner)
 
             assert aging.invoice_count == 2
             assert aging.paid_total == Decimal("50.00")
@@ -359,6 +360,9 @@ async def test_reporting_aging_paid_overdue_and_gross_with_partials_and_credits(
             assert summary.gross_invoiced == Decimal("219.00")
             assert summary.outstanding == Decimal("169.00")
             assert summary.overdue_amount == Decimal("169.00")
+            assert ops_summary["invoices"] == 2
+            assert ops_summary["gross_invoiced"] == "219.00"
+            assert ops_summary["gross_paid"] == "50.00"
     finally:
         async with factory() as session:
             await session.execute(delete(Invoice).where(Invoice.owner == owner))

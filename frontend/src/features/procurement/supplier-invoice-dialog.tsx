@@ -112,6 +112,7 @@ export function SupplierInvoiceDialog({
   })
   const computedTotal = lines.reduce((sum, line) => sum + lineTotal(line), 0)
   const totalNet = Number.isFinite(computedTotal) ? computedTotal.toFixed(2) : '0.00'
+  const poLinesById = new Map(purchaseOrder.lines.map((line) => [line.id, line]))
 
   const mutation = useMutation({
     mutationFn: () =>
@@ -269,7 +270,9 @@ export function SupplierInvoiceDialog({
               deviation; the matcher will queue the exception.
             </p>
             <div className="space-y-2">
-              {lines.map((line, index) => (
+              {lines.map((line, index) => {
+                const poLine = poLinesById.get(line.purchaseOrderLineId)
+                return (
                 <div
                   key={line.purchaseOrderLineId}
                   className="grid gap-3 rounded-md border border-border p-3 sm:grid-cols-[1fr_8rem_8rem]"
@@ -277,16 +280,16 @@ export function SupplierInvoiceDialog({
                   <div>
                     <p className="text-sm font-medium">{line.description}</p>
                     <p className="text-xs text-muted-foreground">
-                      Expected {formatQuantity(purchaseOrder.lines[index]?.quantity ?? '0')}{' '}
+                      Expected {formatQuantity(poLine?.quantity ?? '0')}{' '}
                       {line.unit} ·{' '}
                       {formatCurrency(
-                        purchaseOrder.lines[index]?.unit_price_net ?? '0',
+                        poLine?.unit_price_net ?? '0',
                         purchaseOrder.currency,
                       )}
                     </p>
                     {purchaseOrder.status === 'PARTIALLY_DELIVERED' ? (
                       <p className="text-xs text-muted-foreground">
-                        Received {formatQuantity(purchaseOrder.lines[index]?.received_quantity ?? '0')}{' '}
+                        Received {formatQuantity(poLine?.received_quantity ?? '0')}{' '}
                         {line.unit} — prefilled for partial delivery.
                       </p>
                     ) : null}
@@ -322,7 +325,8 @@ export function SupplierInvoiceDialog({
                     ) : null}
                   </div>
                 </div>
-              ))}
+                )
+              })}
             </div>
           </div>
 

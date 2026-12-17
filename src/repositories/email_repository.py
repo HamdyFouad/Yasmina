@@ -456,6 +456,7 @@ class EmailMessageRepository:
         linked_only: bool = False,
         unlinked_only: bool = False,
         message_id: UUID | None = None,
+        owner: str | None = None,
     ) -> Select[Any]:
         statement = (
             select(
@@ -495,6 +496,14 @@ class EmailMessageRepository:
                 EmailMessage.direction == EmailDirection.INBOUND,
                 EmailMessage.matched_tender_id.is_(None),
             )
+        if owner is not None:
+            statement = statement.where(
+                or_(
+                    EmailMessage.matched_tender_id.is_(None),
+                    Tender.owner.is_(None),
+                    Tender.owner == owner,
+                )
+            )
         return cast(Select[Any], statement)
 
     async def list_messages(
@@ -507,6 +516,7 @@ class EmailMessageRepository:
         linked_only: bool = False,
         unlinked_only: bool = False,
         message_id: UUID | None = None,
+        owner: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[EmailMessageView]:
@@ -519,6 +529,7 @@ class EmailMessageRepository:
                 linked_only=linked_only,
                 unlinked_only=unlinked_only,
                 message_id=message_id,
+                owner=owner,
             )
             .order_by(EmailMessage.received_at.desc(), EmailMessage.created_at.desc())
             .offset(offset)
@@ -576,6 +587,7 @@ class EmailMessageRepository:
         supplier_replies: bool = False,
         linked_only: bool = False,
         unlinked_only: bool = False,
+        owner: str | None = None,
     ) -> int:
         statement = self._statement(
             account_id=account_id,
@@ -584,6 +596,7 @@ class EmailMessageRepository:
             supplier_replies=supplier_replies,
             linked_only=linked_only,
             unlinked_only=unlinked_only,
+            owner=owner,
         ).subquery()
         return int((await self.session.execute(select(func.count()).select_from(statement))).scalar_one())
 

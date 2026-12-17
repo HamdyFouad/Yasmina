@@ -23,6 +23,7 @@ from src.integrations.erpnext_client import (
     sales_invoice_payload,
 )
 from src.models.enums import (
+    Currency,
     CustomerOfferStatus,
     PurchaseOrderStatus,
     SupplierInvoiceStatus,
@@ -277,6 +278,36 @@ def test_offer_xlsx_contains_positions_totals_and_surcharges() -> None:
     assert "FREIGHT" in joined
     assert any("Gesamt netto" in value for value in values)
     assert any("Gesamtbetrag brutto" in value for value in values)
+
+
+def test_offer_xlsx_renders_discount_notes_and_currency() -> None:
+    discounted = CustomerOfferLine(
+        position_number="1.1",
+        description="Nitrilhandschuhe blau Gr. M",
+        quantity=Decimal("10.0000"),
+        unit=UnitOfMeasure.STUECK,
+        cost_unit_price_net=Decimal("10.0000"),
+        margin_rate=Decimal("0.1500"),
+        unit_price_net=Decimal("10.3500"),
+        total_net=Decimal("103.50"),
+        discount_rate=Decimal("0.1000"),
+        vat_rate=Decimal("0.1900"),
+    )
+    offer = _offer([discounted]).model_copy(
+        update={
+            "currency": Currency.CHF,
+            "notes": "Zahlung nach Abnahme.",
+        }
+    )
+    content = build_offer_xlsx(offer)
+    workbook = load_workbook(BytesIO(content))
+    sheet = workbook["Leistungsverzeichnis"]
+    assert sheet["H8"].value == "Rabatt / Discount"
+    assert sheet["H9"].value == pytest.approx(0.1)
+    assert sheet["H9"].number_format == "0.00%"
+    values = [str(cell.value) for row in sheet.iter_rows() for cell in row if cell.value is not None]
+    assert any("Zahlung nach Abnahme." in value for value in values)
+    assert sheet["B5"].value == "CHF"
 
 
 def _stored_invoice(*, offer_id=None, order_reference: str | None = "PO-REF-1") -> StoredInvoice:

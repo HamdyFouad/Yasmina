@@ -284,9 +284,26 @@ def price_offer(state: AgentState, context: AgentContext) -> dict[str, Any]:
         if override.position_number
     }
 
+    position_totals: dict[str, int] = {}
+    for tender_item in tender.items:
+        position_totals[tender_item.position_number] = position_totals.get(tender_item.position_number, 0) + 1
+    used_positions: set[str] = set()
+
     offer_lines: list[CustomerOfferLine] = []
     pricing_previews: list[dict[str, Any]] = []
     for item in tender.items:
+        raw_position = item.position_number
+        line_position = raw_position
+        if position_totals.get(raw_position, 0) > 1:
+            suffix = (item.lot or str(item.id)).strip()
+            base_position = f"{raw_position} [{suffix}]"
+            line_position = base_position[:64]
+            counter = 2
+            while line_position in used_positions:
+                extra = f" #{counter}"
+                line_position = f"{base_position[: 64 - len(extra)]}{extra}"
+                counter += 1
+        used_positions.add(line_position)
         candidates = lines_by_item.get(item.id, [])
         if not candidates:
             errors.append(f"no supplier quote line linked to position {item.position_number}")
@@ -332,7 +349,7 @@ def price_offer(state: AgentState, context: AgentContext) -> dict[str, Any]:
         )
         offer_lines.append(
             CustomerOfferLine(
-                position_number=item.position_number,
+                position_number=line_position,
                 description=item.short_text,
                 tender_item_id=item.id,
                 supplier_quote_line_id=best_line.id,
@@ -349,7 +366,7 @@ def price_offer(state: AgentState, context: AgentContext) -> dict[str, Any]:
         )
         pricing_previews.append(
             {
-                "position_number": item.position_number,
+                "position_number": line_position,
                 "description": item.short_text,
                 "tender_item_id": str(item.id),
                 "supplier_quote_line_id": str(best_line.id),
@@ -487,6 +504,7 @@ def export_offer(state: AgentState, context: AgentContext) -> dict[str, Any]:
             offer,
             output,
             approval_service=context.approval,
+            tender=state.get("tender"),
         )
     except Exception as exc:
         return {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -499,6 +500,7 @@ async def record_invoice_payment(
         ) from exc
     events = await repository.events(invoice_id)
     payment_event_id: UUID | None = None
+    payment_date = datetime.now(UTC).date()
     for event in reversed(events):
         if event.get("event_type") != "PAYMENT_RECORDED":
             continue
@@ -506,6 +508,14 @@ async def record_invoice_payment(
             payment_event_id = UUID(str(event.get("id")))
         except (TypeError, ValueError, AttributeError):
             payment_event_id = None
+        occurred_at = event.get("occurred_at")
+        if isinstance(occurred_at, str):
+            try:
+                parsed_payment_date = datetime.fromisoformat(occurred_at.replace("Z", "+00:00")).date()
+            except ValueError:
+                parsed_payment_date = None
+            if parsed_payment_date is not None:
+                payment_date = parsed_payment_date
         break
     erpnext_result = await queue_erpnext_document(
         sync_jobs,
@@ -519,6 +529,7 @@ async def record_invoice_payment(
             "amount": format(payload.amount, "f"),
             "reference": payload.reference,
             "invoice_id": str(invoice_id),
+            "payment_date": payment_date.isoformat(),
         },
     )
     try:

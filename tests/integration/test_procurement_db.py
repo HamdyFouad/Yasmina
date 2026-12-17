@@ -34,6 +34,7 @@ from src.models.orm import (
     Tender,
 )
 from src.repositories.procurement_repository import (
+    ProcurementConflict,
     ProcurementRepository,
     SupplierInvoiceInput,
     SupplierInvoiceLineInput,
@@ -161,6 +162,23 @@ async def test_purchase_order_invoice_matching_and_margin_lifecycle() -> None:
             assert po.po_number.startswith("PO-")
             assert po.total_net == Decimal("200.00")
             assert len(po.lines) == 1
+            with pytest.raises(ProcurementConflict, match="draft purchase order"):
+                await procurement.create_supplier_invoice(
+                    SupplierInvoiceInput(
+                        purchase_order_id=po.id,
+                        invoice_number=f"PROC-DRAFT-{suffix}",
+                        invoice_date=today,
+                        total_net=Decimal("200.00"),
+                        lines=(
+                            SupplierInvoiceLineInput(
+                                purchase_order_line_id=po.lines[0].id,
+                                quantity=Decimal("10.0000"),
+                                unit_price_net=Decimal("20.0000"),
+                            ),
+                        ),
+                    ),
+                    received_by="admin",
+                )
 
             sent = await procurement.transition_purchase_order(po.id, PurchaseOrderStatus.SENT)
             assert sent.status == "SENT"
@@ -222,6 +240,16 @@ async def test_purchase_order_invoice_matching_and_margin_lifecycle() -> None:
 
             rematched = await procurement.rematch_supplier_invoice(exception.id)
             assert rematched.status == "EXCEPTION"
+
+            resolved = await procurement.resolve_supplier_invoice(
+                exception.id,
+                SupplierInvoiceStatus.APPROVED,
+                note="Supplier confirmed the corrected price.",
+                actor="admin",
+            )
+            assert resolved.match_details["resolution"]["status"] == "APPROVED"
+            with pytest.raises(ProcurementConflict, match="cannot be re-matched"):
+                await procurement.rematch_supplier_invoice(exception.id)
 
             po_id = po.id
             invoice_ids = (exact.id, exception.id)

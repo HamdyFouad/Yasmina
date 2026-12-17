@@ -288,14 +288,20 @@ async def sync_awards(
     service: AwardIntelligenceService = Depends(get_market_intelligence_service),
 ) -> dict[str, Any]:
     body = payload or AwardSyncPayload()
-    return await service.sync(
-        year=body.year,
-        keyword=body.keyword,
-        cpv_categories=body.cpv_categories,
-        cpv_codes=body.cpv_codes,
-        select_all=body.select_all,
-        actor=principal.sub,
-    )
+    try:
+        return await service.sync(
+            year=body.year,
+            keyword=body.keyword,
+            cpv_categories=body.cpv_categories,
+            cpv_codes=body.cpv_codes,
+            select_all=body.select_all,
+            actor=principal.sub,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
 
 
 @router.post("/{award_id}/promote-supplier")

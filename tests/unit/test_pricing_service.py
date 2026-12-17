@@ -61,6 +61,37 @@ def test_quantity_rounding_to_moq_and_pack() -> None:
     assert round_quantity(Decimal("1"), moq=Decimal("5"), pack_size=12) == Decimal("12")
 
 
+def test_pack_size_rounds_pieces_but_not_carton_quantities() -> None:
+    service = PricingService()
+    carton_line = make_line(
+        quantity=Decimal("5.0000"),
+        unit=UnitOfMeasure.KARTON,
+        pack_size=1000,
+    )
+    priced_carton = service.price_line(
+        carton_line,
+        quantity=Decimal("5"),
+        margin_rate=Decimal("0"),
+        round_to_moq=True,
+    )
+    assert priced_carton.billed_quantity == Decimal("5")
+    assert priced_carton.total_net == Decimal("50.00")
+
+    piece_line = make_line(
+        quantity=Decimal("13.0000"),
+        unit=UnitOfMeasure.STUECK,
+        pack_size=12,
+    )
+    priced_piece = service.price_line(
+        piece_line,
+        quantity=Decimal("13"),
+        margin_rate=Decimal("0"),
+        round_to_moq=True,
+    )
+    assert priced_piece.billed_quantity == Decimal("24")
+    assert priced_piece.total_net == Decimal("240.00")
+
+
 def test_moq_rounding_sets_billed_quantity_and_tier() -> None:
     line = make_line(
         quantity=Decimal("12.0000"),

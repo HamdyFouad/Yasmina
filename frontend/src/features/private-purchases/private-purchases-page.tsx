@@ -240,6 +240,7 @@ function OpportunityDetailSheet({
   qualifying,
   statusPending,
   canWrite,
+  canPromote,
 }: {
   opportunity: PrivateOpportunity
   onClose: () => void
@@ -254,6 +255,7 @@ function OpportunityDetailSheet({
   qualifying: boolean
   statusPending: boolean
   canWrite: boolean
+  canPromote: boolean
 }) {
   return (
     <Sheet open onOpenChange={(open) => (!open ? onClose() : undefined)}>
@@ -424,24 +426,28 @@ function OpportunityDetailSheet({
                 )}
                 Re-evaluate fit
               </Button>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={onPromoteSupplier}
-                disabled={pending || opportunity.linked_supplier_id !== null}
-              >
-                <Truck aria-hidden="true" />
-                {opportunity.linked_supplier_id ? 'Added to Suppliers' : 'Add to Suppliers'}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={onPromoteCustomer}
-                disabled={pending || opportunity.linked_customer_id !== null}
-              >
-                <Users aria-hidden="true" />
-                {opportunity.linked_customer_id ? 'Added to Customers' : 'Add to Customers'}
-              </Button>
+              {canPromote ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={onPromoteSupplier}
+                    disabled={pending || opportunity.linked_supplier_id !== null}
+                  >
+                    <Truck aria-hidden="true" />
+                    {opportunity.linked_supplier_id ? 'Added to Suppliers' : 'Add to Suppliers'}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={onPromoteCustomer}
+                    disabled={pending || opportunity.linked_customer_id !== null}
+                  >
+                    <Users aria-hidden="true" />
+                    {opportunity.linked_customer_id ? 'Added to Customers' : 'Add to Customers'}
+                  </Button>
+                </>
+              ) : null}
               <Button
                 type="button"
                 variant="outline"
@@ -667,6 +673,7 @@ function DraftSheet({
 export function PrivatePurchasesPage() {
   const { hasRole } = useAuth()
   const canWrite = hasRole('admin', 'sales')
+  const canPromote = hasRole('admin')
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -1324,26 +1331,30 @@ export function PrivatePurchasesPage() {
                       </Button>
                       {canWrite ? (
                         <>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={opportunity.linked_customer_id !== null || promotionPending}
-                            onClick={() => customerPromotion.mutate(opportunity.id)}
-                          >
-                            <Users aria-hidden="true" />
-                            {opportunity.linked_customer_id ? 'Customer' : 'Add to Customers'}
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={opportunity.linked_supplier_id !== null || promotionPending}
-                            onClick={() => supplierPromotion.mutate(opportunity.id)}
-                          >
-                            <Truck aria-hidden="true" />
-                            {opportunity.linked_supplier_id ? 'Supplier' : 'Add to Suppliers'}
-                          </Button>
+                          {canPromote ? (
+                            <>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={opportunity.linked_customer_id !== null || promotionPending}
+                                onClick={() => customerPromotion.mutate(opportunity.id)}
+                              >
+                                <Users aria-hidden="true" />
+                                {opportunity.linked_customer_id ? 'Customer' : 'Add to Customers'}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={opportunity.linked_supplier_id !== null || promotionPending}
+                                onClick={() => supplierPromotion.mutate(opportunity.id)}
+                              >
+                                <Truck aria-hidden="true" />
+                                {opportunity.linked_supplier_id ? 'Supplier' : 'Add to Suppliers'}
+                              </Button>
+                            </>
+                          ) : null}
                           <Button
                             type="button"
                             variant="outline"
@@ -1409,6 +1420,7 @@ export function PrivatePurchasesPage() {
           qualifying={singleQualification.isPending}
           statusPending={statusUpdate.isPending}
           canWrite={canWrite}
+          canPromote={canPromote}
         />
       ) : null}
 

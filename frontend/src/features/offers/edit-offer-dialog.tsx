@@ -76,6 +76,22 @@ function percentInput(value: string): string {
   return Number.isFinite(amount) ? (amount * 100).toFixed(2) : '0.00'
 }
 
+function formatChargeInput(value: string | null | undefined): string {
+  if (value === null || value === undefined || value.trim() === '') {
+    return '0.00'
+  }
+  const amount = Number.parseFloat(value.trim().replace(',', '.'))
+  return Number.isFinite(amount) && amount >= 0 ? amount.toFixed(2) : '0.00'
+}
+
+function parseChargeInput(raw: string, label: string): string {
+  const normalized = raw.trim().replace(',', '.')
+  if (!/^\d+(?:\.\d{1,2})?$/.test(normalized)) {
+    throw new Error(`${label} must be a non-negative amount with up to two decimals.`)
+  }
+  return Number.parseFloat(normalized).toFixed(2)
+}
+
 function computeUnitPrice(line: LineDraft): number {
   const cost = Number.parseFloat(line.cost)
   const margin = Number.parseFloat(line.margin) / 100
@@ -186,9 +202,15 @@ export function EditOfferDialog({
   const [customerName, setCustomerName] = React.useState(offer.customer_name)
   const [customerEmail, setCustomerEmail] = React.useState(offer.customer_contact_email ?? '')
   const [validUntil, setValidUntil] = React.useState(offer.valid_until)
-  const [freight, setFreight] = React.useState(freightLine?.unit_price_net ?? '0.00')
-  const [palletUnit, setPalletUnit] = React.useState(palletLine?.unit_price_net ?? '0.00')
-  const [palletCount, setPalletCount] = React.useState(palletLine?.quantity ?? '0')
+  const [freight, setFreight] = React.useState(() =>
+    formatChargeInput(freightLine?.unit_price_net),
+  )
+  const [palletUnit, setPalletUnit] = React.useState(() =>
+    formatChargeInput(palletLine?.unit_price_net),
+  )
+  const [palletCount, setPalletCount] = React.useState(() =>
+    palletLine === undefined ? '0' : String(Math.max(0, Number.parseInt(palletLine.quantity, 10) || 0)),
+  )
   const [lines, setLines] = React.useState<LineDraft[]>(() =>
     offer.lines
       .filter((line) => line.position_number !== 'FREIGHT' && line.position_number !== 'PALLET')
@@ -325,13 +347,15 @@ export function EditOfferDialog({
         linePayload.push(update)
       }
 
+      const normalizedFreight = parseChargeInput(freight, 'Freight')
+      const normalizedPalletUnit = parseChargeInput(palletUnit, 'Pallet unit price')
       const parsedPallets = Number.parseInt(palletCount, 10)
       return updateDraftOffer(offer.id, {
         customer_name: customerName.trim(),
         customer_contact_email: customerEmail.trim() || null,
         valid_until: validUntil,
-        freight_flat_net: freight,
-        pallet_unit_net: palletUnit,
+        freight_flat_net: normalizedFreight,
+        pallet_unit_net: normalizedPalletUnit,
         pallet_count: Number.isFinite(parsedPallets) ? Math.max(0, parsedPallets) : 0,
         lines: linePayload,
         ...(addPayload.length > 0 ? { add_lines: addPayload } : {}),

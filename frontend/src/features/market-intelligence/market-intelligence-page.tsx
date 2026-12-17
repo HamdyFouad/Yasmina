@@ -284,6 +284,10 @@ export function MarketIntelligencePage() {
           description: `${result.supplier.name} · ${result.linked_awards} awarded tender(s) linked.`,
         },
       )
+      setSelectedWinner((current) =>
+        current === null ? null : { ...current, linked_supplier_id: result.supplier.id },
+      )
+      void queryClient.invalidateQueries({ queryKey: ['market-winner-awards'] })
       invalidate()
     },
     onError: (error) => {

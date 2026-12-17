@@ -330,6 +330,9 @@ class EmailAccountService:
     def configured(self) -> bool:
         return self.settings.zoho_oauth_configured
 
+    async def has_active_account(self) -> bool:
+        return await self.accounts.get_default_active() is not None
+
     async def default_account(self) -> ConnectedEmailAccount:
         account = await self.accounts.get_default_active()
         if account is None:
@@ -1338,10 +1341,14 @@ class EmailAccountService:
             raise EmailAccountServiceError("connected account is missing the Zoho accountId")
         token = await self.access_token(account, actor=actor)
         reply_target = None
+        reply_via_provider = False
         if reply_to_message_id is not None:
             reply_target = await self.messages.get(reply_to_message_id)
-            if reply_target is None or reply_target.account_id != account.id:
+            if reply_target is None:
                 raise EmailNotFoundError("reply target message not found")
+            if reply_target.account_id is not None and reply_target.account_id != account.id:
+                raise EmailNotFoundError("reply target message not found")
+            reply_via_provider = reply_target.account_id == account.id
         clean_subject = subject.strip() or "(no subject)"
         content_html = "<p>" + html.escape(body_text).replace("\n", "<br>") + "</p>"
         target_tender = tender_id or (reply_target.matched_tender_id if reply_target else None)
@@ -1362,7 +1369,7 @@ class EmailAccountService:
             send_kwargs: dict[str, Any] = {}
             if uploaded:
                 send_kwargs["attachments"] = uploaded
-            if reply_target is not None:
+            if reply_via_provider and reply_target is not None:
                 sent = await self.mail.reply(
                     token,
                     account.provider_account_id,
@@ -1394,7 +1401,7 @@ class EmailAccountService:
         if thread_source:
             thread_id: str | None = str(thread_source)
         elif reply_target is not None:
-            thread_id = reply_target.provider_thread_id
+            thread_id = reply_target.provider_thread_id if reply_via_provider else None
         else:
             thread_id = None
         linker = EmailLinker(self.session)
@@ -1410,7 +1417,7 @@ class EmailAccountService:
             account_id=account.id,
             provider_message_id=provider_message_id,
             provider_thread_id=thread_id,
-            folder_id=reply_target.folder_id if reply_target else "sent",
+            folder_id=reply_target.folder_id if reply_via_provider and reply_target else "sent",
             direction=EmailDirection.OUTBOUND,
             from_email=account.email_address,
             from_name=account.display_name,
@@ -1437,6 +1444,7 @@ class EmailAccountService:
                 "tender_id": str(linked_tender) if linked_tender else None,
                 "message_id": provider_message_id,
                 "reply": reply_target is not None,
+                "reply_via_provider": reply_via_provider,
             },
         )
         messages = await self.messages.list_messages(message_id=row.id, limit=1)

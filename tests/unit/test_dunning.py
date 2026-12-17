@@ -11,6 +11,7 @@ import pytest
 from src.repositories.invoice_repository import DunningCandidate
 from src.services.dunning import (
     DunningError,
+    DunningRouter,
     next_dunning_level,
     run_dunning,
 )
@@ -167,6 +168,34 @@ async def test_runner_skips_delivery_failure_and_unconfigured_smtp() -> None:
         await run_dunning(
             repository,  # type: ignore[arg-type]
             FakeNotifier(configured=False),
+            first_reminder_days=3,
+            second_reminder_days=14,
+        )
+
+
+@pytest.mark.asyncio
+async def test_dunning_router_requires_an_active_connected_zoho_account() -> None:
+    class NoAccountEmailService:
+        configured = True
+
+        async def has_active_account(self) -> bool:
+            return False
+
+    class Smtp:
+        configured = False
+
+    settings = type("SettingsStub", (), {"company_name": "Yasmina"})()
+    router = DunningRouter(
+        settings,  # type: ignore[arg-type]
+        email_service=NoAccountEmailService(),  # type: ignore[arg-type]
+        smtp=Smtp(),  # type: ignore[arg-type]
+    )
+
+    assert await router.aconfigured() is False
+    with pytest.raises(DunningError, match="no active Zoho Mail account"):
+        await run_dunning(
+            FakeRepository([make_candidate(days_overdue=5)]),  # type: ignore[arg-type]
+            router,
             first_reminder_days=3,
             second_reminder_days=14,
         )
