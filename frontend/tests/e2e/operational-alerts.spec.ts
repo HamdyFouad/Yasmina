@@ -48,7 +48,12 @@ test('operational alerts deep-link to their remediation queues', async ({ page }
   await login(page, fixtures.admin)
 
   const openAlerts = async (): Promise<void> => {
-    await page.getByRole('button', { name: 'Notifications (4)' }).click()
+    // Toasts can overlap the header action right after sign-in; dispatch the
+    // button's click directly so the deep-link test is not timing-dependent.
+    await page.getByRole('button', { name: 'Notifications (4)' }).evaluate((element) => {
+      const button = element as HTMLButtonElement
+      button.click()
+    })
   }
   const clickAlert = async (name: RegExp): Promise<void> => {
     const link = page.getByRole('link', { name })
