@@ -152,22 +152,31 @@ def _vat_percent(rate: Decimal) -> Decimal:
     return q2(rate * Decimal("100"))
 
 
+def _negative_money(value: Decimal) -> Decimal:
+    amount = q2(abs(value))
+    return -amount if amount != Decimal("0.00") else Decimal("0.00")
+
+
 def _tax_rows(
     groups: Sequence[tuple[Decimal, Decimal, Decimal]],
     *,
     account_head: str,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    multiple_rates = len({rate for rate, _, _ in groups}) > 1
+    charge_type = "Actual" if multiple_rates else "On Net Total"
+    running_total = Decimal("0.00")
     for rate, taxable, tax in groups:
         percent = _vat_percent(rate)
+        running_total = q2(running_total + taxable + tax)
         rows.append(
             {
-                "charge_type": "On Net Total",
+                "charge_type": charge_type,
                 "account_head": account_head,
                 "description": f"VAT {_decimal(percent)}%",
                 "rate": _decimal(percent),
                 "tax_amount": _decimal(q2(tax)),
-                "total": _decimal(q2(taxable + tax)),
+                "total": _decimal(running_total),
             }
         )
     return rows
@@ -467,7 +476,15 @@ def credit_note_payload(
             vat_rate = Decimal("0")
         vat_rate = max(Decimal("0"), min(Decimal("1"), vat_rate))
         percent = _vat_percent(vat_rate)
-        line_tax = q2(net_amount * vat_rate)
+        raw_tax = line.get("tax_amount")
+        if raw_tax is None:
+            line_tax = q2(net_amount * vat_rate)
+        else:
+            try:
+                line_tax = abs(q2(Decimal(str(raw_tax))))
+            except Exception:
+                line_tax = q2(net_amount * vat_rate)
+        signed_line_tax = _negative_money(line_tax)
         grouped[vat_rate] = grouped.get(vat_rate, Decimal("0.00")) + net_amount
         items.append(
             {
@@ -481,11 +498,29 @@ def credit_note_payload(
                 "rate": _decimal(net_amount),
                 "amount": _decimal(-net_amount),
                 "tax_rate": _decimal(percent),
-                "tax_amount": _decimal(-line_tax),
+                "tax_amount": _decimal(signed_line_tax),
                 "total_amount": _decimal(-q2(net_amount + line_tax)),
             }
         )
-    tax_groups = [(rate, q2(grouped[rate]), q2(grouped[rate] * rate)) for rate in sorted(grouped)]
+    tax_groups: list[tuple[Decimal, Decimal, Decimal]] = []
+    raw_breakdown = getattr(note, "vat_breakdown", None) or ()
+    for item in raw_breakdown:
+        try:
+            rate = Decimal(str(item.get("rate") or "0"))
+            taxable_raw = item.get("taxable_amount", item.get("base")) or "0"
+            tax_raw = item.get("tax_amount", item.get("vat")) or "0"
+            taxable_amount = Decimal(str(taxable_raw))
+            tax_amount = Decimal(str(tax_raw))
+        except Exception:
+            continue
+        rate = max(Decimal("0"), min(Decimal("1"), rate))
+        tax_groups.append((rate, _negative_money(taxable_amount), _negative_money(tax_amount)))
+    if not tax_groups:
+        tax_groups = [
+            (rate, _negative_money(grouped[rate]), _negative_money(q2(grouped[rate] * rate)))
+            for rate in sorted(grouped)
+        ]
+    tax_groups.sort(key=lambda group: group[0])
     return {
         "naming_series": sales_invoice_series,
         "customer": invoice.buyer.name,
@@ -663,10 +698,23 @@ class ERPNextClient:
         params: Mapping[str, Any] | None,
         payload: Mapping[str, Any] | None,
     ) -> httpx.Response:
+        headers = self._headers()
         if self._client is not None:
-            return await self._client.request(method, url, params=params, json=payload)
+            return await self._client.request(
+                method,
+                url,
+                params=params,
+                json=payload,
+                headers=headers,
+            )
         async with httpx.AsyncClient(timeout=self.settings.erpnext_timeout_seconds) as client:
-            return await client.request(method, url, params=params, json=payload)
+            return await client.request(
+                method,
+                url,
+                params=params,
+                json=payload,
+                headers=headers,
+            )
 
     async def _request(
         self,

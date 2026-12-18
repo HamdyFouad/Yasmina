@@ -277,16 +277,26 @@ export function MarketIntelligencePage() {
 
   const promote = useMutation({
     mutationFn: (awardId: string) => promoteWinner(awardId, 'subcontracting_partner'),
-    onSuccess: (result) => {
+    onSuccess: (result, awardId) => {
       toast.success(
         result.created ? 'Winner promoted to supplier directory' : 'Winner linked to existing supplier',
         {
           description: `${result.supplier.name} · ${result.linked_awards} awarded tender(s) linked.`,
         },
       )
-      setSelectedWinner((current) =>
-        current === null ? null : { ...current, linked_supplier_id: result.supplier.id },
-      )
+      setSelectedWinner((current) => {
+        if (current === null) {
+          return null
+        }
+        const matchesAward = current.latest_award_id === awardId
+        const matchesWinner =
+          result.winner_normalized_key !== undefined &&
+          current.winner_normalized_key === result.winner_normalized_key
+        return matchesAward || matchesWinner
+          ? { ...current, linked_supplier_id: result.supplier.id }
+          : current
+      })
+      void queryClient.invalidateQueries({ queryKey: ['master-data'] })
       void queryClient.invalidateQueries({ queryKey: ['market-winner-awards'] })
       invalidate()
     },

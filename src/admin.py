@@ -544,13 +544,21 @@ async def purge_worker_runs(
         await dispose_engine()
 
 
+_RFQ_DISPATCH_OPERATIONS = (
+    "n8n.rfq.dispatch",
+    "smtp.rfq.dispatch",
+    "zoho_oauth.rfq.dispatch",
+    "rfq.dispatch",
+)
+
+
 async def reclaim_dispatch_reservations(
     *,
     settings: Settings,
     ttl_seconds: int | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Reclaim n8n RFQ reservations left pending by a crashed dispatch."""
+    """Reclaim RFQ reservations left pending by a crashed dispatch."""
 
     ttl = settings.n8n_dispatch_pending_ttl_seconds if ttl_seconds is None else ttl_seconds
     if ttl < 1:
@@ -558,21 +566,31 @@ async def reclaim_dispatch_reservations(
     factory = get_session_factory(settings)
     try:
         async with factory() as session:
-            reclaimed = await IntegrationRepository(session).reclaim_stale_pending(
-                max_age_seconds=ttl,
-                operation="rfq.dispatch",
-                dry_run=dry_run,
-            )
+            repository = IntegrationRepository(session)
+            by_operation: dict[str, int] = {}
+            for operation in _RFQ_DISPATCH_OPERATIONS:
+                by_operation[operation] = await repository.reclaim_stale_pending(
+                    max_age_seconds=ttl,
+                    operation=operation,
+                    dry_run=dry_run,
+                )
+            reclaimed = sum(by_operation.values())
             if not dry_run and reclaimed:
                 await AuditService(session).append(
                     event_type=AuditEventType.SYSTEM_INTEGRATION_RESERVATIONS_RECLAIMED,
                     actor="yasmina-admin",
                     entity_type="integration",
                     entity_id="rfq.dispatch",
-                    payload={"reclaimed": reclaimed, "ttl_seconds": ttl},
+                    payload={
+                        "reclaimed": reclaimed,
+                        "ttl_seconds": ttl,
+                        "operations": by_operation,
+                    },
                 )
             return {
                 "operation": "rfq.dispatch",
+                "operations": list(_RFQ_DISPATCH_OPERATIONS),
+                "by_operation": by_operation,
                 "ttl_seconds": ttl,
                 "reclaimed": reclaimed,
                 "dry_run": dry_run,

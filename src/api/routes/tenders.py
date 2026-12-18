@@ -1538,10 +1538,7 @@ async def run_tender_workflow(
     workflow_self_approved = False
     if offer is not None and offer.approved_by:
         approver_key = offer.approved_by.strip().casefold()
-        if approver_key in {
-            effective_owner.strip().casefold(),
-            principal.sub.strip().casefold(),
-        }:
+        if approver_key == effective_owner.strip().casefold():
             if not settings.allow_self_approval:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,

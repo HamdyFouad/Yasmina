@@ -436,6 +436,60 @@ def test_graph_applies_per_line_margin_vat_and_quantity_overrides() -> None:
     assert offer.total_gross == Decimal("203.73")
 
 
+def test_graph_rounds_to_moq_and_picks_lowest_total_cost_quote() -> None:
+    item = make_item(quantity=Decimal("12.0000"), unit=UnitOfMeasure.STUECK)
+    tender = make_tender(item)
+    high_moq_line = SupplierQuoteLine(
+        line_number=1,
+        description=item.short_text,
+        tender_item_id=item.id,
+        quantity=item.quantity,
+        unit=UnitOfMeasure.STUECK,
+        unit_price_net=Decimal("1.0000"),
+        moq=Decimal("100.0000"),
+    )
+    low_total_line = SupplierQuoteLine(
+        line_number=2,
+        description=item.short_text,
+        tender_item_id=item.id,
+        quantity=item.quantity,
+        unit=UnitOfMeasure.STUECK,
+        unit_price_net=Decimal("2.0000"),
+        moq=Decimal("5.0000"),
+        pack_size=10,
+    )
+    quotes = [
+        SupplierQuote(
+            supplier_name="High MOQ GmbH",
+            quote_reference="ANG-HIGH",
+            lines=[high_moq_line],
+        ),
+        SupplierQuote(
+            supplier_name="Low Total AG",
+            quote_reference="ANG-LOW",
+            lines=[low_total_line],
+        ),
+    ]
+    _, public_hex = generate_keypair()
+    context = AgentContext(approval=ApprovalService(public_hex))
+    request = replace(make_request(), round_to_moq=True)
+
+    result = run_agent(
+        initial_state(tender=tender, supplier_quotes=quotes, request=request),
+        context,
+    )
+
+    offer = result["offer"]
+    assert offer is not None
+    line = offer.lines[0]
+    assert line.supplier_quote_line_id == low_total_line.id
+    assert line.quantity == Decimal("20.0000")
+    assert line.cost_unit_price_net == Decimal("2.0000")
+    assert line.unit_price_net == Decimal("2.3000")
+    assert line.total_net == Decimal("46.00")
+    assert offer.total_net == Decimal("46.00")
+
+
 def test_graph_rounds_to_moq_and_prices_the_matching_tier() -> None:
     item = make_item(quantity=Decimal("12.0000"))
     tender = make_tender(item)

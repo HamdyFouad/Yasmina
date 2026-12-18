@@ -15,6 +15,7 @@ from src.integrations.erpnext_client import (
     ERPItem,
     ERPNextClient,
     ERPNextError,
+    ERPNextNotConfigured,
     erp_uom,
     item_code_for_offer_line,
     quotation_payload,
@@ -281,6 +282,84 @@ async def test_quotation_rejects_tampered_signature() -> None:
         client = ERPNextClient(make_settings(), client=http, sleep=_noop_sleep)
         with pytest.raises(ERPNextError, match="invalid approval signature"):
             await client.create_quotation(tampered)
+
+
+async def test_requests_send_token_auth_and_json_headers() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"data": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        client = ERPNextClient(make_settings(), client=http, sleep=_noop_sleep)
+        data = await client._request("GET", "/api/resource/Item")
+
+    assert data == {"data": []}
+    assert len(requests) == 1
+    assert requests[0].headers["Authorization"] == "token api-key:api-secret"
+    assert requests[0].headers["Accept"] == "application/json"
+    assert requests[0].headers["Content-Type"] == "application/json"
+
+
+async def test_default_http_client_sends_token_auth_and_json_headers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import src.integrations.erpnext_client as erpnext_module
+
+    captured: list[dict[str, str | None]] = []
+
+    class FakeAsyncClient:
+        def __init__(self, *, timeout: float) -> None:
+            self.timeout = timeout
+
+        async def __aenter__(self) -> FakeAsyncClient:
+            return self
+
+        async def __aexit__(self, *args: object) -> bool:
+            return False
+
+        async def request(
+            self,
+            method: str,
+            url: str,
+            *,
+            params: Any = None,
+            json: Any = None,
+            headers: dict[str, str] | None = None,
+        ) -> httpx.Response:
+            captured.append(
+                {
+                    "method": method,
+                    "url": url,
+                    "authorization": (headers or {}).get("Authorization"),
+                    "accept": (headers or {}).get("Accept"),
+                    "content_type": (headers or {}).get("Content-Type"),
+                }
+            )
+            return httpx.Response(200, json={"data": []})
+
+    monkeypatch.setattr(erpnext_module.httpx, "AsyncClient", FakeAsyncClient)
+    client = ERPNextClient(make_settings(), sleep=_noop_sleep)
+    data = await client._request("GET", "/api/resource/Item")
+
+    assert data == {"data": []}
+    assert captured == [
+        {
+            "method": "GET",
+            "url": "https://erp.example.test/api/resource/Item",
+            "authorization": "token api-key:api-secret",
+            "accept": "application/json",
+            "content_type": "application/json",
+        }
+    ]
+
+
+async def test_request_when_unconfigured_raises_not_configured() -> None:
+    client = ERPNextClient(make_settings(erpnext_enabled=False))
+
+    with pytest.raises(ERPNextNotConfigured, match="API key/secret are not configured"):
+        await client._request("GET", "/api/resource/Item")
 
 
 async def _noop_sleep(delay: float) -> None:

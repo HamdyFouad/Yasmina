@@ -316,7 +316,7 @@ def _discovery_selection(
     if category_tokens or code_tokens:
         selection = resolve_cpv_selection(category_tokens, code_tokens, explicit=True)
     else:
-        selection = resolve_cpv_selection(select_all=select_all is not False)
+        selection = resolve_cpv_selection(select_all=select_all is not False, explicit=True)
     if selection.is_empty:
         raise ValueError("at least one CPV category or code must be selected")
     return selection

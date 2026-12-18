@@ -1718,6 +1718,7 @@ class AwardIntelligenceService:
                     "linked_awards": await self.repository.count_awards_for_winner(
                         award.winner_normalized_key
                     ),
+                    "winner_normalized_key": award.winner_normalized_key,
                     "created": False,
                 }
         existing = await self.suppliers.list_suppliers(search=award.winner_name, limit=5)
@@ -1782,7 +1783,12 @@ class AwardIntelligenceService:
             )
         except AuditServiceError:
             logger.warning("winner promotion audit append failed", exc_info=True)
-        return {"supplier": supplier.as_dict(), "linked_awards": linked, "created": created}
+        return {
+            "supplier": supplier.as_dict(),
+            "linked_awards": linked,
+            "winner_normalized_key": award.winner_normalized_key,
+            "created": created,
+        }
 
     async def draft_outreach(
         self,

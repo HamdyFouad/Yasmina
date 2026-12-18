@@ -386,11 +386,8 @@ class HybridMatchingService:
                 if model_matches:
                     semantic = cosine_similarity(query_embedding, candidate.embedding)
                     semantic_applied = True
-                else:
-                    # Vectors from a different embedding model are not
-                    # comparable; keep the candidate as lexical-only with a
-                    # zero semantic contribution.
-                    semantic = 0.0
+                # Vectors from a different embedding model are not comparable;
+                # keep the candidate lexical-only with no semantic score.
 
             if not semantic_applied:
                 score = lexical

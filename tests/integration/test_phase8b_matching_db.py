@@ -137,7 +137,7 @@ async def test_pgvector_candidates_include_null_embedding_nulls_last_and_model_g
             )
             by_number = {result.candidate.article_number: result for result in results}
             assert by_number[f"ACTIVE-{suffix}"].semantic_score == pytest.approx(0.0)
-            assert by_number[f"OTHER-{suffix}"].semantic_score == 0.0
+            assert by_number[f"OTHER-{suffix}"].semantic_score is None
             assert "semantic" not in by_number[f"OTHER-{suffix}"].reasons
             assert by_number[f"NULL-{suffix}"].semantic_score is None
             assert "semantic" not in by_number[f"NULL-{suffix}"].reasons

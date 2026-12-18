@@ -323,6 +323,26 @@ async def test_discovery_extracts_and_persists_additively() -> None:
     assert audit.entries
 
 
+async def test_discovery_rejects_empty_selection_when_select_all_is_false() -> None:
+    service = PrivateProcurementService(
+        None,  # type: ignore[arg-type]
+        make_settings(),
+        repository=FakeRepository(),
+        source=FakeSource([], {}),
+        audit=FakeAudit(),
+        suppliers=SimpleNamespace(),
+        customers=SimpleNamespace(),
+    )
+
+    with pytest.raises(ValueError, match="at least one CPV category or code must be selected"):
+        await service.discover(
+            cpv_categories=[],
+            cpv_codes=[],
+            select_all=False,
+            actor="tester",
+        )
+
+
 async def test_web_search_source_parses_duckduckgo_results() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/robots.txt":

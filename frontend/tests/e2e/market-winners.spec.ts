@@ -784,3 +784,89 @@ test('market winners cross-page winner profile, sync controls and post-send inva
     .poll(() => calls.filter((call) => call.method === 'GET' && call.path === 'analytics').length)
     .toBeGreaterThan(analyticsBefore)
 })
+
+test('winner promotion invalidates master-data caches', async ({ page }) => {
+  const facetsCalls: string[] = []
+  await page.route('**/api/v1/tenders/cpv-categories', (route) =>
+    route.fulfill({ status: 200, json: { categories: [], total_codes: 0, default_select_all: true } }),
+  )
+  await page.route('**/api/v1/suppliers/facets', async (route) => {
+    facetsCalls.push(route.request().url())
+    await route.fulfill({ status: 200, json: { countries: [], categories: [] } })
+  })
+  await page.route('**/api/v1/suppliers?*', (route) =>
+    route.fulfill({
+      status: 200,
+      json: { suppliers: [], count: 0, limit: 25, offset: 0 },
+    }),
+  )
+  await page.route(/\/api\/v1\/market-intelligence\//, async (route: Route) => {
+    const request = route.request()
+    const method = request.method()
+    const url = new URL(request.url())
+    const path = url.pathname.replace('/api/v1/market-intelligence/', '')
+    const params = url.searchParams
+    if (method === 'GET' && path === 'years') {
+      await route.fulfill({ status: 200, json: { years: [2026, 2025] } })
+      return
+    }
+    if (method === 'GET' && path === 'winners') {
+      const winners = scopedWinners(params)
+      await route.fulfill({
+        status: 200,
+        json: { winners, count: winners.length, limit: 25, offset: 0 },
+      })
+      return
+    }
+    if (method === 'GET' && path === 'awards') {
+      await route.fulfill({
+        status: 200,
+        json: { awards: ALL_AWARDS, count: ALL_AWARDS.length, limit: 25, offset: 0 },
+      })
+      return
+    }
+    if (method === 'GET' && path === 'analytics') {
+      await route.fulfill({
+        status: 200,
+        json: analyticsFor(scopedWinners(params), params),
+      })
+      return
+    }
+    if (method === 'POST' && path.endsWith('/promote-supplier')) {
+      await route.fulfill({
+        status: 200,
+        json: {
+          supplier: {
+            id: '33333333-3333-4333-8333-333333333333',
+            name: 'Alpha Reinigung GmbH',
+            relationship_type: 'subcontracting_partner',
+          },
+          linked_awards: 2,
+          winner_normalized_key: ALPHA_KEY,
+          created: true,
+        },
+      })
+      return
+    }
+    await route.fulfill({ status: 404, json: { detail: `Unhandled ${method} ${path}` } })
+  })
+
+  await login(page, fixtures.admin)
+  await page.goto('/master-data/suppliers')
+  await expect(page.getByRole('heading', { name: 'Suppliers', level: 1 })).toBeVisible()
+  await expect.poll(() => facetsCalls.length).toBeGreaterThanOrEqual(1)
+  const initialFacetsCalls = facetsCalls.length
+
+  await page.getByRole('link', { name: 'Market Winners', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Market Winners', level: 1 })).toBeVisible()
+  await page
+    .getByRole('row')
+    .filter({ hasText: 'Alpha Reinigung GmbH' })
+    .getByRole('button', { name: 'Promote', exact: true })
+    .click()
+  await expect(page.getByText('Winner promoted to supplier directory', { exact: true })).toBeVisible()
+
+  await page.getByRole('link', { name: 'Suppliers', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Suppliers', level: 1 })).toBeVisible()
+  await expect.poll(() => facetsCalls.length).toBeGreaterThan(initialFacetsCalls)
+})

@@ -509,7 +509,8 @@ function OfferDetailSheet({ offerId, onClose }: { offerId: string; onClose: () =
                   {xlsxDownloading ? <Loader2 className="animate-spin" /> : <FileSpreadsheet />}
                   Download LV XLSX
                 </Button>
-                {X84_EXPORT_STATUSES.has(data.offer.status) ? (
+                {X84_EXPORT_STATUSES.has(data.offer.status) &&
+                (canGenerateX84 || data.offer.gaeb_export_path !== null) ? (
                   <Button
                     type="button"
                     variant="outline"

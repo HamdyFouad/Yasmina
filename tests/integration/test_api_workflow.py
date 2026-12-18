@@ -288,6 +288,7 @@ def make_candidate_rows() -> list[SimpleNamespace]:
             unit_price_net=Decimal("10.00"),
             attributes={"moq": "5.0000"},
             embedding=[0.0] * 1024,
+            embedding_model="hashing-1024",
         )
     ]
 
@@ -1146,7 +1147,7 @@ def test_match_mismatched_embedding_model_is_lexical_only(api, workspace_tmp) ->
     )
     assert response.status_code == 200, response.text
     candidate = next(iter(response.json()["matches"].values()))[0]
-    assert candidate["semantic_score"] == 0.0
+    assert candidate["semantic_score"] is None
     assert "semantic" not in candidate["reasons"]
 
 
@@ -1299,6 +1300,48 @@ def test_workflow_four_eyes_blocks_export_before_writing(api, workspace_tmp) -> 
     assert blocked.status_code == 403, blocked.text
     assert "four-eyes" in blocked.text
     assert not (workspace_tmp / "gaeb-exports" / export_name).exists()
+
+
+def test_workflow_export_allows_approver_on_another_users_offer(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]
+    client, _, _ = api
+    uploaded = upload_gaeb(client, workspace_tmp)
+    item_id = uploaded["tender"]["items"][0]["id"]
+    body = {
+        "supplier_quotes": [quote_payload(item_id)],
+        "offer_request": offer_request_payload(),
+    }
+    pending = client.post(
+        f"/api/v1/tenders/{uploaded['tender_id']}/workflow",
+        json=body,
+        headers=auth(SALES_TOKEN),
+    )
+    assert pending.status_code == 200, pending.text
+    pending_offer = pending.json()["offer"]
+    assert pending_offer["owner"] == "sales-user"
+
+    approved = client.post(
+        "/api/v1/approvals/approve",
+        json={"offer": pending_offer},
+        headers=auth(ADMIN_TOKEN),
+    )
+    assert approved.status_code == 200, approved.text
+    approved_offer = approved.json()["offer"]
+    assert approved_offer["approved_by"] == "admin-user"
+
+    export_name = "approver-export.x84"
+    exported = client.post(
+        f"/api/v1/tenders/{uploaded['tender_id']}/workflow",
+        json={
+            **body,
+            "offer": approved_offer,
+            "export_path": export_name,
+        },
+        headers=auth(ADMIN_TOKEN),
+    )
+
+    assert exported.status_code == 200, exported.text
+    assert exported.json()["status"] == "exported"
+    assert (workspace_tmp / "gaeb-exports" / export_name).is_file()
 
 
 def test_workflow_preserves_the_tender_owner_on_the_draft(api, workspace_tmp) -> None:  # type: ignore[no-untyped-def]

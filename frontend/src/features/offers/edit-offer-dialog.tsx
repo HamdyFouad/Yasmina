@@ -92,13 +92,24 @@ function parseChargeInput(raw: string, label: string): string {
   return Number.parseFloat(normalized).toFixed(2)
 }
 
+function parseDecimalInput(raw: string): number | null {
+  const normalized = raw.trim().replace(',', '.')
+  if (!/^-?\d+(\.\d+)?$/.test(normalized)) {
+    return null
+  }
+  const value = Number(normalized)
+  return Number.isFinite(value) ? value : null
+}
+
 function computeUnitPrice(line: LineDraft): number {
-  const cost = Number.parseFloat(line.cost)
-  const margin = Number.parseFloat(line.margin) / 100
-  const discount = Number.parseFloat(line.discount) / 100
-  if (!Number.isFinite(cost) || !Number.isFinite(margin) || !Number.isFinite(discount)) {
+  const cost = parseDecimalInput(line.cost)
+  const marginPercent = parseDecimalInput(line.margin)
+  const discountPercent = parseDecimalInput(line.discount)
+  if (cost === null || marginPercent === null || discountPercent === null) {
     return Number.NaN
   }
+  const margin = marginPercent / 100
+  const discount = discountPercent / 100
   if (line.marginMode === 'gross') {
     if (margin >= 1) {
       return Number.NaN
@@ -110,10 +121,10 @@ function computeUnitPrice(line: LineDraft): number {
 
 /** Client-side preview only; the server recalculates the authoritative totals. */
 function previewLine(line: LineDraft): { unitPrice: number; total: number } {
-  const quantity = Number.parseFloat(line.quantity)
-  const typedPrice = Number.parseFloat(line.unitPrice)
+  const quantity = parseDecimalInput(line.quantity)
+  const typedPrice = parseDecimalInput(line.unitPrice)
   const computed = line.unitPriceEdited ? typedPrice : computeUnitPrice(line)
-  if (!Number.isFinite(quantity) || !Number.isFinite(computed)) {
+  if (quantity === null || computed === null || !Number.isFinite(computed)) {
     return { unitPrice: 0, total: 0 }
   }
   return { unitPrice: computed, total: quantity * computed }
@@ -273,8 +284,8 @@ export function EditOfferDialog({
         if (description.length === 0) {
           throw new Error(`Line ${lineNumber}: enter a description.`)
         }
-        const quantity = Number.parseFloat(line.quantity)
-        if (!Number.isFinite(quantity) || quantity <= 0) {
+        const quantity = parseDecimalInput(line.quantity)
+        if (quantity === null || quantity <= 0) {
           throw new Error(`Line ${lineNumber}: enter a positive quantity.`)
         }
         const gross = line.marginMode === 'gross'
@@ -299,12 +310,12 @@ export function EditOfferDialog({
           throw new Error(`Line ${lineNumber}: discount must be between 0 and 100 %.`)
         }
         if (line.isNew) {
-          const cost = Number.parseFloat(line.cost)
-          if (!Number.isFinite(cost) || cost < 0) {
+          const cost = parseDecimalInput(line.cost)
+          if (cost === null || cost < 0) {
             throw new Error(`Line ${lineNumber}: enter a non-negative supplier cost.`)
           }
-          const typedPrice = Number.parseFloat(line.unitPrice)
-          if (line.unitPriceEdited && (!Number.isFinite(typedPrice) || typedPrice < 0)) {
+          const typedPrice = parseDecimalInput(line.unitPrice)
+          if (line.unitPriceEdited && (typedPrice === null || typedPrice < 0)) {
             throw new Error(`Line ${lineNumber}: enter a non-negative unit price.`)
           }
           addPayload.push({
@@ -313,7 +324,7 @@ export function EditOfferDialog({
             quantity: quantity.toFixed(4),
             unit: line.unit,
             cost_unit_price_net: cost.toFixed(4),
-            ...(line.unitPriceEdited
+            ...(line.unitPriceEdited && typedPrice !== null
               ? { unit_price_net: typedPrice.toFixed(4) }
               : { margin_rate: (margin / 100).toFixed(4) }),
             margin_mode: line.marginMode,
@@ -327,11 +338,11 @@ export function EditOfferDialog({
           position_number: position,
           margin_mode: line.marginMode,
           vat_rate: (vat / 100).toFixed(4),
-          quantity: line.quantity.trim(),
+          quantity: line.quantity.trim().replace(',', '.'),
         }
         if (line.unitPriceEdited) {
-          const typedPrice = Number.parseFloat(line.unitPrice)
-          if (!Number.isFinite(typedPrice) || typedPrice < 0) {
+          const typedPrice = parseDecimalInput(line.unitPrice)
+          if (typedPrice === null || typedPrice < 0) {
             throw new Error(`Line ${lineNumber}: enter a non-negative unit price.`)
           }
           update.unit_price_net = typedPrice.toFixed(4)
@@ -708,9 +719,10 @@ export function EditOfferDialog({
           Current VAT split:{' '}
           {[
             ...new Set(
-              lines.map((line) =>
-                formatPercent((Number.parseFloat(line.vat) / 100 || 0).toFixed(4)),
-              ),
+              lines.map((line) => {
+                const vatPercent = parseDecimalInput(line.vat) ?? 0
+                return formatPercent((vatPercent / 100).toFixed(4))
+              }),
             ),
           ].join(', ')}
           . Editing a unit price derives the matching margin on the server; existing line cost is

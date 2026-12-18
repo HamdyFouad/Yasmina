@@ -14,6 +14,7 @@ from src.models.enums import (
     CustomerOfferStatus,
     MarginMode,
     StandardizedColor,
+    UnitOfMeasure,
 )
 from src.models.schemas import (
     CustomerOffer,
@@ -30,7 +31,11 @@ from src.parsers.normalizers import (
     normalize_glove_size,
     normalize_material,
 )
-from src.services.pricing_service import combine_discount_rates, select_tier_price
+from src.services.pricing_service import (
+    combine_discount_rates,
+    round_quantity,
+    select_tier_price,
+)
 from src.services.unit_converter import UnitConversionError
 
 __all__ = [
@@ -234,15 +239,26 @@ def _best_quote_line(
     item: TenderItem,
     *,
     quantity: Decimal | None = None,
+    round_to_moq: bool = False,
 ) -> SupplierQuoteLine | None:
     eligible = [line for line in quotes if line.unit is item.unit]
     if not eligible:
         return None
     effective_quantity = quantity if quantity is not None else item.quantity
 
-    def sort_key(line: SupplierQuoteLine) -> tuple[Decimal, int]:
-        price, _ = select_tier_price(line, effective_quantity)
-        return price, line.line_number
+    def sort_key(line: SupplierQuoteLine) -> tuple[Decimal, Decimal, int]:
+        billed = effective_quantity
+        if round_to_moq:
+            moq = line.moq
+            if line.pack_size is not None:
+                rounding_pack = line.pack_size if line.unit is UnitOfMeasure.STUECK else 1
+                billed = round_quantity(effective_quantity, moq=moq, pack_size=rounding_pack)
+            else:
+                billed = round_quantity(effective_quantity, moq=moq)
+        tier_price, _ = select_tier_price(line, billed)
+        if round_to_moq:
+            return billed * tier_price, tier_price, line.line_number
+        return tier_price, Decimal("0"), line.line_number
 
     return min(eligible, key=sort_key)
 
@@ -334,7 +350,12 @@ def price_offer(state: AgentState, context: AgentContext) -> dict[str, Any]:
             override.discount_rate if override and override.discount_rate is not None else Decimal("0.0000")
         )
         combined_discount = combine_discount_rates(line_discount, request.discount_rate)
-        best_line = _best_quote_line(eligible, item, quantity=line_quantity)
+        best_line = _best_quote_line(
+            eligible,
+            item,
+            quantity=line_quantity,
+            round_to_moq=request.round_to_moq,
+        )
         if best_line is None:
             errors.append(f"no usable quote line for position {item.position_number}")
             continue

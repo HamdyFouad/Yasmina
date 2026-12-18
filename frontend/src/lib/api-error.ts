@@ -6,15 +6,7 @@ interface FastApiValidationIssue {
   type?: string
 }
 
-function extractDetail(data: unknown): string | null {
-  if (typeof data === 'string') {
-    return data
-  }
-  if (typeof data !== 'object' || data === null) {
-    return null
-  }
-  const record = data as Record<string, unknown>
-  const detail = record['detail']
+function detailText(detail: unknown): string | null {
   if (typeof detail === 'string') {
     return detail
   }
@@ -31,8 +23,22 @@ function extractDetail(data: unknown): string | null {
     if (messages.length > 0) {
       return messages.join('; ')
     }
+    return null
+  }
+  if (typeof detail === 'object' && detail !== null) {
+    const message = (detail as Record<string, unknown>)['message']
+    if (typeof message === 'string') {
+      return message
+    }
   }
   return null
+}
+
+function extractDetailData(data: unknown): unknown {
+  if (typeof data !== 'object' || data === null) {
+    return null
+  }
+  return (data as Record<string, unknown>)['detail']
 }
 
 function parseRetryAfter(headers: unknown): number | null {
@@ -61,6 +67,7 @@ function statusFallback(status: number): string {
 export class ApiError extends Error {
   readonly status: number | null
   readonly detail: string
+  readonly detailData: unknown
   readonly retryAfterSeconds: number | null
   readonly mfaRequired: boolean
 
@@ -69,6 +76,7 @@ export class ApiError extends Error {
     options: {
       status?: number | null
       detail?: string
+      detailData?: unknown
       retryAfterSeconds?: number | null
       mfaRequired?: boolean
     } = {},
@@ -77,6 +85,7 @@ export class ApiError extends Error {
     this.name = 'ApiError'
     this.status = options.status ?? null
     this.detail = options.detail?.trim() || message
+    this.detailData = options.detailData ?? null
     this.retryAfterSeconds = options.retryAfterSeconds ?? null
     this.mfaRequired = options.mfaRequired ?? false
   }
@@ -104,7 +113,8 @@ export function toApiError(error: unknown): ApiError {
   if (axios.isAxiosError(error)) {
     const response = error.response
     if (response) {
-      const extracted = extractDetail(response.data)?.trim()
+      const detailData = extractDetailData(response.data)
+      const extracted = detailText(detailData)?.trim()
       const detail = extracted || statusFallback(response.status)
       const headerValue = response.headers['x-yasmina-mfa-required']
       const mfaRequired =
@@ -112,6 +122,7 @@ export function toApiError(error: unknown): ApiError {
       return new ApiError(detail, {
         status: response.status,
         detail,
+        detailData,
         retryAfterSeconds: parseRetryAfter(response.headers),
         mfaRequired,
       })

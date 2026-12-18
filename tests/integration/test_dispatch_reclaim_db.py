@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, update
 
+from src.admin import reclaim_dispatch_reservations
 from src.config import Settings
 from src.db import dispose_engine, get_session_factory
 from src.models.orm import IntegrationIdempotency
@@ -132,4 +133,50 @@ async def test_cleanup_marks_old_pending_rows_failed() -> None:
     finally:
         async with get_session_factory(current)() as session:
             await _cleanup(session, key)
+        await dispose_engine()
+
+
+async def test_admin_reclaim_covers_every_rfq_transport_operation() -> None:
+    current = settings()
+    operations = (
+        "n8n.rfq.dispatch",
+        "smtp.rfq.dispatch",
+        "zoho_oauth.rfq.dispatch",
+        "rfq.dispatch",
+    )
+    keys = [f"test-reclaim-{operation}-{uuid4().hex}" for operation in operations]
+    try:
+        async with get_session_factory(current)() as session:
+            repository = IntegrationRepository(session)
+            for operation, key in zip(operations, keys, strict=True):
+                await repository.reserve(
+                    key=key,
+                    operation=operation,
+                    request_hash="d" * 64,
+                )
+            await session.execute(
+                update(IntegrationIdempotency)
+                .where(IntegrationIdempotency.key.in_(keys))
+                .values(updated_at=datetime.now(UTC) - timedelta(hours=2))
+            )
+            await session.commit()
+
+        result = await reclaim_dispatch_reservations(
+            settings=current,
+            ttl_seconds=900,
+        )
+
+        assert result["operations"] == list(operations)
+        assert result["reclaimed"] >= len(operations)
+        assert all(result["by_operation"][operation] >= 1 for operation in operations)
+        assert result["dry_run"] is False
+        async with get_session_factory(current)() as session:
+            for key in keys:
+                row = await session.get(IntegrationIdempotency, key)
+                assert row is not None
+                assert row.status == "failed"
+    finally:
+        async with get_session_factory(current)() as session:
+            await session.execute(delete(IntegrationIdempotency).where(IntegrationIdempotency.key.in_(keys)))
+            await session.commit()
         await dispose_engine()

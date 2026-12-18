@@ -676,6 +676,8 @@ export function EmailAccountsPage() {
     replyMessage?.account_id != null
       ? (accounts.find((account) => account.id === replyMessage.account_id) ?? activeAccount)
       : activeAccount
+  const testEmailAccount = selectedAccount ?? activeAccount
+  const sendDialogAccount = replyMessage !== null ? replyAccount : testEmailAccount
 
   const messageQuery = useQuery({
     queryKey: [
@@ -938,11 +940,11 @@ export function EmailAccountsPage() {
       <SendEmailDialog
         key={
           sendOpen
-            ? `${replyAccount?.id ?? 'none'}:${replyMessage?.id ?? 'new'}`
+            ? `${sendDialogAccount?.id ?? 'none'}:${replyMessage?.id ?? 'new'}`
             : 'closed'
         }
         open={sendOpen}
-        account={replyAccount}
+        account={sendDialogAccount}
         replyMessage={replyMessage}
         onClose={() => {
           setSendOpen(false)

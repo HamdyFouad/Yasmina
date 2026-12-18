@@ -19,9 +19,11 @@ from src.generators.invoice_models import Invoice, InvoiceLine, InvoiceParty
 from src.integrations.erpnext_client import (
     ERPNextClient,
     ERPNextError,
+    credit_note_payload,
     payment_entry_payload,
     purchase_invoice_payload,
     purchase_order_payload,
+    quotation_payload,
     sales_invoice_payload,
     sales_order_payload,
 )
@@ -327,6 +329,156 @@ def test_erpnext_invoice_payloads_include_vat_tax_lines_and_rates() -> None:
     assert purchase["taxes"][0]["rate"] == "19.00"
 
 
+def test_quotation_payload_mixed_vat_uses_actual_tax_rows_and_cumulative_totals() -> None:
+    base = make_offer()
+    low_rate_line = CustomerOfferLine(
+        position_number="1.2",
+        description="Toilettenpapier 3-lagig",
+        quantity=Decimal("10.0000"),
+        unit=UnitOfMeasure.KARTON,
+        cost_unit_price_net=Decimal("10.0000"),
+        margin_rate=Decimal("0.15"),
+        unit_price_net=Decimal("11.5000"),
+        total_net=Decimal("115.00"),
+        vat_rate=Decimal("0.07"),
+    )
+    offer = base.model_copy(
+        update={
+            "lines": [*base.lines, low_rate_line],
+            "total_net": Decimal("230.00"),
+            "total_vat": Decimal("29.90"),
+            "total_gross": Decimal("259.90"),
+        }
+    )
+
+    payload = quotation_payload(
+        offer,
+        company="Yasmina",
+        selling_price_list="Standard Selling",
+    )
+
+    assert payload["taxes"] == [
+        {
+            "charge_type": "Actual",
+            "account_head": "VAT",
+            "description": "VAT 7.00%",
+            "rate": "7.00",
+            "tax_amount": "8.05",
+            "total": "123.05",
+        },
+        {
+            "charge_type": "Actual",
+            "account_head": "VAT",
+            "description": "VAT 19.00%",
+            "rate": "19.00",
+            "tax_amount": "21.85",
+            "total": "259.90",
+        },
+    ]
+
+
+def test_credit_note_payload_uses_reconciled_negative_vat_breakdown() -> None:
+    note = SimpleNamespace(
+        id=uuid4(),
+        invoice_id=uuid4(),
+        credit_note_number="GS-2026-0002",
+        issue_date=date(2026, 2, 1),
+        lines=(
+            {
+                "description": "Korrektur 7%",
+                "net_amount": "50.00",
+                "vat_rate": "0.07",
+                "tax_amount": "3.50",
+                "gross_amount": "53.50",
+            },
+            {
+                "description": "Korrektur 19%",
+                "net_amount": "100.00",
+                "vat_rate": "0.19",
+                "tax_amount": "19.00",
+                "gross_amount": "119.00",
+            },
+        ),
+        vat_breakdown=(
+            {"rate": "0.07", "taxable_amount": "50.00", "tax_amount": "3.50"},
+            {"rate": "0.19", "taxable_amount": "100.00", "tax_amount": "19.00"},
+        ),
+        total_net=Decimal("150.00"),
+        total_vat=Decimal("22.50"),
+        total_gross=Decimal("172.50"),
+    )
+
+    payload = credit_note_payload(
+        note,  # type: ignore[arg-type]
+        make_stored_invoice(),
+        company="Yasmina",
+        selling_price_list="Standard Selling",
+        sales_invoice_name="SINV-2026-0044",
+    )
+
+    assert payload["is_return"] == 1
+    assert [item["tax_amount"] for item in payload["items"]] == ["-3.50", "-19.00"]
+    assert payload["taxes"] == [
+        {
+            "charge_type": "Actual",
+            "account_head": "VAT",
+            "description": "VAT 7.00%",
+            "rate": "7.00",
+            "tax_amount": "-3.50",
+            "total": "-53.50",
+        },
+        {
+            "charge_type": "Actual",
+            "account_head": "VAT",
+            "description": "VAT 19.00%",
+            "rate": "19.00",
+            "tax_amount": "-19.00",
+            "total": "-172.50",
+        },
+    ]
+
+
+def test_credit_note_payload_keeps_reverse_vat_zero_drift() -> None:
+    note = SimpleNamespace(
+        id=uuid4(),
+        invoice_id=uuid4(),
+        credit_note_number="GS-2026-0003",
+        issue_date=date(2026, 2, 1),
+        lines=(
+            {
+                "description": "Korrektur Kleinstbetrag",
+                "net_amount": "0.03",
+                "vat_rate": "0.19",
+                "tax_amount": "0.00",
+                "gross_amount": "0.03",
+            },
+        ),
+        vat_breakdown=({"rate": "0.19", "taxable_amount": "0.03", "tax_amount": "0.00"},),
+        total_net=Decimal("0.03"),
+        total_vat=Decimal("0.00"),
+        total_gross=Decimal("0.03"),
+    )
+
+    payload = credit_note_payload(
+        note,  # type: ignore[arg-type]
+        make_stored_invoice(),
+        company="Yasmina",
+        selling_price_list="Standard Selling",
+    )
+
+    assert payload["items"][0]["tax_amount"] == "0.00"
+    assert payload["taxes"] == [
+        {
+            "charge_type": "On Net Total",
+            "account_head": "VAT",
+            "description": "VAT 19.00%",
+            "rate": "19.00",
+            "tax_amount": "0.00",
+            "total": "-0.03",
+        }
+    ]
+
+
 def test_payment_entry_payload_uses_actual_payment_date() -> None:
     payload = payment_entry_payload(
         make_stored_invoice(),
@@ -468,6 +620,10 @@ async def test_create_credit_note_sends_negative_lines_and_parent_docname() -> N
                 "gross_amount": "11.90",
             },
         ),
+        vat_breakdown=(),
+        total_net=Decimal("10.00"),
+        total_vat=Decimal("1.90"),
+        total_gross=Decimal("11.90"),
     )
     store = FakeERPNextStore()
     async with httpx.AsyncClient(transport=httpx.MockTransport(store.handler)) as http:
@@ -936,6 +1092,10 @@ async def test_credit_note_job_resolves_parent_docname_and_audits_distinctly() -
                 "gross_amount": "11.90",
             },
         ),
+        vat_breakdown=(),
+        total_net=Decimal("10.00"),
+        total_vat=Decimal("1.90"),
+        total_gross=Decimal("11.90"),
     )
     job = make_job(
         doctype="Sales Invoice",

@@ -179,7 +179,8 @@ function OfferPricing({
         </div>
       </summary>
       <div className="space-y-3 border-t border-border p-3">
-        {X84_EXPORT_STATUSES.has(offer.status) ? (
+        {X84_EXPORT_STATUSES.has(offer.status) &&
+        (canGenerateX84 || offer.gaeb_export_path !== null) ? (
           <div className="flex justify-end">
             <Button
               type="button"

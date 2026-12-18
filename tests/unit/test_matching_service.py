@@ -224,7 +224,7 @@ def test_mismatched_embedding_model_falls_back_to_lexical_only() -> None:
     )
 
     by_number = {result.candidate.article_number: result for result in results}
-    assert by_number["MISMATCH"].semantic_score == 0.0
+    assert by_number["MISMATCH"].semantic_score is None
     assert "semantic" not in by_number["MISMATCH"].reasons
     assert "semantic" in by_number["MATCH"].reasons
     assert by_number["MATCH"].semantic_score == pytest.approx(1.0)

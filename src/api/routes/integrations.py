@@ -290,6 +290,63 @@ async def dispatch_rfq(
         "private_purchase_id": (str(payload.private_purchase_id) if payload.private_purchase_id else None),
     }
 
+    async def _fail_dispatch(
+        *,
+        transport_name: str,
+        detail: str,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        deliveries = _ordered_deliveries()
+        succeeded = [str(item.get("email")) for item in deliveries if item.get("status") == "sent"]
+        failed = [str(item.get("email")) for item in deliveries if item.get("status") == "failed"]
+        partial = bool(succeeded)
+        stored_response: dict[str, Any] = {
+            "status": "partial" if partial else "failed",
+            "transport": transport_name,
+            "recipients": [str(supplier.email) for supplier in payload.suppliers],
+            "partial": partial,
+            "succeeded": succeeded,
+            "failed": failed,
+            "deliveries": deliveries,
+        }
+        if extra:
+            stored_response.update(extra)
+        await repository.mark_failed(key, detail, response=stored_response)
+        await session.commit()
+        if partial:
+            partial_audit = {
+                **audit_payload,
+                "transport": transport_name,
+                "status": "PARTIAL",
+                "partial": True,
+                "recipients": stored_response["recipients"],
+                "succeeded": succeeded,
+                "failed": failed,
+                "deliveries": deliveries,
+            }
+            if extra:
+                partial_audit.update(extra)
+            try:
+                await audit.append(
+                    event_type=AuditEventType.RFQ_DISPATCHED,
+                    actor=principal.sub,
+                    entity_type=audit_entity_type,
+                    entity_id=audit_entity_id,
+                    payload=partial_audit,
+                )
+            except AuditServiceError as exc:
+                logger.warning("partial RFQ %s dispatch audit append failed: %s", event_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={
+                "message": detail,
+                "partial": partial,
+                "succeeded": succeeded,
+                "failed": failed,
+                "deliveries": deliveries,
+            },
+        )
+
     if transport == "n8n":
         body = build_rfq_payload(
             event_id=event_id,
@@ -411,20 +468,10 @@ async def dispatch_rfq(
             detail = "SMTP RFQ dispatch failed for " + "; ".join(failures[:10])
             if len(failures) > 10:
                 detail += f"; and {len(failures) - 10} more recipient(s)"
-            await repository.mark_failed(
-                key,
-                detail,
-                response={
-                    "status": "failed",
-                    "transport": "smtp",
-                    "recipients": [str(supplier.email) for supplier in payload.suppliers],
-                    "deliveries": _ordered_deliveries(),
-                },
-            )
-            await session.commit()
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
+            await _fail_dispatch(
+                transport_name="smtp",
                 detail=detail,
+                extra={"email_message_ids": logged_message_ids},
             )
         response = {
             "status": "sent",
@@ -499,20 +546,10 @@ async def dispatch_rfq(
             detail = "Zoho OAuth RFQ dispatch failed for " + "; ".join(failures[:10])
             if len(failures) > 10:
                 detail += f"; and {len(failures) - 10} more recipient(s)"
-            await repository.mark_failed(
-                key,
-                detail,
-                response={
-                    "status": "failed",
-                    "transport": "zoho_oauth",
-                    "recipients": [str(supplier.email) for supplier in payload.suppliers],
-                    "deliveries": _ordered_deliveries(),
-                },
-            )
-            await session.commit()
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
+            await _fail_dispatch(
+                transport_name="zoho_oauth",
                 detail=detail,
+                extra={"provider_message_ids": sent_messages},
             )
         response = {
             "status": "sent",

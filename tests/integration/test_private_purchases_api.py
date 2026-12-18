@@ -706,6 +706,31 @@ def test_private_sources_crud_fetch_and_roles() -> None:
     assert fetch_call[1]["actor"] == "admin"
 
 
+def test_private_discovery_rejects_empty_cpv_selection() -> None:
+    client, service, _, _ = make_client()
+
+    async def reject_empty(**kwargs: Any) -> dict[str, Any]:
+        if (
+            kwargs.get("select_all") is False
+            and not kwargs.get("cpv_categories")
+            and not kwargs.get("cpv_codes")
+        ):
+            raise ValueError("at least one CPV category or code must be selected")
+        service.calls.append(("discover", kwargs))
+        return {"queries": [], "results": 0, "stored": 0, "inserted": 0, "updated": 0}
+
+    service.discover = reject_empty  # type: ignore[method-assign]
+    with client:
+        response = client.post(
+            "/api/v1/private-purchases/discover",
+            json={"select_all": False, "cpv_categories": [], "cpv_codes": []},
+            headers=ADMIN,
+        )
+
+    assert response.status_code == 422
+    assert "at least one CPV category or code must be selected" in response.json()["detail"]
+
+
 def test_private_discovery_payload_controls_custom_sources() -> None:
     client, service, _, _ = make_client()
     with client:

@@ -193,3 +193,58 @@ test('connects Zoho, shows synced replies and sends an inline reply', async ({ p
   await dialog.getByRole('button', { name: 'Send email' }).click()
   await expect(page.getByText('Reply sent')).toBeVisible()
 })
+
+test('send test email uses the selected mailbox in multi-account setups', async ({ page }) => {
+  const secondAccount = {
+    ...account,
+    id: '44444444-4444-4444-8444-444444444455',
+    email_address: 'billing@oneeuro.net',
+    display_name: 'Billing',
+    provider_account_id: '43',
+    is_default_sender: false,
+  }
+  const sendPaths: string[] = []
+
+  await login(page, fixtures.admin)
+  await page.route('**/api/v1/email-accounts', async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: {
+        oauth_configured: true,
+        provider: 'zoho_mail',
+        region_domain: 'eu',
+        accounts_domain: 'https://accounts.zoho.eu',
+        mail_api_base: 'https://mail.zoho.eu/api',
+        redirect_uri: 'http://127.0.0.1:8000/api/v1/email-accounts/zoho/callback',
+        scopes: ['ZohoMail.accounts.READ', 'ZohoMail.messages.ALL'],
+        accounts: [account, secondAccount],
+      },
+    })
+  })
+  await page.route('**/api/v1/email-accounts/sync-status', (route) =>
+    route.fulfill({ status: 200, json: { sync_due_after_seconds: 120, accounts: [] } }),
+  )
+  await page.route('**/api/v1/email-accounts/messages?*', (route) =>
+    route.fulfill({ status: 200, json: { messages: [], count: 0, limit: 100, offset: 0 } }),
+  )
+  await page.route('**/api/v1/email-accounts/*/send', async (route) => {
+    sendPaths.push(new URL(route.request().url()).pathname)
+    await route.fulfill({
+      status: 200,
+      json: { status: 'sent', message: { ...message, direction: 'outbound' } },
+    })
+  })
+
+  await page.goto('/email-accounts')
+  await expect(page.getByRole('heading', { name: 'Connected Email Accounts' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'billing@oneeuro.net' })).toBeVisible()
+  await page.getByRole('button', { name: 'Send test email' }).nth(1).click()
+  const dialog = page.getByRole('dialog', { name: 'Send test email' })
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: 'Send email' }).click()
+
+  await expect.poll(() => sendPaths).toEqual([
+    `/api/v1/email-accounts/${secondAccount.id}/send`,
+  ])
+  await expect(page.getByText('Email sent', { exact: true })).toBeVisible()
+})

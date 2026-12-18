@@ -202,6 +202,17 @@ test('edit draft offer formats freight and pallet charges and accepts German com
 
   await dialog.getByLabel('Freight (flat, net)').fill('30,5')
   await dialog.getByLabel('Pallet unit (net)').fill('15,75')
+  const quantityInput = dialog.getByLabel('Quantity for 1')
+  const unitPriceInput = dialog.getByLabel('Unit price for 1')
+  const vatInput = dialog.getByLabel('VAT for 1')
+  await quantityInput.fill('2,5')
+  await vatInput.fill('7,5')
+  await unitPriceInput.fill('14,95abc')
+  await dialog.getByRole('button', { name: 'Save draft' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('enter a non-negative unit price')
+  expect(patchBody).toBeNull()
+  await unitPriceInput.fill('14,95')
+  await expect(dialog.getByText(/Current VAT split:/)).toContainText('7,5 %')
   await dialog.getByRole('button', { name: 'Save draft' }).click()
 
   await expect.poll(() => patchBody).not.toBeNull()
@@ -209,6 +220,97 @@ test('edit draft offer formats freight and pallet charges and accepts German com
     freight_flat_net: '30.50',
     pallet_unit_net: '15.75',
     pallet_count: 2,
+    lines: [
+      {
+        position_number: '1',
+        vat_rate: '0.0750',
+        quantity: '2.5',
+        unit_price_net: '14.9500',
+      },
+    ],
+  })
+})
+
+test('standalone invoice previews German comma decimals and normalizes them on submit', async ({
+  page,
+}) => {
+  const invoiceBodies: Record<string, unknown>[] = []
+
+  await page.route('**/api/v1/invoices**', async (route: Route) => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path === '/api/v1/invoices/seller-profile') {
+      await route.fulfill({
+        status: 200,
+        json: {
+          complete: true,
+          missing_fields: [],
+          required_fields: ['COMPANY_NAME', 'COMPANY_STREET', 'COMPANY_POSTAL_CODE', 'COMPANY_CITY'],
+          company_name: 'Yasmina GmbH',
+          street: 'Hauptstr. 1',
+          postal_code: '10115',
+          city: 'Berlin',
+          country_code: 'DE',
+          email: 'sales@example.com',
+          phone: '+49 30 123456',
+          vat_id: 'DE123456789',
+          message: null,
+        },
+      })
+      return
+    }
+    if (path === '/api/v1/invoices' && request.method() === 'GET') {
+      await route.fulfill({
+        status: 200,
+        json: { invoices: [], count: 0, limit: 10, offset: 0 },
+      })
+      return
+    }
+    if (path === '/api/v1/invoices' && request.method() === 'POST') {
+      invoiceBodies.push(request.postDataJSON() as Record<string, unknown>)
+      await route.fulfill({
+        status: 201,
+        json: { invoice: { invoice_number: 'INV-2026-0902' }, artifacts: {}, events: [] },
+      })
+      return
+    }
+    await route.fulfill({ status: 404, json: { detail: 'unmocked invoice request' } })
+  })
+
+  await login(page, fixtures.admin)
+  await page.goto('/invoices')
+  await page.getByRole('button', { name: 'New Standalone Invoice' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Create standalone invoice' })
+  await expect(dialog).toBeVisible()
+  await dialog.getByLabel('Buyer name').fill('Klinik Solo GmbH')
+  await dialog.getByLabel('Street').fill('Klinikweg 1')
+  await dialog.getByLabel('City').fill('Regensburg')
+  await dialog.getByLabel('Postal code').fill('93047')
+  await dialog.getByLabel(/Buyer reference \/ Leitweg-ID/).fill('991-03730-19')
+  await dialog.getByLabel('Description 1').fill('Hygiene service')
+  await dialog.getByLabel('Quantity 1').fill('2,5')
+  await dialog.getByLabel('Unit price net 1').fill('10,00')
+  await dialog.getByLabel('VAT 1').fill('0,19')
+
+  const totals = dialog.locator('dl')
+  await expect(totals).toContainText('25,00')
+  await expect(totals).toContainText('4,75')
+  await expect(totals).toContainText('29,75')
+
+  await dialog.getByRole('button', { name: 'Issue standalone invoice' }).click()
+  await expect.poll(() => invoiceBodies.length).toBe(1)
+  expect(invoiceBodies[0]).toMatchObject({
+    buyer_name: 'Klinik Solo GmbH',
+    buyer_reference: '991-03730-19',
+    currency: 'EUR',
+    lines: [
+      {
+        description: 'Hygiene service',
+        quantity: '2.5',
+        unit_price_net: '10.0000',
+        vat_rate: '0.1900',
+      },
+    ],
   })
 })
 
@@ -877,4 +979,252 @@ test('sales users do not see private-sector promotion actions', async ({ page })
   await expect(sheet.getByText('Klinik P9 GmbH')).toBeVisible()
   await expect(sheet.getByRole('button', { name: 'Add to Customers' })).toHaveCount(0)
   await expect(sheet.getByRole('button', { name: 'Add to Suppliers' })).toHaveCount(0)
+})
+
+test('dispatch RFQ shows truncation hint, supplier_id idempotency and partial recipients', async ({
+  page,
+}) => {
+  const tender = buildTender()
+  const savedSupplier = {
+    id: SUPPLIER_ID,
+    name: 'Hygiene Gross GmbH',
+    legal_name: 'Hygiene Gross GmbH',
+    email: 'rfq@hygiene-gross.de',
+    primary_contact_name: 'Erika Muster',
+    primary_contact_email: 'rfq@hygiene-gross.de',
+    primary_contact_phone: null,
+    product_categories: ['hygiene_paper'],
+    relationship_type: 'supplier',
+    country_code: 'DE',
+    city: 'Berlin',
+    street: null,
+    postal_code: null,
+    website: null,
+    payment_terms: null,
+    delivery_days: null,
+    notes: null,
+    is_active: true,
+    contacts: [],
+    erpnext_supplier_id: null,
+    created_at: '2026-01-01T09:00:00Z',
+    updated_at: '2026-01-01T09:00:00Z',
+  }
+  const keys: string[] = []
+  const dispatchBodies: Record<string, unknown>[] = []
+
+  await page.route('**/api/v1/tenders/cpv-categories', (route) =>
+    route.fulfill({ status: 200, json: { categories: [], total_codes: 0, default_select_all: true } }),
+  )
+  await page.route('**/api/v1/tenders?*', (route) =>
+    route.fulfill({ status: 200, json: { tenders: [tender], count: 1, limit: 10, offset: 0 } }),
+  )
+  await page.route(`**/api/v1/tenders/${TENDER_ID}`, (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        tender,
+        document: { available: false, filename: null, source_format: 'MANUAL' },
+      },
+    }),
+  )
+  await page.route('**/api/v1/supplier-quotes?*', (route) =>
+    route.fulfill({ status: 200, json: { quotes: [], count: 0, limit: 50, offset: 0 } }),
+  )
+  await page.route('**/api/v1/offers?*', (route) =>
+    route.fulfill({ status: 200, json: { offers: [], count: 0, limit: 200, offset: 0 } }),
+  )
+  await page.route('**/api/v1/email-accounts/messages?*', (route) =>
+    route.fulfill({ status: 200, json: { messages: [], count: 0, limit: 50, offset: 0 } }),
+  )
+  await page.route('**/api/v1/email-accounts/sync-status', (route) =>
+    route.fulfill({ status: 200, json: { sync_due_after_seconds: 120, accounts: [] } }),
+  )
+  await page.route('**/api/v1/email-accounts', (route) =>
+    route.fulfill({ status: 200, json: { oauth_configured: true, accounts: [] } }),
+  )
+  await page.route('**/api/v1/suppliers/facets', (route) =>
+    route.fulfill({ status: 200, json: { countries: [], categories: [] } }),
+  )
+  await page.route('**/api/v1/suppliers?*', (route) =>
+    route.fulfill({
+      status: 200,
+      json: { suppliers: [savedSupplier], count: 5, limit: 200, offset: 0 },
+    }),
+  )
+  await page.route('**/api/v1/integrations/rfq/dispatch', async (route: Route) => {
+    keys.push(route.request().headers()['idempotency-key'] ?? '')
+    dispatchBodies.push(route.request().postDataJSON() as Record<string, unknown>)
+    await route.fulfill({
+      status: 502,
+      json: {
+        detail: {
+          message: 'SMTP RFQ dispatch failed for failed@example.org: temporary rejection',
+          partial: true,
+          succeeded: ['sales@example.org'],
+          failed: ['failed@example.org'],
+          deliveries: [
+            {
+              supplier_id: SUPPLIER_ID,
+              name: 'Hygiene Gross GmbH',
+              email: 'sales@example.org',
+              status: 'sent',
+            },
+            {
+              supplier_id: null,
+              name: 'Paper Trade AG',
+              email: 'failed@example.org',
+              status: 'failed',
+              error: 'temporary rejection',
+            },
+          ],
+        },
+      },
+    })
+  })
+
+  await login(page, fixtures.sales)
+  await page.goto(`/tenders?tender=${TENDER_ID}`)
+  const sheet = page.getByRole('dialog', { name: 'Tender workspace' })
+  await expect(sheet).toBeVisible()
+  await sheet.getByRole('button', { name: 'Dispatch RFQ' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Dispatch RFQ for MAN-P9-0001' })
+  await expect(dialog).toBeVisible()
+  const search = dialog.getByLabel('Search saved suppliers')
+  await expect(search).toHaveAttribute(
+    'placeholder',
+    'Search by supplier name, legal name, or e-mail',
+  )
+  await expect(dialog.getByText(/showing the first 1.*refine your search/i)).toBeVisible()
+  await dialog.getByRole('combobox', { name: 'Saved supplier' }).click()
+  await page.getByRole('option', { name: 'Hygiene Gross GmbH' }).click()
+  await dialog.getByRole('button', { name: 'Dispatch RFQ' }).click()
+
+  await expect.poll(() => keys.length).toBe(1)
+  await expect(dialog.getByText('RFQ partially delivered', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('Succeeded: sales@example.org', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('Failed: failed@example.org', { exact: true })).toBeVisible()
+  await expect(dialog.getByText(/Already delivered suppliers will be skipped/)).toBeVisible()
+
+  await dialog.getByRole('combobox', { name: 'Saved supplier' }).click()
+  await page.getByRole('option', { name: 'Manual entry' }).click()
+  await dialog.getByRole('button', { name: 'Dispatch RFQ' }).click()
+  await expect.poll(() => keys.length).toBe(2)
+
+  expect(keys[0]).not.toBe(keys[1])
+  const firstBody = dispatchBodies[0] ?? {}
+  const secondBody = dispatchBodies[1] ?? {}
+  const firstSupplier = (firstBody['suppliers'] as Record<string, unknown>[])[0]
+  const secondSupplier = (secondBody['suppliers'] as Record<string, unknown>[])[0]
+  expect(firstSupplier['supplier_id']).toBe(SUPPLIER_ID)
+  expect(secondSupplier).not.toHaveProperty('supplier_id')
+})
+
+test('read-only viewer hides unexported x84 button in offer detail and tender workspace', async ({
+  page,
+  request,
+}) => {
+  const username = `e2e-viewer-p91-${Date.now().toString(36)}`
+  const password = 'E2E-Viewer-2026!'
+  const adminLogin = await request.post('/api/v1/auth/token', { data: fixtures.admin })
+  expect(adminLogin.status()).toBe(200)
+  const adminToken = (await adminLogin.json()).access_token as string
+  const created = await request.post('/api/v1/auth/users', {
+    headers: { Authorization: `Bearer ${adminToken}` },
+    data: {
+      username,
+      password,
+      email: `${username}@musterstadt.de`,
+      roles: ['viewer'],
+    },
+  })
+  expect(created.status()).toBe(201)
+
+  const tender = buildTender()
+  const unexported = buildOffer({
+    id: '97777777-7777-4777-8777-777777777781',
+    offer_number: 'AN-P9-UNEXPORTED',
+    status: 'APPROVED',
+    gaeb_export_path: null,
+  })
+  const exported = buildOffer({
+    id: '97777777-7777-4777-8777-777777777782',
+    offer_number: 'AN-P9-EXPORTED',
+    status: 'APPROVED',
+    gaeb_export_path: 'gaeb-exports/AN-P9-EXPORTED.x84',
+  })
+
+  await page.route('**/api/v1/offers?*', async (route: Route) => {
+    const tenderId = new URL(route.request().url()).searchParams.get('tender_id')
+    const offers = tenderId === TENDER_ID ? [unexported] : [unexported, exported]
+    await route.fulfill({
+      status: 200,
+      json: { offers, count: offers.length, limit: 25, offset: 0 },
+    })
+  })
+  await page.route(`**/api/v1/offers/${unexported.id}`, (route) =>
+    route.fulfill({ status: 200, json: { offer: unexported, vat_breakdown: [] } }),
+  )
+  await page.route(`**/api/v1/offers/${exported.id}`, (route) =>
+    route.fulfill({ status: 200, json: { offer: exported, vat_breakdown: [] } }),
+  )
+  await page.route('**/api/v1/tenders/cpv-categories', (route) =>
+    route.fulfill({ status: 200, json: { categories: [], total_codes: 0, default_select_all: true } }),
+  )
+  await page.route('**/api/v1/tenders?*', (route) =>
+    route.fulfill({ status: 200, json: { tenders: [tender], count: 1, limit: 10, offset: 0 } }),
+  )
+  await page.route(`**/api/v1/tenders/${TENDER_ID}`, (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        tender,
+        document: { available: false, filename: null, source_format: 'MANUAL' },
+      },
+    }),
+  )
+  await page.route('**/api/v1/supplier-quotes?*', (route) =>
+    route.fulfill({ status: 200, json: { quotes: [], count: 0, limit: 50, offset: 0 } }),
+  )
+  await page.route('**/api/v1/email-accounts/messages?*', (route) =>
+    route.fulfill({ status: 200, json: { messages: [], count: 0, limit: 50, offset: 0 } }),
+  )
+  await page.route('**/api/v1/email-accounts/sync-status', (route) =>
+    route.fulfill({ status: 200, json: { sync_due_after_seconds: 120, accounts: [] } }),
+  )
+  await page.route('**/api/v1/email-accounts', (route) =>
+    route.fulfill({ status: 200, json: { oauth_configured: true, accounts: [] } }),
+  )
+
+  await login(page, { username, password })
+  await page.goto('/offers')
+  await expect(page.getByRole('heading', { name: 'Offers', level: 1 })).toBeVisible()
+  await page
+    .getByRole('row')
+    .filter({ hasText: 'AN-P9-UNEXPORTED' })
+    .getByRole('button', { name: 'View details for AN-P9-UNEXPORTED' })
+    .click()
+  const unexportedSheet = page.getByRole('dialog', { name: /Offer AN-P9-UNEXPORTED/ })
+  await expect(unexportedSheet).toBeVisible()
+  await expect(unexportedSheet.getByRole('button', { name: 'Download .x84 bid' })).toHaveCount(0)
+  await unexportedSheet.getByRole('button', { name: 'Close' }).click()
+  await expect(unexportedSheet).toBeHidden()
+
+  await page
+    .getByRole('row')
+    .filter({ hasText: 'AN-P9-EXPORTED' })
+    .getByRole('button', { name: 'View details for AN-P9-EXPORTED' })
+    .click()
+  const exportedSheet = page.getByRole('dialog', { name: /Offer AN-P9-EXPORTED/ })
+  await expect(exportedSheet).toBeVisible()
+  await expect(exportedSheet.getByRole('button', { name: 'Download .x84 bid' })).toBeVisible()
+  await exportedSheet.getByRole('button', { name: 'Close' }).click()
+  await expect(exportedSheet).toBeHidden()
+
+  await page.goto(`/tenders?tender=${TENDER_ID}`)
+  const workspace = page.getByRole('dialog', { name: 'Tender workspace' })
+  await expect(workspace).toBeVisible()
+  const summary = workspace.locator('summary').filter({ hasText: 'AN-P9-UNEXPORTED' })
+  await expect(summary).toBeVisible()
+  await summary.click()
+  await expect(workspace.getByRole('button', { name: 'Download .x84 bid' })).toHaveCount(0)
 })

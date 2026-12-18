@@ -82,6 +82,55 @@ interface DispatchFailure {
   title: string
   detail: string
   action?: 'email-accounts'
+  partial?: boolean
+  succeeded?: string[]
+  failed?: string[]
+}
+
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+  return value.filter(
+    (item): item is string => typeof item === 'string' && item.trim().length > 0,
+  )
+}
+
+function partialFailureDetails(error: unknown): {
+  partial: boolean
+  succeeded: string[]
+  failed: string[]
+} | null {
+  if (!isApiError(error) || typeof error.detailData !== 'object' || error.detailData === null) {
+    return null
+  }
+  const record = error.detailData as Record<string, unknown>
+  let succeeded = stringList(record['succeeded'])
+  let failed = stringList(record['failed'])
+  if (succeeded.length === 0 && failed.length === 0 && Array.isArray(record['deliveries'])) {
+    for (const delivery of record['deliveries']) {
+      if (typeof delivery !== 'object' || delivery === null) {
+        continue
+      }
+      const entry = delivery as Record<string, unknown>
+      const email = typeof entry['email'] === 'string' ? entry['email'] : null
+      if (email === null) {
+        continue
+      }
+      if (entry['status'] === 'sent') {
+        succeeded.push(email)
+      } else if (entry['status'] === 'failed') {
+        failed.push(email)
+      }
+    }
+  }
+  const partial = record['partial'] === true || succeeded.length > 0
+  if (!partial || (succeeded.length === 0 && failed.length === 0)) {
+    return null
+  }
+  succeeded = [...new Set(succeeded)]
+  failed = [...new Set(failed)]
+  return { partial, succeeded, failed }
 }
 
 function errorCopy(error: unknown): DispatchFailure {
@@ -115,15 +164,19 @@ function errorCopy(error: unknown): DispatchFailure {
     }
     if (error.status === 502) {
       const detail = error.detail
+      const partial = partialFailureDetails(error)
       return {
-        title: /smtp/i.test(detail)
-          ? 'SMTP RFQ delivery failed'
-          : /zoho/i.test(detail)
-            ? 'Zoho Mail rejected the RFQ'
-            : /n8n/i.test(detail)
-              ? 'n8n rejected the RFQ'
-              : 'RFQ dispatch failed',
+        title: partial?.partial
+          ? 'RFQ partially delivered'
+          : /smtp/i.test(detail)
+            ? 'SMTP RFQ delivery failed'
+            : /zoho/i.test(detail)
+              ? 'Zoho Mail rejected the RFQ'
+              : /n8n/i.test(detail)
+                ? 'n8n rejected the RFQ'
+                : 'RFQ dispatch failed',
         detail,
+        ...(partial ?? {}),
       }
     }
   }
@@ -233,6 +286,7 @@ export function DispatchRfqDialog({
       tender_id: tender?.id ?? null,
       private_purchase_id: privateOpportunity?.id ?? null,
       suppliers: suppliers.map((supplier) => ({
+        supplier_id: supplier.supplier_id ?? (supplier.savedSupplierId || null),
         name: supplier.name.trim(),
         email: supplier.email.trim(),
         contact_name: (supplier.contact_name ?? '').trim(),
@@ -436,7 +490,7 @@ export function DispatchRfqDialog({
                     type="search"
                     value={supplierSearch}
                     onChange={(event) => setSupplierSearch(event.target.value)}
-                    placeholder="Supplier name, city or contact"
+                    placeholder="Search by supplier name, legal name, or e-mail"
                     disabled={dispatch.isPending}
                   />
                 </div>
@@ -444,6 +498,12 @@ export function DispatchRfqDialog({
                   <p className="text-xs text-muted-foreground" aria-live="polite">
                     {(savedSuppliers.data?.count ?? 0).toLocaleString('de-DE')} matching saved
                     supplier(s)
+                    {(savedSuppliers.data?.count ?? 0) >
+                    (savedSuppliers.data?.suppliers.length ?? 0)
+                      ? ` · showing the first ${(
+                          savedSuppliers.data?.suppliers.length ?? 0
+                        ).toLocaleString('de-DE')}; refine your search to see more`
+                      : ''}
                   </p>
                   {filterCountry || filterCategory || supplierSearch ? (
                     <Button
@@ -682,7 +742,13 @@ export function DispatchRfqDialog({
             </div>
 
             <div aria-live="assertive" aria-atomic="true" className="sr-only">
-              {failure !== null ? `${failure.title}. ${failure.detail}` : ''}
+              {failure !== null
+                ? `${failure.title}. ${failure.detail}${
+                    failure.partial
+                      ? ` Succeeded: ${(failure.succeeded ?? []).join(', ')}. Failed: ${(failure.failed ?? []).join(', ')}.`
+                      : ''
+                  }`
+                : ''}
             </div>
 
             {failure !== null ? (
@@ -691,6 +757,26 @@ export function DispatchRfqDialog({
                 <div>
                   <p className="text-sm font-medium text-destructive">{failure.title}</p>
                   <p className="text-xs text-muted-foreground">{failure.detail}</p>
+                  {failure.partial ? (
+                    <div className="mt-2 space-y-1 text-xs text-muted-foreground">
+                      {(failure.succeeded ?? []).length > 0 ? (
+                        <p>
+                          <span className="font-medium text-foreground">Succeeded:</span>{' '}
+                          {(failure.succeeded ?? []).join(', ')}
+                        </p>
+                      ) : null}
+                      {(failure.failed ?? []).length > 0 ? (
+                        <p>
+                          <span className="font-medium text-foreground">Failed:</span>{' '}
+                          {(failure.failed ?? []).join(', ')}
+                        </p>
+                      ) : null}
+                      <p>
+                        Already delivered suppliers will be skipped; click Dispatch RFQ to retry
+                        only the failed recipients.
+                      </p>
+                    </div>
+                  ) : null}
                   {failure.action === 'email-accounts' && canManageMailbox ? (
                     <Button asChild variant="link" size="sm" className="mt-1 h-auto p-0">
                       <Link to="/email-accounts">Open Email Accounts</Link>

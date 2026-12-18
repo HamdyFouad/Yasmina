@@ -190,5 +190,6 @@ export interface AwardSyncResult {
 export interface PromoteResult {
   supplier: { id: string; name: string; relationship_type: string | null }
   linked_awards: number
+  winner_normalized_key?: string
   created: boolean
 }

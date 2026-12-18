@@ -583,6 +583,7 @@ async def test_promote_winner_records_relationship_and_links_awards() -> None:
 
     assert result["created"] is True
     assert result["linked_awards"] == 1
+    assert result["winner_normalized_key"] == row.winner_normalized_key
     assert suppliers.created[0].relationship_type.value == "subcontracting_partner"
     assert repository.linked[0][0] == "alpha"
     assert audit.entries[-1]["event_type"] == "WINNER_PROMOTED_TO_SUPPLIER"

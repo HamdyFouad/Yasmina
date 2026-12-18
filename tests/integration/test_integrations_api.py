@@ -63,6 +63,7 @@ from src.repositories.offer_repository import StoredOffer
 from src.repositories.supplier_quote_repository import StoredSupplierQuote
 from src.repositories.tender_repository import StoredTender
 from src.services.approval_service import generate_keypair, sign_offer
+from src.services.email_accounts import EmailAccountServiceError
 
 PRIVATE_KEY, PUBLIC_KEY = generate_keypair()
 JWT_SECRET = "test-jwt-secret-key-with-at-least-32-bytes"
@@ -716,6 +717,11 @@ def test_smtp_rfq_dispatch_marks_failure_with_clear_error(api: Any, monkeypatch:
     assert response.status_code == 502
     assert "SMTP RFQ dispatch failed" in response.text
     assert "connection refused" in response.text
+    detail = response.json()["detail"]
+    assert isinstance(detail, dict)
+    assert detail["partial"] is False
+    assert detail["succeeded"] == []
+    assert detail["failed"] == ["sales@example.com"]
     record = api.integrations.records["rfq-smtp-fail"]
     assert record.status == "failed"
     assert record.response is not None
@@ -759,11 +765,33 @@ def test_smtp_rfq_partial_failure_retry_skips_delivered_recipients(
         headers=headers,
     )
     assert first.status_code == 502, first.text
+    detail = first.json()["detail"]
+    assert isinstance(detail, dict)
+    assert detail["message"].startswith("SMTP RFQ dispatch failed")
+    assert detail["partial"] is True
+    assert detail["succeeded"] == ["sales@example.com"]
+    assert detail["failed"] == ["rfq@example.org"]
+    assert [item["status"] for item in detail["deliveries"]] == ["sent", "failed"]
     record = api.integrations.records["rfq-smtp-partial"]
     assert record.status == "failed"
+    assert record.response is not None
+    assert record.response["partial"] is True
+    assert record.response["succeeded"] == ["sales@example.com"]
+    assert record.response["failed"] == ["rfq@example.org"]
     assert [item["status"] for item in record.response["deliveries"]] == ["sent", "failed"]
     assert record.response["deliveries"][0]["supplier_id"] == "11111111-1111-4111-8111-111111111111"
     assert len(api.email_accounts.outbound) == 1
+    partial_audit = api.audit.entries[-1]
+    assert partial_audit["event_type"] is AuditEventType.RFQ_DISPATCHED
+    assert partial_audit["payload"]["partial"] is True
+    assert partial_audit["payload"]["status"] == "PARTIAL"
+    assert partial_audit["payload"]["succeeded"] == ["sales@example.com"]
+    assert partial_audit["payload"]["failed"] == ["rfq@example.org"]
+    assert [item["status"] for item in partial_audit["payload"]["deliveries"]] == [
+        "sent",
+        "failed",
+    ]
+    audit_count_after_partial = len(api.audit.entries)
 
     second = api.client.post(
         "/api/v1/integrations/rfq/dispatch",
@@ -777,8 +805,79 @@ def test_smtp_rfq_partial_failure_retry_skips_delivered_recipients(
     assert smtp.attempts.count("rfq@example.org") == 2
     assert len(api.email_accounts.outbound) == 2
     assert api.integrations.records["rfq-smtp-partial"].status == "succeeded"
+    assert len(api.audit.entries) == audit_count_after_partial + 1
     audit_payload = api.audit.entries[-1]["payload"]
+    assert audit_payload.get("partial") is not True
     assert [item["status"] for item in audit_payload["deliveries"]] == ["sent", "sent"]
+
+
+def test_zoho_oauth_rfq_partial_failure_records_audit_and_retry_skips_sent(
+    api: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(SETTINGS, "rfq_dispatch_transport", "zoho_oauth")
+    monkeypatch.setattr(SETTINGS, "zoho_oauth_client_id", "zoho-client-id")
+    monkeypatch.setattr(SETTINGS, "zoho_oauth_client_secret", SecretStr("zoho-client-secret"))
+
+    class FlakyZoho(FakeEmailAccounts):
+        def __init__(self) -> None:
+            super().__init__()
+            self.attempts: list[str] = []
+
+        async def send_message(self, account_id: UUID, **kwargs: Any) -> Any:
+            recipient = kwargs["to_emails"][0]
+            self.attempts.append(recipient)
+            if recipient == "rfq@example.org" and self.attempts.count(recipient) == 1:
+                raise EmailAccountServiceError("Zoho send failed: temporary throttle")
+            return await super().send_message(account_id, **kwargs)
+
+    zoho = FlakyZoho()
+    api.app.dependency_overrides[get_email_account_service] = lambda: zoho
+    payload = {
+        "tender_id": str(api.tender.id),
+        "suppliers": [
+            {"name": "Hygiene Gross GmbH", "email": "sales@example.com", "contact_name": "Anna"},
+            {"name": "Paper Trade AG", "email": "rfq@example.org"},
+        ],
+    }
+    headers = _dispatch_headers("rfq-zoho-partial")
+
+    first = api.client.post(
+        "/api/v1/integrations/rfq/dispatch",
+        json=payload,
+        headers=headers,
+    )
+    assert first.status_code == 502, first.text
+    detail = first.json()["detail"]
+    assert isinstance(detail, dict)
+    assert detail["message"].startswith("Zoho OAuth RFQ dispatch failed")
+    assert detail["partial"] is True
+    assert detail["succeeded"] == ["sales@example.com"]
+    assert detail["failed"] == ["rfq@example.org"]
+    assert [item["status"] for item in detail["deliveries"]] == ["sent", "failed"]
+    record = api.integrations.records["rfq-zoho-partial"]
+    assert record.status == "failed"
+    assert record.response is not None
+    assert record.response["provider_message_ids"] == ["zoho-1"]
+    partial_audit = api.audit.entries[-1]
+    assert partial_audit["event_type"] is AuditEventType.RFQ_DISPATCHED
+    assert partial_audit["payload"]["partial"] is True
+    assert partial_audit["payload"]["succeeded"] == ["sales@example.com"]
+    assert partial_audit["payload"]["failed"] == ["rfq@example.org"]
+    audit_count_after_partial = len(api.audit.entries)
+
+    second = api.client.post(
+        "/api/v1/integrations/rfq/dispatch",
+        json=payload,
+        headers=headers,
+    )
+    assert second.status_code == 200, second.text
+    body = second.json()
+    assert body["provider_message_ids"] == ["zoho-1", "zoho-2"]
+    assert [item["status"] for item in body["deliveries"]] == ["sent", "sent"]
+    assert zoho.attempts.count("sales@example.com") == 1
+    assert zoho.attempts.count("rfq@example.org") == 2
+    assert len(api.audit.entries) == audit_count_after_partial + 1
+    assert api.audit.entries[-1]["payload"].get("partial") is not True
 
 
 def _signed_callback(body: bytes, *, timestamp: int | None = None) -> dict[str, str]:

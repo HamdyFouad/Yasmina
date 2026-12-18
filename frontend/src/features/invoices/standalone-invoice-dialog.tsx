@@ -69,6 +69,15 @@ function newLine(index: number): StandaloneLine {
   }
 }
 
+function parseDecimalInput(raw: string): number | null {
+  const normalized = raw.trim().replace(',', '.')
+  if (!/^-?\d+(\.\d+)?$/.test(normalized)) {
+    return null
+  }
+  const value = Number(normalized)
+  return Number.isFinite(value) ? value : null
+}
+
 export function StandaloneInvoiceDialog({
   onClose,
   onCreated,
@@ -101,19 +110,17 @@ export function StandaloneInvoiceDialog({
   const sellerProfileLoading = sellerProfile.isLoading
 
   const netTotal = lines.reduce((sum, line) => {
-    const quantity = Number(line.quantity)
-    const price = Number(line.unitPriceNet)
-    return sum + (Number.isFinite(quantity) && Number.isFinite(price) ? quantity * price : 0)
+    const quantity = parseDecimalInput(line.quantity)
+    const price = parseDecimalInput(line.unitPriceNet)
+    return sum + (quantity !== null && price !== null ? quantity * price : 0)
   }, 0)
   const vatTotal = lines.reduce((sum, line) => {
-    const quantity = Number(line.quantity)
-    const price = Number(line.unitPriceNet)
-    const rate = Number(line.vatRate)
+    const quantity = parseDecimalInput(line.quantity)
+    const price = parseDecimalInput(line.unitPriceNet)
+    const rate = parseDecimalInput(line.vatRate)
     return (
       sum +
-      (Number.isFinite(quantity) && Number.isFinite(price) && Number.isFinite(rate)
-        ? quantity * price * rate
-        : 0)
+      (quantity !== null && price !== null && rate !== null ? quantity * price * rate : 0)
     )
   }, 0)
 
@@ -135,19 +142,19 @@ export function StandaloneInvoiceDialog({
         throw new Error('The buyer reference must be 5 to 46 characters long.')
       }
       const preparedLines = lines.map((line, index) => {
-        const quantity = Number(line.quantity.trim().replace(',', '.'))
-        const price = Number(line.unitPriceNet.trim().replace(',', '.'))
-        const rate = Number(line.vatRate.trim().replace(',', '.'))
+        const quantity = parseDecimalInput(line.quantity)
+        const price = parseDecimalInput(line.unitPriceNet)
+        const rate = parseDecimalInput(line.vatRate)
         if (!line.description.trim()) {
           throw new Error(`Line ${index + 1}: enter a description.`)
         }
-        if (!Number.isFinite(quantity) || quantity <= 0) {
+        if (quantity === null || quantity <= 0) {
           throw new Error(`Line ${index + 1}: enter a positive quantity.`)
         }
-        if (!Number.isFinite(price) || price < 0) {
+        if (price === null || price < 0) {
           throw new Error(`Line ${index + 1}: enter a non-negative unit price.`)
         }
-        if (!Number.isFinite(rate) || rate < 0 || rate > 1) {
+        if (rate === null || rate < 0 || rate > 1) {
           throw new Error(`Line ${index + 1}: enter a VAT rate between 0 and 1 (e.g. 0.19).`)
         }
         return {
