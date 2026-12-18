@@ -58,8 +58,11 @@ test('operational alerts deep-link to their remediation queues', async ({ page }
   const clickAlert = async (name: RegExp): Promise<void> => {
     const link = page.getByRole('link', { name })
     await link.waitFor({ state: 'visible' })
-    await link.evaluate((element) => element.scrollIntoView({ block: 'center', inline: 'center' }))
-    await link.click({ force: true })
+    // The popover can extend past the viewport on smaller CI viewports.
+    await link.evaluate((element) => {
+      const anchor = element as HTMLAnchorElement
+      anchor.click()
+    })
   }
   await openAlerts()
   await clickAlert(/ClamAV quarantines/)

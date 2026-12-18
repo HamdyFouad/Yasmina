@@ -273,7 +273,7 @@ function TenderDetailBody({
     queryFn: () => fetchTender(tenderId),
   })
   const users = useQuery({
-    queryKey: ['users'],
+    queryKey: ['auth', 'users'],
     queryFn: fetchUsers,
     enabled: isAdmin,
   })

@@ -179,7 +179,7 @@ export function CreateManualTenderDialog({
   const [formError, setFormError] = React.useState<string | null>(null)
 
   const users = useQuery({
-    queryKey: ['users'],
+    queryKey: ['auth', 'users'],
     queryFn: fetchUsers,
     enabled: open && isAdmin,
   })

@@ -67,10 +67,19 @@ function initialLines(purchaseOrder: PurchaseOrder): LineDraft[] {
   })
 }
 
+function parseDecimalInput(raw: string): number | null {
+  const normalized = raw.trim().replace(',', '.')
+  if (!/^\d+(?:\.\d+)?$/.test(normalized)) {
+    return null
+  }
+  const value = Number(normalized)
+  return Number.isFinite(value) ? value : null
+}
+
 function lineTotal(line: LineDraft): number {
-  const quantity = Number.parseFloat(line.quantity)
-  const price = Number.parseFloat(line.unitPrice)
-  return Number.isFinite(quantity) && Number.isFinite(price) ? quantity * price : Number.NaN
+  const quantity = parseDecimalInput(line.quantity)
+  const price = parseDecimalInput(line.unitPrice)
+  return quantity !== null && price !== null ? quantity * price : Number.NaN
 }
 
 export function SupplierInvoiceDialog({
@@ -101,36 +110,56 @@ export function SupplierInvoiceDialog({
   if (!invoiceDate) errors.invoiceDate = 'Choose the invoice date.'
   if (dueDate && dueDate < invoiceDate) errors.dueDate = 'Due date must not precede the invoice date.'
   lines.forEach((line, index) => {
-    const quantity = Number.parseFloat(line.quantity)
-    const price = Number.parseFloat(line.unitPrice)
-    if (!Number.isFinite(quantity) || quantity <= 0) {
+    const quantity = parseDecimalInput(line.quantity)
+    const price = parseDecimalInput(line.unitPrice)
+    if (quantity === null || quantity <= 0) {
       errors[`quantity-${index}`] = 'Quantity must be greater than zero.'
     }
-    if (!Number.isFinite(price) || price < 0) {
+    if (price === null || price < 0) {
       errors[`price-${index}`] = 'Unit price must not be negative.'
     }
   })
+  const parsedVatRate = parseDecimalInput(vatRate)
+  if (parsedVatRate === null || parsedVatRate < 0 || parsedVatRate > 1) {
+    errors.vatRate = 'VAT rate must be between 0 and 1 (e.g. 0.19).'
+  }
   const computedTotal = lines.reduce((sum, line) => sum + lineTotal(line), 0)
   const totalNet = Number.isFinite(computedTotal) ? computedTotal.toFixed(2) : '0.00'
   const poLinesById = new Map(purchaseOrder.lines.map((line) => [line.id, line]))
 
   const mutation = useMutation({
-    mutationFn: () =>
-      createSupplierInvoice({
+    mutationFn: () => {
+      const normalizedVatRate = vatRate.trim().replace(',', '.')
+      const normalizedLines = lines.map((line) => {
+        const quantity = parseDecimalInput(line.quantity)
+        const price = parseDecimalInput(line.unitPrice)
+        if (quantity === null || quantity <= 0) {
+          throw new Error('Quantity must be greater than zero.')
+        }
+        if (price === null || price < 0) {
+          throw new Error('Unit price must not be negative.')
+        }
+        return {
+          purchase_order_line_id: line.purchaseOrderLineId,
+          quantity: line.quantity.trim().replace(',', '.'),
+          unit_price_net: line.unitPrice.trim().replace(',', '.'),
+        }
+      })
+      if (parsedVatRate === null || parsedVatRate < 0 || parsedVatRate > 1) {
+        throw new Error('VAT rate must be between 0 and 1 (e.g. 0.19).')
+      }
+      return createSupplierInvoice({
         purchase_order_id: purchaseOrder.id,
         invoice_number: invoiceNumber.trim(),
         invoice_date: invoiceDate,
         delivery_date: deliveryDate || null,
         due_date: dueDate || null,
         total_net: totalNet,
-        vat_rate: vatRate,
+        vat_rate: normalizedVatRate,
         notes: notes.trim() || null,
-        lines: lines.map((line) => ({
-          purchase_order_line_id: line.purchaseOrderLineId,
-          quantity: line.quantity,
-          unit_price_net: line.unitPrice,
-        })),
-      }),
+        lines: normalizedLines,
+      })
+    },
     onSuccess: (invoice) => {
       if (invoice.status === 'EXCEPTION') {
         toast.warning('Supplier invoice needs review', {
@@ -246,9 +275,16 @@ export function SupplierInvoiceDialog({
               <Label htmlFor="supplier-invoice-vat">VAT rate</Label>
               <Input
                 id="supplier-invoice-vat"
+                inputMode="decimal"
                 value={vatRate}
                 onChange={(event) => setVatRate(event.target.value)}
+                aria-invalid={error('vatRate') ? true : undefined}
               />
+              {error('vatRate') ? (
+                <p role="alert" className="text-xs text-destructive">
+                  {error('vatRate')}
+                </p>
+              ) : null}
             </div>
             <div className="rounded-md border border-border bg-muted/20 p-3">
               <p className="text-[11px] uppercase tracking-wide text-muted-foreground">

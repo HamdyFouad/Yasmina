@@ -47,7 +47,7 @@ import { InvoiceDetailSheet } from '@/features/invoices/invoice-detail-sheet'
 import { InvoiceSellerWarning } from '@/features/invoices/invoice-seller-warning'
 import { StandaloneInvoiceDialog } from '@/features/invoices/standalone-invoice-dialog'
 import { apiErrorMessage } from '@/lib/api-error'
-import { invoiceOutstanding } from '@/lib/invoice-utils'
+import { invoiceOutstanding, parseMoneyInput } from '@/lib/invoice-utils'
 import {
   downloadInvoiceDocument,
   fetchInvoices,
@@ -108,9 +108,9 @@ function PaymentDialog({
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>): void => {
     event.preventDefault()
-    const parsed = Number.parseFloat(amount)
-    if (Number.isNaN(parsed) || parsed <= 0) {
-      setValidationError('Enter a positive payment amount.')
+    const parsed = parseMoneyInput(amount)
+    if (parsed === null) {
+      setValidationError('Enter a positive payment amount with up to two decimal places.')
       return
     }
     const open = remainingAmount(invoice)

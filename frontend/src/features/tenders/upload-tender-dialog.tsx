@@ -88,7 +88,7 @@ function TenderReview({
   const [ownerAttempted, setOwnerAttempted] = React.useState(false)
 
   const users = useQuery({
-    queryKey: ['users'],
+    queryKey: ['auth', 'users'],
     queryFn: fetchUsers,
     enabled: isAdmin,
   })
