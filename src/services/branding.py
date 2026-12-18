@@ -5,11 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from xml.etree.ElementTree import ParseError as XmlParseError
+
+from defusedxml import ElementTree as SafeElementTree
+from defusedxml.common import DefusedXmlException
 
 from src.integrations.minio_client import ObjectStorageError
 
@@ -106,8 +109,8 @@ def _validate_svg(data: bytes) -> None:
         if forbidden in lowered:
             raise BrandingValidationError("SVG logos must not contain DTDs or stylesheet instructions")
     try:
-        root = ET.fromstring(text)
-    except ET.ParseError as exc:
+        root = SafeElementTree.fromstring(text)
+    except (XmlParseError, DefusedXmlException) as exc:
         raise BrandingValidationError(f"invalid SVG image: {exc}") from exc
     if _local_name(root.tag) != "svg":
         raise BrandingValidationError("SVG logo must have an <svg> root element")
