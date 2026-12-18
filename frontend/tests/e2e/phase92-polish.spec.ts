@@ -442,7 +442,9 @@ test('owner selectors share the auth users cache and refresh after create, lock 
       await expect(newOption).toHaveCount(0)
     }
     await page.keyboard.press('Escape')
-    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+    if (await dialog.isVisible()) {
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+    }
     await expect(dialog).toBeHidden()
   }
 
@@ -462,7 +464,9 @@ test('owner selectors share the auth users cache and refresh after create, lock 
       await expect(newOption).toHaveCount(0)
     }
     await page.keyboard.press('Escape')
-    await sheet.getByRole('button', { name: 'Close' }).click()
+    if (await sheet.isVisible()) {
+      await sheet.getByRole('button', { name: 'Close' }).click()
+    }
     await expect(sheet).toBeHidden()
   }
 
