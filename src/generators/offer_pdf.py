@@ -24,6 +24,7 @@ from reportlab.platypus import (
 )
 
 from src.config import Settings
+from src.generators.pdf_logo import header_with_logo
 from src.models.enums import CustomerOfferStatus
 from src.models.schemas import CustomerOffer, q2
 
@@ -127,7 +128,12 @@ def _company_lines(settings: Settings) -> list[str]:
     return lines
 
 
-def build_offer_pdf(offer: CustomerOffer, settings: Settings) -> bytes:
+def build_offer_pdf(
+    offer: CustomerOffer,
+    settings: Settings,
+    *,
+    logo: tuple[bytes, str] | None = None,
+) -> bytes:
     """Render an approved/sent/accepted offer as a branded A4 PDF."""
 
     _register_fonts()
@@ -180,11 +186,15 @@ def build_offer_pdf(offer: CustomerOffer, settings: Settings) -> bytes:
 
     story: list[object] = []
     company = _company_lines(settings)
-    header_left = Paragraph(
-        "<br/>".join(
-            f"<b>{_esc(company[0])}</b>" if index == 0 else _esc(line) for index, line in enumerate(company)
+    header_left = header_with_logo(
+        Paragraph(
+            "<br/>".join(
+                f"<b>{_esc(company[0])}</b>" if index == 0 else _esc(line)
+                for index, line in enumerate(company)
+            ),
+            small,
         ),
-        small,
+        logo,
     )
     header_right = Paragraph(
         f"<b>Angebot / Quotation</b><br/>{_esc(offer.offer_number)}<br/>"

@@ -11,6 +11,7 @@ from src.api.deps import (
     get_app_settings,
     get_audit_service,
     get_email_account_service,
+    get_object_storage,
     get_procurement_repository,
     get_quotation_sync_repository,
     get_smtp_notifier,
@@ -30,6 +31,7 @@ from src.api.security import Principal, Role
 from src.config import Settings
 from src.generators.delivery_note_pdf import build_delivery_note_pdf
 from src.generators.po_pdf import build_purchase_order_pdf
+from src.integrations.minio_client import MinioObjectStorage
 from src.integrations.smtp_notifier import SmtpError, SmtpNotifier
 from src.models.enums import AuditEventType, PurchaseOrderStatus, SupplierInvoiceStatus
 from src.repositories.master_data_repository import SupplierRepository
@@ -45,6 +47,7 @@ from src.repositories.procurement_repository import (
 from src.repositories.quotation_sync_repository import QuotationSyncJobRepository
 from src.repositories.supplier_quote_repository import SupplierQuoteRepository
 from src.services.audit_service import AuditService, AuditServiceError
+from src.services.branding import load_pdf_logo
 from src.services.email_accounts import (
     EmailAccountService,
     EmailAccountServiceError,
@@ -209,6 +212,7 @@ async def transition_purchase_order(
 async def download_purchase_order_pdf(
     purchase_order_id: UUID,
     settings: Settings = Depends(get_app_settings),
+    storage: MinioObjectStorage = Depends(get_object_storage),
     repository: ProcurementRepository = Depends(get_procurement_repository),
     suppliers: SupplierRepository = Depends(get_supplier_repository),
     audit: AuditService = Depends(get_audit_service),
@@ -220,7 +224,12 @@ async def download_purchase_order_pdf(
     if purchase_order is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="purchase order not found")
     supplier = await suppliers.get_supplier(purchase_order.supplier_id)
-    content = build_purchase_order_pdf(purchase_order, supplier, settings)
+    content = build_purchase_order_pdf(
+        purchase_order,
+        supplier,
+        settings,
+        logo=await load_pdf_logo(storage),
+    )
     filename = f"Bestellung-{purchase_order.po_number}.pdf"
     try:
         await audit.append(
@@ -305,6 +314,7 @@ async def record_goods_receipt(
 async def download_delivery_note_pdf(
     purchase_order_id: UUID,
     settings: Settings = Depends(get_app_settings),
+    storage: MinioObjectStorage = Depends(get_object_storage),
     repository: ProcurementRepository = Depends(get_procurement_repository),
     suppliers: SupplierRepository = Depends(get_supplier_repository),
     audit: AuditService = Depends(get_audit_service),
@@ -316,7 +326,12 @@ async def download_delivery_note_pdf(
     if purchase_order is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="purchase order not found")
     supplier = await suppliers.get_supplier(purchase_order.supplier_id)
-    content = build_delivery_note_pdf(purchase_order, supplier, settings)
+    content = build_delivery_note_pdf(
+        purchase_order,
+        supplier,
+        settings,
+        logo=await load_pdf_logo(storage),
+    )
     filename = f"Lieferschein-{purchase_order.po_number}.pdf"
     try:
         await audit.append(
@@ -347,6 +362,7 @@ async def send_purchase_order(
     purchase_order_id: UUID,
     payload: PurchaseOrderSendPayload | None = None,
     settings: Settings = Depends(get_app_settings),
+    storage: MinioObjectStorage = Depends(get_object_storage),
     repository: ProcurementRepository = Depends(get_procurement_repository),
     suppliers: SupplierRepository = Depends(get_supplier_repository),
     email_service: EmailAccountService = Depends(get_email_account_service),
@@ -385,7 +401,12 @@ async def send_purchase_order(
 
     channel: str | None = None
     if body.transport == "email":
-        pdf = build_purchase_order_pdf(purchase_order, supplier, settings)
+        pdf = build_purchase_order_pdf(
+            purchase_order,
+            supplier,
+            settings,
+            logo=await load_pdf_logo(storage),
+        )
         subject = body.subject or (
             f"Bestellung {purchase_order.po_number} / Purchase Order {purchase_order.po_number}"
         )

@@ -24,6 +24,7 @@ from reportlab.platypus import (
 )
 
 from src.config import Settings
+from src.generators.pdf_logo import header_with_logo
 from src.models.enums import PurchaseOrderStatus
 from src.repositories.master_data_repository import SupplierView
 from src.repositories.procurement_repository import PurchaseOrderView
@@ -131,6 +132,8 @@ def build_delivery_note_pdf(
     purchase_order: PurchaseOrderView,
     supplier: SupplierView | None,
     settings: Settings,
+    *,
+    logo: tuple[bytes, str] | None = None,
 ) -> bytes:
     """Render one purchase order as a branded A4 Lieferschein / Delivery Note."""
 
@@ -176,11 +179,14 @@ def build_delivery_note_pdf(
     )
 
     company = _company_lines(settings)
-    header_left = Paragraph(
-        "<br/>".join(
-            f"<b>{_esc(line)}</b>" if index == 0 else _esc(line) for index, line in enumerate(company)
+    header_left = header_with_logo(
+        Paragraph(
+            "<br/>".join(
+                f"<b>{_esc(line)}</b>" if index == 0 else _esc(line) for index, line in enumerate(company)
+            ),
+            small,
         ),
-        small,
+        logo,
     )
     header_right = Paragraph(
         f"<b>Lieferschein / Delivery Note</b><br/>"

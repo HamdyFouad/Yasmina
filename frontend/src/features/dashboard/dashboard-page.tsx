@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import {
   Activity,
   AlertTriangle,
@@ -11,9 +12,11 @@ import {
   LogOut,
   ReceiptText,
   RefreshCw,
+  ScrollText,
   Settings2,
   ShieldCheck,
   Tags,
+  Target,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
@@ -137,7 +140,7 @@ export function DashboardPage() {
     <div className="space-y-6">
       <PageHeader
         title="Overview"
-        description="Day 2 operations cockpit for tenders, catalogue matching, pricing and compliant invoices."
+        description="By H & A operations cockpit for tenders, catalogue matching, pricing and compliant invoices."
         actions={
           <Badge variant="outline" className="gap-1.5 border-border bg-card">
             <span className="h-1.5 w-1.5 rounded-full bg-success" />
@@ -145,6 +148,27 @@ export function DashboardPage() {
           </Badge>
         }
       />
+
+      <nav
+        aria-label="Overview sections"
+        className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-2"
+      >
+        <span className="px-1 text-xs font-medium text-muted-foreground">Jump to</span>
+        <Button asChild variant="outline" size="sm">
+          <Link to="/company-profile">
+            <Target aria-hidden="true" />
+            Open Bid Fit Profile
+          </Link>
+        </Button>
+        {hasRole('admin') ? (
+          <Button asChild variant="outline" size="sm">
+            <Link to="/audit">
+              <ScrollText aria-hidden="true" />
+              Open Audit Logs
+            </Link>
+          </Button>
+        ) : null}
+      </nav>
 
       {!canSeeSummary ? (
         <Card>

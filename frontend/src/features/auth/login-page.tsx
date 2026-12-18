@@ -90,7 +90,7 @@ export function LoginPage() {
           <BrandMark className="bg-white/10 text-white shadow-none ring-1 ring-white/20" />
           <div className="leading-tight">
             <div className="text-sm font-semibold tracking-tight">Yasmina</div>
-            <div className="text-[11px] font-medium text-slate-400">Day 2 Operations</div>
+            <div className="text-[11px] font-medium text-slate-400">By H &amp; A</div>
           </div>
         </div>
 
@@ -115,7 +115,7 @@ export function LoginPage() {
         </div>
 
         <p className="relative text-xs text-slate-500">
-          BayerClean · Regensburg · Proprietary software
+          By H &amp; A · OneEuro · Wolfsburg
         </p>
       </aside>
 
@@ -126,7 +126,7 @@ export function LoginPage() {
             <div className="leading-tight">
               <div className="text-sm font-semibold tracking-tight">Yasmina</div>
               <div className="text-[11px] font-medium text-muted-foreground">
-                Day 2 Operations
+                By H &amp; A
               </div>
             </div>
           </div>

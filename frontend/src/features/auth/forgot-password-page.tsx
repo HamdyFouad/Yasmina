@@ -61,7 +61,7 @@ export function ForgotPasswordPage() {
           <div className="leading-tight">
             <div className="text-sm font-semibold tracking-tight">Yasmina</div>
             <div className="text-[11px] font-medium text-muted-foreground">
-              Day 2 Operations
+              By H &amp; A
             </div>
           </div>
         </div>

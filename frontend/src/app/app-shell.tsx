@@ -4,6 +4,7 @@ import {
   Activity,
   BarChart3,
   Building2,
+  ChevronDown,
   FileText,
   Inbox,
   LayoutDashboard,
@@ -28,7 +29,7 @@ import type { LucideIcon } from 'lucide-react'
 import { NavLink, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 
-import { BrandWordmark } from '@/components/brand'
+import { BrandMark, BrandWordmark } from '@/components/brand'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -43,6 +44,7 @@ import {
 import { Separator } from '@/components/ui/separator'
 import { useAuth } from '@/features/auth/auth-context'
 import { NotificationCenter } from '@/features/notifications/notification-center'
+import { BRAND_TAGLINE } from '@/lib/branding-api'
 import { API_BASE_URL } from '@/lib/env'
 import { cn, titleCase } from '@/lib/utils'
 import type { Role } from '@/types/auth'
@@ -55,100 +57,190 @@ interface NavItem {
   roles?: Role[]
 }
 
-interface NavGroup {
+type NavBlock =
+  | { kind: 'items'; items: NavItem[] }
+  | { kind: 'subgroup'; label: string; items: NavItem[] }
+
+interface NavSection {
+  id: string
   label: string
-  items: NavItem[]
+  blocks: NavBlock[]
 }
 
-const NAV_GROUPS: NavGroup[] = [
+const NAV_SECTIONS: NavSection[] = [
   {
-    label: 'Sales',
-    items: [
-      { to: '/', label: 'Overview', icon: LayoutDashboard, end: true },
-      { to: '/tenders', label: 'Tenders', icon: FileText, end: false },
-      { to: '/company-profile', label: 'Bid Fit Profile', icon: Target, end: false },
-      { to: '/offers', label: 'Offers', icon: Tags, end: false },
-      { to: '/procurement', label: 'Procurement', icon: ShoppingCart, end: false },
-      { to: '/reporting', label: 'Reporting', icon: BarChart3, end: false },
-      { to: '/market-intelligence', label: 'Market Winners', icon: Trophy, end: false },
-      { to: '/private-sector', label: 'Private Sector', icon: Store, end: false },
-      { to: '/invoices', label: 'Invoices', icon: ReceiptText, end: false },
-    ],
-  },
-  {
-    label: 'Master Data',
-    items: [
+    id: 'overview',
+    label: 'Overview',
+    blocks: [
       {
-        to: '/master-data/suppliers',
-        label: 'Suppliers',
-        icon: Truck,
-        end: false,
-        roles: ['admin', 'sales', 'approver', 'viewer'],
-      },
-      {
-        to: '/master-data/customers',
-        label: 'Customers',
-        icon: Building2,
-        end: false,
-        roles: ['admin', 'sales', 'approver', 'viewer'],
+        kind: 'items',
+        items: [
+          { to: '/', label: 'Overview', icon: LayoutDashboard, end: true },
+          { to: '/company-profile', label: 'Bid Fit Profile', icon: Target, end: false },
+          {
+            to: '/audit',
+            label: 'Audit Logs',
+            icon: ScrollText,
+            end: false,
+            roles: ['admin'],
+          },
+        ],
       },
     ],
   },
   {
-    label: 'Operations',
-    items: [
+    id: 'tenders-market',
+    label: 'Tenders & Market Intelligence',
+    blocks: [
       {
-        to: '/ops/workers',
-        label: 'Workers & Ingestion',
-        icon: Activity,
-        end: false,
-        roles: ['admin'],
-      },
-      {
-        to: '/ops/outbox',
-        label: 'Outbox',
-        icon: Inbox,
-        end: false,
-        roles: ['admin', 'approver', 'viewer'],
-      },
-      {
-        to: '/email-accounts',
-        label: 'Email Accounts',
-        icon: Mail,
-        end: false,
-        roles: ['admin', 'sales', 'approver', 'viewer'],
-      },
-      {
-        to: '/audit',
-        label: 'Audit Logs',
-        icon: ScrollText,
-        end: false,
-        roles: ['admin'],
-      },
-      {
-        to: '/admin/catalog',
-        label: 'Catalog Admin',
-        icon: ShieldCheck,
-        end: false,
-        roles: ['admin'],
-      },
-      {
-        to: '/admin/users',
-        label: 'Users',
-        icon: Users,
-        end: false,
-        roles: ['admin'],
+        kind: 'items',
+        items: [
+          { to: '/tenders', label: 'Tenders', icon: FileText, end: false },
+          { to: '/market-intelligence', label: 'Market Winners', icon: Trophy, end: false },
+          { to: '/private-sector', label: 'Private Sector', icon: Store, end: false },
+        ],
       },
     ],
   },
   {
-    label: 'Account',
-    items: [{ to: '/settings', label: 'Security', icon: Settings, end: false }],
+    id: 'commercial-operations',
+    label: 'Commercial & Operations',
+    blocks: [
+      {
+        kind: 'items',
+        items: [
+          { to: '/offers', label: 'Offers', icon: Tags, end: false },
+          { to: '/procurement', label: 'Procurement', icon: ShoppingCart, end: false },
+          { to: '/invoices', label: 'Invoices', icon: ReceiptText, end: false },
+          { to: '/reporting', label: 'Reporting', icon: BarChart3, end: false },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'administration-integrations',
+    label: 'Administration & Integrations',
+    blocks: [
+      {
+        kind: 'subgroup',
+        label: 'Master Data',
+        items: [
+          {
+            to: '/master-data/suppliers',
+            label: 'Suppliers',
+            icon: Truck,
+            end: false,
+            roles: ['admin', 'sales', 'approver', 'viewer'],
+          },
+          {
+            to: '/master-data/customers',
+            label: 'Customers',
+            icon: Building2,
+            end: false,
+            roles: ['admin', 'sales', 'approver', 'viewer'],
+          },
+        ],
+      },
+      {
+        kind: 'items',
+        items: [
+          {
+            to: '/email-accounts',
+            label: 'Email Accounts',
+            icon: Mail,
+            end: false,
+            roles: ['admin', 'sales', 'approver', 'viewer'],
+          },
+          {
+            to: '/admin/catalog',
+            label: 'Catalog',
+            icon: ShieldCheck,
+            end: false,
+            roles: ['admin'],
+          },
+          {
+            to: '/admin/users',
+            label: 'Users',
+            icon: Users,
+            end: false,
+            roles: ['admin'],
+          },
+        ],
+      },
+      {
+        kind: 'subgroup',
+        label: 'Ops / Outbox',
+        items: [
+          {
+            to: '/ops/outbox',
+            label: 'Outbox',
+            icon: Inbox,
+            end: false,
+            roles: ['admin', 'approver', 'viewer'],
+          },
+          {
+            to: '/ops/workers',
+            label: 'Workers & Ingestion',
+            icon: Activity,
+            end: false,
+            roles: ['admin'],
+          },
+        ],
+      },
+      {
+        kind: 'items',
+        items: [{ to: '/settings', label: 'Settings', icon: Settings, end: false }],
+      },
+    ],
   },
 ]
 
-function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
+function SidebarNavLink({
+  item,
+  onNavigate,
+}: {
+  item: NavItem
+  onNavigate?: (() => void) | undefined
+}) {
+  return (
+    <NavLink
+      to={item.to}
+      end={item.end}
+      onClick={onNavigate}
+      className={({ isActive }) =>
+        cn(
+          'flex items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground',
+          isActive && 'bg-primary/10 text-primary hover:bg-primary/10 hover:text-primary',
+        )
+      }
+    >
+      <item.icon className="h-4 w-4" aria-hidden="true" />
+      {item.label}
+    </NavLink>
+  )
+}
+
+function SidebarContent({
+  onNavigate,
+  idPrefix,
+}: {
+  onNavigate?: () => void
+  idPrefix: string
+}) {
   const { user, roles, hasRole } = useAuth()
+  const [collapsed, setCollapsed] = React.useState<ReadonlySet<string>>(new Set())
+
+  const toggleSection = (sectionId: string): void => {
+    setCollapsed((current) => {
+      const next = new Set(current)
+      if (next.has(sectionId)) {
+        next.delete(sectionId)
+      } else {
+        next.add(sectionId)
+      }
+      return next
+    })
+  }
 
   return (
     <div className="flex h-full flex-col">
@@ -156,34 +248,65 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         <BrandWordmark />
       </div>
       <Separator />
-      <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4" aria-label="Primary">
-        {NAV_GROUPS.map((group) => {
-          const items = group.items.filter((item) => !item.roles || hasRole(...item.roles))
-          if (items.length === 0) {
+      <nav className="flex-1 space-y-4 overflow-y-auto px-3 py-4" aria-label="Primary">
+        {NAV_SECTIONS.map((section) => {
+          const blocks = section.blocks
+            .map((block) => ({
+              ...block,
+              items: block.items.filter((item) => !item.roles || hasRole(...item.roles)),
+            }))
+            .filter((block) => block.items.length > 0)
+          if (blocks.length === 0) {
             return null
           }
+          const expanded = !collapsed.has(section.id)
+          const panelId = `${idPrefix}-nav-section-${section.id}`
           return (
-            <div key={group.label} className="space-y-1">
-              <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                {group.label}
-              </p>
-              {items.map((item) => (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.end}
-                  onClick={onNavigate}
-                  className={({ isActive }) =>
-                    cn(
-                      'flex items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground',
-                      isActive && 'bg-primary/10 text-primary hover:bg-primary/10 hover:text-primary',
-                    )
-                  }
+            <div key={section.id} className="space-y-1">
+              <h2 className="m-0 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                <button
+                  type="button"
+                  className="flex w-full items-center justify-between gap-2 rounded-md px-3 py-1.5 text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  aria-expanded={expanded}
+                  aria-controls={panelId}
+                  onClick={() => toggleSection(section.id)}
                 >
-                  <item.icon className="h-4 w-4" aria-hidden="true" />
-                  {item.label}
-                </NavLink>
-              ))}
+                  <span>{section.label}</span>
+                  <ChevronDown
+                    className={cn(
+                      'h-3.5 w-3.5 shrink-0 transition-transform',
+                      !expanded && '-rotate-90',
+                    )}
+                    aria-hidden="true"
+                  />
+                </button>
+              </h2>
+              <div id={panelId} hidden={!expanded} className="space-y-1">
+                {blocks.map((block, index) =>
+                  block.kind === 'subgroup' ? (
+                    <div key={`${section.id}-${block.label}`} className="space-y-1">
+                      <p className="px-3 pb-0.5 pt-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/80">
+                        {block.label}
+                      </p>
+                      <ul className="space-y-1">
+                        {block.items.map((item) => (
+                          <li key={item.to}>
+                            <SidebarNavLink item={item} onNavigate={onNavigate} />
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : (
+                    <ul key={`${section.id}-items-${index}`} className="space-y-1">
+                      {block.items.map((item) => (
+                        <li key={item.to}>
+                          <SidebarNavLink item={item} onNavigate={onNavigate} />
+                        </li>
+                      ))}
+                    </ul>
+                  ),
+                )}
+              </div>
             </div>
           )
         })}
@@ -247,8 +370,12 @@ function Header({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
         >
           <Menu />
         </Button>
-        <div className="hidden text-sm font-medium text-muted-foreground sm:block">
-          Operations workspace
+        <div className="flex items-center gap-2">
+          <BrandMark className="h-8 w-8" />
+          <div className="leading-tight">
+            <div className="text-sm font-semibold tracking-tight">Yasmina</div>
+            <div className="text-[11px] font-medium text-muted-foreground">{BRAND_TAGLINE}</div>
+          </div>
         </div>
       </div>
 
@@ -278,7 +405,7 @@ function Header({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
             }}
           >
             <Settings className="h-4 w-4" />
-            Security settings
+            Account settings
           </DropdownMenuItem>
           {hasRole('admin') ? (
             <DropdownMenuItem
@@ -381,8 +508,14 @@ export function AppShell() {
 
   return (
     <div className="flex min-h-screen bg-background">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-card focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:shadow"
+      >
+        Skip to main content
+      </a>
       <aside className="hidden w-64 shrink-0 border-r border-border bg-card lg:block">
-        <SidebarContent />
+        <SidebarContent idPrefix="desktop" />
       </aside>
 
       {mobileOpen ? (
@@ -405,14 +538,14 @@ export function AppShell() {
                 <X />
               </Button>
             </div>
-            <SidebarContent onNavigate={() => setMobileOpen(false)} />
+            <SidebarContent idPrefix="mobile" onNavigate={() => setMobileOpen(false)} />
           </aside>
         </div>
       ) : null}
 
       <div className="flex min-w-0 flex-1 flex-col">
         <Header onOpenMobileNav={() => setMobileOpen(true)} />
-        <main className="flex-1 overflow-y-auto px-4 py-6 sm:px-6 lg:px-8">
+        <main id="main-content" className="flex-1 overflow-y-auto px-4 py-6 sm:px-6 lg:px-8">
           <div className="mx-auto w-full max-w-6xl space-y-6">
             <Outlet />
           </div>

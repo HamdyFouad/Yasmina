@@ -19,6 +19,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useAuth } from '@/features/auth/auth-context'
+import { BrandingCard } from '@/features/settings/branding-card'
 import { apiErrorMessage } from '@/lib/api-error'
 import { changePassword, disableMfa, setupMfa, verifyMfaEnrolment } from '@/lib/auth-api'
 
@@ -425,7 +426,8 @@ function SignOutEverywhereCard() {
   )
 }
 
-export function SettingsPage() {  const { user, refreshUser } = useAuth()
+export function SettingsPage() {
+  const { user, hasRole, refreshUser } = useAuth()
   const codeRef = React.useRef<HTMLInputElement>(null)
   const [setup, setSetup] = React.useState<Awaited<ReturnType<typeof setupMfa>> | null>(null)
   const [recoveryCodes, setRecoveryCodes] = React.useState<string[] | null>(null)
@@ -530,6 +532,8 @@ export function SettingsPage() {  const { user, refreshUser } = useAuth()
           </div>
         </CardContent>
       </Card>
+
+      {hasRole('admin') ? <BrandingCard /> : null}
 
       <ChangePasswordCard />
 

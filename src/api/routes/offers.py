@@ -59,6 +59,7 @@ from src.repositories.quotation_sync_repository import QuotationSyncJobRepositor
 from src.repositories.tender_repository import TenderRepository, TenderRepositoryError
 from src.services.approval_service import ApprovalService
 from src.services.audit_service import AuditService, AuditServiceError
+from src.services.branding import load_pdf_logo
 from src.services.email_accounts import (
     EmailAccountService,
     EmailAccountServiceError,
@@ -695,6 +696,7 @@ async def delete_draft_offer(
 async def download_offer_pdf(
     offer_id: UUID,
     settings: Settings = Depends(get_app_settings),
+    storage: MinioObjectStorage = Depends(get_object_storage),
     repository: OfferRepository = Depends(get_offer_repository),
     audit: AuditService = Depends(get_audit_service),
     principal: Principal = Depends(require_roles(Role.SALES, Role.VIEWER, Role.APPROVER, Role.ADMIN)),
@@ -706,7 +708,7 @@ async def download_offer_pdf(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="offer not found")
     offer = stored.offer
     _ensure_offer_access(offer, principal)
-    content = build_offer_pdf(offer, settings)
+    content = build_offer_pdf(offer, settings, logo=await load_pdf_logo(storage))
     filename = re.sub(r"[^A-Za-z0-9._-]+", "-", f"Angebot-{offer.offer_number}").strip("-")
     await audit.append(
         event_type=AuditEventType.OFFER_PDF_GENERATED,
@@ -1052,7 +1054,7 @@ async def send_customer_offer(
                             )
                         except AuditServiceError as exc:
                             logger.warning("auto .x84 audit failed: %s", exc)
-    pdf = build_offer_pdf(offer, settings)
+    pdf = build_offer_pdf(offer, settings, logo=await load_pdf_logo(storage))
     x84_bytes = x84_path.read_bytes() if x84_path is not None else None
     subject = body.subject or f"Angebot {offer.offer_number} / Quotation {offer.offer_number}"
     transport = body.transport

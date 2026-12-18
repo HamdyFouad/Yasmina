@@ -141,6 +141,14 @@ export const router = createBrowserRouter([
             ),
           },
           {
+            path: 'reporting/actual-margin',
+            element: (
+              <LazyPage>
+                <ReportingPage />
+              </LazyPage>
+            ),
+          },
+          {
             path: 'audit',
             element: (
               <RequireAdmin>

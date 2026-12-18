@@ -1,4 +1,4 @@
-# Yasmina Day 2 Operations Dashboard
+# Yasmina By H & A Dashboard
 
 Operations console for the Yasmina API: authentication, an overview with KPIs and
 the audit activity feed, tender intake with upload/review and server-priced offer
